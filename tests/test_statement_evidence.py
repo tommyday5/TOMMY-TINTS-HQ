@@ -86,3 +86,44 @@ class StatementEvidenceTests(unittest.TestCase):
         self.assertEqual(self.client.post(url,data=dict(csrf="statement-csrf",action="withdraw",
             batch=self.preview()["stamp"],reason="Synthetic correction",confirm="yes")).status_code,200)
         self.assertIn(b"Synthetic correction",self.client.get(url).data)
+
+
+    def test_saved_statement_detail_continuity_gaps_withdrawal_and_integrity(self):
+        from hq_statement_evidence import statement_review
+        first=self.preview(end="2026-11-02")
+        ref=save(first,first["stamp"],"owner")
+        def extra(id, day, opening):
+            text=f"id,pence,ccy,date\n{id},100,GBP,{day}T12:00:00Z\n"
+            p=prepare(text,MAPPING,"synthetic-account",day,day,opening,opening+100)
+            return save(p,p["stamp"],"owner")
+        second=extra("synthetic-c","2026-11-03",1400)
+        third=extra("synthetic-d","2026-11-04",1510)
+        fourth=extra("synthetic-e","2026-11-07",1610)
+        review=statement_review(second)
+        self.assertEqual([n["status"] for n in review["neighbours"]],
+                         ["Adjacent balances agree","Balance mismatch"])
+        self.assertEqual(review["neighbours"][1]["difference"],10)
+        self.assertFalse(review["roll"]["bank_balance_verified"])
+        self.assertEqual(statement_review(third)["neighbours"][1]["days"],2)
+        self.assertIsNone(statement_review(third)["neighbours"][1]["difference"])
+        url="/hq/finance/statement-evidence/"+second
+        self.assertEqual(self.client.get(url).status_code,302)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="statement-csrf")
+        response=self.client.get(url)
+        self.assertEqual(response.status_code,200)
+        self.assertIn("no-store",response.headers["Cache-Control"])
+        self.assertIn(b"synthetic-c",response.data)
+        self.assertIn(b"Balance mismatch",response.data)
+        self.assertIn(b"Adjacent balances agree",response.data)
+        self.assertEqual(self.client.get("/hq/finance/statement-evidence/"+"0"*64).status_code,404)
+        withdraw(third,"Synthetic withdrawal","owner")
+        self.assertEqual(statement_review(second)["neighbours"][1]["id"],fourth)
+        self.assertEqual(statement_review(second)["neighbours"][1]["days"],3)
+        self.assertEqual(statement_review(third)["neighbours"],[])
+        with connect() as db:
+            db.execute("UPDATE finance_statement_events SET amount=101 WHERE batch_id=?", (second,))
+        response=self.client.get(url)
+        self.assertEqual(response.status_code,409)
+        self.assertNotIn(b"synthetic-c",response.data)
+        self.assertIn(b"No totals or continuity claims",response.data)

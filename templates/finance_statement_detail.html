@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Retained statement review | Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head><body><main>
+<header><a href="/hq/finance/statement-evidence">Back to statement evidence</a></header>
+<h1>Retained statement review</h1>
+<p>Owner-supplied evidence only. Neither matching balances nor a matching retained digest independently authenticates a bank statement, confirms a receipt, or verifies the current bank balance.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if review %}
+{% set s=review.statement %}
+<h2>{{ s.account_ref }} · {{ s.start_day }} to {{ s.end_day }}</h2>
+<p>Manifest <code>{{ s.id }}</code> · {{ s.created_at }}</p>
+{% if s.withdrawal_reason %}<p>Withdrawn: {{ s.withdrawal_reason }}. Excluded from active continuity review.</p>{% endif %}
+<p>Retained event integrity and statement arithmetic agree. Opening {{ s.opening }}p + movement {{ review.roll.mapped_net_movement_pence }}p = closing {{ s.closing }}p.</p>
+<h2>Adjacent active statement evidence</h2>
+{% for n in review.neighbours %}<article><h3>{{ n.direction }}: {{ n.status }}</h3>
+{% if n.id %}<p><a href="/hq/finance/statement-evidence/{{ n.id }}">{{ n.start_day }} to {{ n.end_day }}</a></p>
+{% if n.days %}<p>{{ n.days }} uncovered calendar days; no balance continuity conclusion.</p>{% else %}<p>Opening less preceding closing: {{ n.difference }}p.</p>{% endif %}{% endif %}
+</article>{% else %}<p>No active continuity assessment for withdrawn evidence.</p>{% endfor %}
+<h2>Retained transactions ({{ review.events|length }})</h2>
+<p>Exact provider references, UTC timestamps and signed pence. No classification or invoice allocation is implied.</p>
+<ul>{% for e in review.events %}<li>{{ e.transaction_id }} · {{ e.occurred_at }} · {{ e.amount_pence }}p</li>{% else %}<li>No retained movements.</li>{% endfor %}</ul>
+{% endif %}
+</main></body></html>

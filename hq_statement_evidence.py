@@ -141,7 +141,96 @@ def listing():
             ON w.batch_id=s.id ORDER BY s.created_at DESC LIMIT 100""")]
 
 
+
+def statement_review(batch):
+    """Review retained events and adjacent periods without any bank verification."""
+    with closing(connect()) as db, db:
+        schema(db)
+        db.commit()
+        db.execute("BEGIN")
+        row = db.execute("""SELECT s.*,w.reason AS withdrawal_reason
+            FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
+            ON w.batch_id=s.id WHERE s.id=?""", (batch,)).fetchone()
+        if row is None:
+            return None
+        statement = dict(row)
+        manifest = json.loads(statement["manifest"])
+        rows = db.execute("""SELECT evidence_id,amount,occurred_at
+            FROM finance_statement_events WHERE batch_id=?
+            ORDER BY occurred_at,evidence_id LIMIT 501""", (batch,)).fetchall()
+        prefix = "monzo:" + statement["account_ref"] + ":"
+        if len(rows) > 500 or any(not r["evidence_id"].startswith(prefix) for r in rows):
+            raise ValueError("Retained event evidence is inconsistent.")
+        canonical = normalise_monzo_rows([
+            dict(transaction_id=r["evidence_id"][len(prefix):], amount_pence=r["amount"],
+                 currency="GBP", booked_at=r["occurred_at"]) for r in rows
+        ], account_ref=statement["account_ref"])
+        roll = preview_bank_rollforward(canonical, opening_pence=statement["opening"],
+                                        closing_pence=statement["closing"])
+        if (digest(manifest) != batch or manifest["account"] != statement["account_ref"]
+                or manifest["start"] != statement["start_day"] or manifest["end"] != statement["end_day"]
+                or manifest["opening"] != statement["opening"] or manifest["closing"] != statement["closing"]
+                or manifest["source_digest"] != statement["source_digest"]
+                or manifest["count"] != len(rows)
+                or manifest["event_digest"] != canonical["canonical_event_digest"]
+                or manifest["rollforward"] != roll or not roll["arithmetically_consistent"]):
+            raise ValueError("Retained statement evidence is inconsistent.")
+        neighbours = []
+        if statement["withdrawal_reason"] is None:
+            for direction, condition, ordering in (
+                    ("Previous", "s.end_day < ?", "s.end_day DESC"),
+                    ("Next", "s.start_day > ?", "s.start_day ASC")):
+                boundary = statement["start_day"] if direction == "Previous" else statement["end_day"]
+                # Conditions and ordering are fixed internal constants, never form input.
+                neighbour = db.execute(f"""SELECT s.id,s.start_day,s.end_day,s.opening,s.closing
+                    FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
+                    ON w.batch_id=s.id WHERE w.batch_id IS NULL AND s.account_ref=?
+                    AND {condition} ORDER BY {ordering},s.id LIMIT 1""",
+                    (statement["account_ref"], boundary)).fetchone()
+                if neighbour is None:
+                    neighbours.append(dict(direction=direction, status="No retained adjacent evidence"))
+                    continue
+                n = dict(neighbour)
+                if direction == "Previous":
+                    days = (date.fromisoformat(statement["start_day"]) -
+                            date.fromisoformat(n["end_day"])).days - 1
+                    difference = statement["opening"] - n["closing"]
+                else:
+                    days = (date.fromisoformat(n["start_day"]) -
+                            date.fromisoformat(statement["end_day"])).days - 1
+                    difference = n["opening"] - statement["closing"]
+                status = ("Coverage gap" if days else
+                          "Balance mismatch" if difference else "Adjacent balances agree")
+                neighbours.append(dict(direction=direction, status=status, days=days,
+                                       difference=difference if not days else None, **n))
+        return dict(statement=statement, events=canonical["events"], roll=roll,
+                    neighbours=neighbours)
+
+
 def register(bp):
+    @bp.get("/hq/finance/statement-evidence/<batch>")
+    @required
+    def statement_evidence_detail(batch):
+        if not storage_ready():
+            abort(503)
+        if len(batch) != 64 or any(c not in "0123456789abcdef" for c in batch):
+            abort(404)
+        review = None
+        error = None
+        status = 200
+        try:
+            review = statement_review(batch)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            error = "Retained evidence is inconsistent. No totals or continuity claims are shown."
+            status = 409
+        except (sqlite3.Error, OSError):
+            error = "Persistent evidence unavailable."
+            status = 503
+        if review is None and error is None:
+            abort(404)
+        return render_template("finance_statement_detail.html", review=review, error=error), status, {"Cache-Control":"no-store"}
+
+
     @bp.route("/hq/finance/statement-evidence", methods=["GET","POST"])
     @required
     def statement_evidence():
