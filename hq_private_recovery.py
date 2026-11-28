@@ -1,7 +1,6 @@
 """Owner-triggered, bounded private SQLite recovery snapshots. Never restores live data."""
 from contextlib import closing
 from pathlib import Path
-import fcntl
 import os
 import re
 import shutil
@@ -94,6 +93,8 @@ def create_snapshot(operation_id):
     _directory(directory)
     deadline = time.monotonic() + MAX_SECONDS
     final = directory / (operation_id + ".sqlite3")
+    # Server-only POSIX locking; offline verification also runs on Windows.
+    import fcntl
     # Serialize across Gunicorn workers; never overwrite or delete completed backups.
     fd = os.open(directory / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
