@@ -152,6 +152,55 @@ class PortalProfileRequestTests(unittest.TestCase):
             reg = db.execute("SELECT registration FROM hq_vehicles WHERE id=?", (self.vehicle_id,)).fetchone()[0]
             self.assertEqual(reg, "AA21 AAA")
 
+    def test_completed_decisions_visible_after_reload_only_to_own_account(self):
+        self.owner_login()
+        csrf = self.signin(self.customer, self.customer_id)
+        self.signin(self.other, self.other_customer_id)
+        resolved = submit_profile_correction(self.customer_id, None, "name",
+                                              "Sample One", uuid.uuid4().hex)
+        declined = submit_profile_correction(self.customer_id, self.vehicle_id,
+                                              "registration", "CD23 XYZ", uuid.uuid4().hex)
+        other = submit_profile_correction(self.other_customer_id, None, "email",
+                                           "other-decision@example.invalid", uuid.uuid4().hex)
+        for ref, decision in ((resolved, "resolved"), (declined, "declined"),
+                              (other, "declined")):
+            self.assertEqual(self.owner.post("/hq/profile-change-requests", data={
+                "csrf": "owner-csrf", "request_id": ref, "decision": decision,
+            }).status_code, 303)
+        for _ in range(2):
+            page = self.customer.get("/customer/profile")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Recent correction decisions", page.data)
+            self.assertIn(b"Resolved", page.data)
+            self.assertIn(b"Declined", page.data)
+            self.assertIn(b"CD23 XYZ", page.data)
+            self.assertNotIn(b"other-decision@example.invalid", page.data)
+            self.assertNotIn(b"Waiting for owner review", page.data)
+            self.assertIn("no-store", page.headers["Cache-Control"])
+        other_page = self.other.get("/customer/profile")
+        self.assertIn(b"other-decision@example.invalid", other_page.data)
+        self.assertNotIn(b"CD23 XYZ", other_page.data)
+        self.assertNotIn(b"Sample One", other_page.data)
+        invalid = self.customer.post("/customer/profile/correction", data={
+            "csrf": csrf, "operation_id": uuid.uuid4().hex,
+            "field": "email", "value": "invalid",
+        })
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn(b"CD23 XYZ", invalid.data)
+        self.assertNotIn(b"other-decision@example.invalid", invalid.data)
+        invalid_vehicle = self.customer.post("/customer/profile/vehicle-request", data={
+            "csrf": csrf, "operation_id": uuid.uuid4().hex,
+            "make": "", "model": "",
+        })
+        self.assertEqual(invalid_vehicle.status_code, 400)
+        self.assertIn(b"CD23 XYZ", invalid_vehicle.data)
+        self.assertNotIn(b"other-decision@example.invalid", invalid_vehicle.data)
+        self.assertEqual(customer_profile_snapshot(self.customer_id)[2], [])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT registration FROM hq_vehicles WHERE id=?",
+                                       (self.vehicle_id,)).fetchone()[0], "AA21 AAA")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_profile_events").fetchone()[0], 6)
+
     def test_csrf_validation_replay_collision_and_field_policy(self):
         csrf = self.signin(self.customer, self.customer_id)
         self.assertEqual(self.customer.post("/customer/profile/correction", data={

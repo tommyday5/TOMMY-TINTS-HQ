@@ -122,7 +122,7 @@ def submit_profile_correction(customer_id, vehicle_id, field, proposed_value, op
         return ref
 
 
-def customer_profile_snapshot(customer_id):
+def customer_profile_snapshot(customer_id, *, include_decisions=False):
     _id(customer_id)
     with connect() as db:
         _schema(db)
@@ -138,6 +138,16 @@ def customer_profile_snapshot(customer_id):
             r.status,r.created_at FROM hq_portal_profile_requests r
             WHERE r.customer_id=? AND r.status='pending'
             ORDER BY r.created_at DESC,r.id DESC LIMIT 20""", (customer_id,))]
+        if include_decisions:
+            # Same read snapshot as the canonical profile and pending requests.
+            # Only this authenticated customer's submitted values and decisions.
+            decisions = [dict(r) for r in db.execute("""SELECT id,vehicle_id,field,
+                proposed_value,status,created_at,decided_at
+                FROM hq_portal_profile_requests WHERE customer_id=?
+                AND status IN ('resolved','declined')
+                ORDER BY decided_at DESC,id DESC LIMIT 50""", (customer_id,))]
+    if include_decisions:
+        return dict(customer), vehicles, pending, decisions
     return dict(customer), vehicles, pending
 
 
@@ -212,12 +222,12 @@ def customer_profile():
     if not customer_id:
         return redirect("/customer/login", code=302)
     try:
-        customer, vehicles, pending = customer_profile_snapshot(customer_id)
+        customer, vehicles, pending, decisions = customer_profile_snapshot(customer_id, include_decisions=True)
     except (LookupError, sqlite3.Error, OSError):
         current_app.logger.exception("Customer profile unavailable")
         abort(503)
     return render_template("customer_profile.html", customer=customer,
-                           vehicles=vehicles, pending=pending,
+                           vehicles=vehicles, pending=pending, decisions=decisions,
                            vehicle_requests=customer_vehicle_requests(customer_id),
                            csrf=session["customer_portal_csrf"],
                            operation_id=secrets.token_hex(16),
@@ -242,9 +252,9 @@ def customer_correction():
                                   request.form.get("field", ""), request.form.get("value", ""),
                                   request.form.get("operation_id", ""))
     except (ValueError, LookupError) as exc:
-        customer, vehicles, pending = customer_profile_snapshot(customer_id)
+        customer, vehicles, pending, decisions = customer_profile_snapshot(customer_id, include_decisions=True)
         return render_template("customer_profile.html", customer=customer,
-                               vehicles=vehicles, pending=pending,
+                               vehicles=vehicles, pending=pending, decisions=decisions,
                                vehicle_requests=customer_vehicle_requests(customer_id),
                                csrf=session["customer_portal_csrf"],
                                operation_id=secrets.token_hex(16),
@@ -306,12 +316,12 @@ def customer_vehicle_addition():
         submit_vehicle_request(customer_id, request.form)
     except (ValueError, LookupError) as exc:
         try:
-            customer, vehicles, pending = customer_profile_snapshot(customer_id)
+            customer, vehicles, pending, decisions = customer_profile_snapshot(customer_id, include_decisions=True)
             additions = customer_vehicle_requests(customer_id)
         except (sqlite3.Error, OSError):
             abort(503)
         return render_template("customer_profile.html", customer=customer,
-            vehicles=vehicles, pending=pending, vehicle_requests=additions,
+            vehicles=vehicles, pending=pending, decisions=decisions, vehicle_requests=additions,
             csrf=session["customer_portal_csrf"], operation_id=secrets.token_hex(16),
             vehicle_operation_id=secrets.token_hex(16),
             submitted=False, vehicle_submitted=False, error=str(exc)), 400
