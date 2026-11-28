@@ -11,7 +11,8 @@ from decimal import Decimal
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
-from hq_core_records import _schema
+from hq_core_records import _schema, StaleWorkRecordError
+from hq_work_materials import _tables as material_tables, post_stock_usage, reverse_stock_usage
 
 UNITS = ("ml", "g", "each", "m")
 MAX_Q = 1000000000  # thousandths of a stock unit
@@ -20,6 +21,7 @@ MAX_COST = 100000000  # pence
 
 def tables(db):
     _schema(db)
+    material_tables(db)
     db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, label_key TEXT NOT NULL UNIQUE,
         unit TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>=0),
@@ -88,10 +90,24 @@ def apply(db, form, actor, item_id):
             if action=="purchase":
                 raw=form.get("purchase_cost","")
                 fields["purchase_pence"]=None if raw=="" else number(raw,2,MAX_COST)
-            if action=="usage" and form.get("work_id"):
-                fields["work_id"]=ref(form.get("work_id"))
+            if action=="usage":
+                if form.get("cost_job"):
+                    choice=form["cost_job"].split(":")
+                    if len(choice)!=2 or not re.fullmatch(r"[0-9]{1,18}",choice[1]) or form.get("work_id"):
+                        raise ValueError("Select one job for combined usage")
+                    if form.get("confirm_cost")!="yes":
+                        raise ValueError("Confirm the material is not already recorded on this job")
+                    fields.update(work_id=ref(choice[0]),job_revision=int(choice[1]))
+                    raw=form.get("actual_cost","")
+                    fields["actual_cost_pence"]=None if raw=="" else number(raw,2,MAX_COST)
+                elif form.get("work_id"):
+                    fields["work_id"]=ref(form.get("work_id"))
         elif action=="reverse":
             fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
+            if form.get("job_revision"):
+                if not re.fullmatch(r"[0-9]{1,18}",form["job_revision"]):
+                    raise ValueError("Reload linked job revision")
+                fields["job_revision"]=int(form["job_revision"])
         elif action not in ("archive","restore"):
             raise ValueError("Invalid movement")
     fields["item_id"]=item_id
@@ -152,6 +168,7 @@ def apply(db, form, actor, item_id):
                 raise ValueError("Only the latest unreversed movement can be reversed; use a new physical count otherwise")
             delta=-target["delta"]
             reverses=target["operation"]
+            reverse_stock_usage(db,reverses,fields.get("job_revision"),actor)
         elif action=="count":
             delta=fields["quantity"]-balance
         elif action=="purchase":
@@ -173,6 +190,15 @@ def apply(db, form, actor, item_id):
         balance+=delta
         if not 0<=balance<=MAX_Q:
             raise ValueError("Movement would result in invalid stock; check the physical count")
+        if action=="usage" and "job_revision" in fields:
+            try:
+                post_stock_usage(db,op,work_id,fields["job_revision"],{
+                    "operation_id":op,"material_name":row["label"],"unit":row["unit"],
+                    "quantity":str(Decimal(fields["quantity"])/1000),
+                    "actual_cost_pence":"" if fields["actual_cost_pence"] is None else str(fields["actual_cost_pence"]),
+                    "source_note":"Stock usage "+op},actor)
+            except StaleWorkRecordError as exc:
+                raise ValueError(str(exc)) from exc
         db.execute("UPDATE hq_workshop_stock SET quantity=?,revision=? WHERE id=?",
                    (balance,rev+1,item_id))
     db.execute("""INSERT INTO hq_workshop_stock_events
@@ -230,13 +256,16 @@ def register(bp):
                     item=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
                     if not item:
                         abort(404)
-                    events=[dict(r) for r in db.execute("""SELECT e.*,
+                    events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed
-                        FROM hq_workshop_stock_events e WHERE item_id=? ORDER BY revision DESC LIMIT 100""",(item_id,))]
+                        FROM hq_workshop_stock_events e
+                        LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=e.operation
+                        LEFT JOIN hq_work_records w ON w.id=e.work_id
+                        WHERE e.item_id=? ORDER BY e.revision DESC LIMIT 100""",(item_id,))]
                     latest=db.execute("""SELECT operation,action FROM hq_workshop_stock_events
                         WHERE item_id=? AND action IN ('purchase','usage','waste','count','reverse')
                         ORDER BY revision DESC LIMIT 1""",(item_id,)).fetchone()
-                    jobs=[dict(r) for r in db.execute("""SELECT w.id,w.service,v.registration
+                    jobs=[dict(r) for r in db.execute("""SELECT w.id,w.service,w.revision,w.status,v.registration
                         FROM hq_work_records w JOIN hq_vehicles v ON v.id=w.vehicle_id
                         LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
                         WHERE w.kind='job' AND COALESCE(a.is_archived,0)=0
