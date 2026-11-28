@@ -25,6 +25,6 @@
 {% else %}<p role="alert">Balance mismatch. Save disabled.</p>{% endif %}</article>{% endif %}
 </form>
 <h2>Retained statement history</h2><p>Last 100 saved statements; withdrawn evidence is retained and excluded from active overlap checks.</p>
-{% for row in rows %}<article><h3>{{ row.account_ref }} · {{ row.start_day }} to {{ row.end_day }}</h3><p>Opening {{ row.opening }}p · closing {{ row.closing }}p · owner-supplied; not bank verified.</p><p>Manifest <code>{{ row.id }}</code> · {{ row.created_at }}</p>
+{% for row in rows %}<article><h3>{{ row.account_ref }} · {{ row.start_day }} to {{ row.end_day }}</h3><p>Opening {{ row.opening }}p · closing {{ row.closing }}p · owner-supplied; not bank verified.</p><p>Manifest <code>{{ row.id }}</code> · {{ row.created_at }}</p><p><a href="/hq/finance/statement-evidence/{{ row.id }}">Review retained transactions and adjacent statement balances</a></p>
 {% if row.withdrawal_reason %}<p>Withdrawn: {{ row.withdrawal_reason }}</p>{% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="batch" value="{{ row.id }}"><label>Withdrawal reason<input name="reason" required maxlength="500"></label><label><input type="checkbox" name="confirm" value="yes" required> Confirm withdrawal (history retained)</label><button name="action" value="withdraw">Withdraw evidence</button></form>{% endif %}</article>{% else %}<p>No saved statements.</p>{% endfor %}
 </main></body></html>
