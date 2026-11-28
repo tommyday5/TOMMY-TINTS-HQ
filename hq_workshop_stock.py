@@ -1,0 +1,250 @@
+"""Private workshop consumable quantities and reported purchases, not cash or job costing."""
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from flask import abort, redirect, render_template, request, session
+from customer_request_store import connect, storage_ready
+from hq_auth import required
+from hq_core_records import _schema
+
+UNITS = ("ml", "g", "each", "m")
+MAX_Q = 1000000000  # thousandths of a stock unit
+MAX_COST = 100000000  # pence
+
+
+def tables(db):
+    _schema(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock (
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, label_key TEXT NOT NULL UNIQUE,
+        unit TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>=0),
+        revision INTEGER NOT NULL, archived INTEGER NOT NULL CHECK(archived IN(0,1)))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock_events (
+        operation TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES hq_workshop_stock(id),
+        revision INTEGER NOT NULL, action TEXT NOT NULL, delta INTEGER NOT NULL,
+        balance INTEGER NOT NULL, purchase_pence INTEGER, reference TEXT NOT NULL,
+        work_id TEXT REFERENCES hq_work_records(id), reverses TEXT UNIQUE,
+        payload TEXT NOT NULL, actor_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+        UNIQUE(item_id,revision))""")
+
+
+def ref(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{32}",value):
+        raise ValueError("Invalid reference")
+    return value
+
+
+def number(value, places, maximum):
+    if not isinstance(value,str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,"+str(places)+r"})?",value):
+        raise ValueError("Enter a valid exact non-negative amount")
+    result=int(Decimal(value)*10**places)
+    if result>maximum:
+        raise ValueError("Amount exceeds the allowed limit")
+    return result
+
+
+def note(value, limit, required=False):
+    value=" ".join((value or "").split())
+    if len(value)>limit or (required and not value):
+        raise ValueError("Enter a valid name or evidence reference")
+    return value
+
+
+def apply(db, form, actor, item_id):
+    op=ref(form.get("operation"))
+    if not actor or form.get("confirm")!="yes":
+        raise ValueError("Explicit owner confirmation required")
+    raw_rev=form.get("revision","")
+    if not re.fullmatch(r"[0-9]{1,10}",raw_rev):
+        raise ValueError("Reload the current revision")
+    rev=int(raw_rev)
+    action=form.get("action")
+    fields={"action":action,"revision":rev}
+    if item_id is None:
+        if action!="create" or rev!=0:
+            raise ValueError("Invalid creation")
+        item_id=op
+        unit=form.get("unit")
+        if unit not in UNITS:
+            raise ValueError("Select a stock unit")
+        fields.update(label=note(form.get("label"),100,True),unit=unit,
+                      quantity=number(form.get("quantity"),3,MAX_Q),
+                      reference=note(form.get("reference"),180,True))
+    else:
+        ref(item_id)
+        if action=="rename":
+            fields["label"]=note(form.get("label"),100,True)
+        elif action in ("purchase","usage","waste","count"):
+            qty=number(form.get("quantity"),3,MAX_Q)
+            if action!="count" and qty==0:
+                raise ValueError("Movement quantity must be positive")
+            fields.update(quantity=qty,reference=note(form.get("reference"),180,True))
+            if action=="purchase":
+                raw=form.get("purchase_cost","")
+                fields["purchase_pence"]=None if raw=="" else number(raw,2,MAX_COST)
+            if action=="usage" and form.get("work_id"):
+                fields["work_id"]=ref(form.get("work_id"))
+        elif action=="reverse":
+            fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
+        elif action not in ("archive","restore"):
+            raise ValueError("Invalid movement")
+    fields["item_id"]=item_id
+    payload=json.dumps(fields,sort_keys=True)
+    actor_hash=hashlib.sha256(actor.encode()).hexdigest()
+    prior=db.execute("SELECT payload,actor_hash FROM hq_workshop_stock_events WHERE operation=?",(op,)).fetchone()
+    if prior:
+        if prior["payload"]!=payload or prior["actor_hash"]!=actor_hash:
+            raise ValueError("Operation already used with different details")
+        return item_id
+    row=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
+    label=fields.get("label")
+    if label and db.execute("SELECT 1 FROM hq_workshop_stock WHERE label_key=? AND id<>?",
+                            (label.casefold(),item_id)).fetchone():
+        raise ValueError("Stock name already exists")
+    purchase=None
+    work_id=None
+    reverses=None
+    reference=fields.get("reference","")
+    if action=="create":
+        if row:
+            raise ValueError("Stock item already exists")
+        balance=delta=fields["quantity"]
+        db.execute("INSERT INTO hq_workshop_stock VALUES(?,?,?,?,?,1,0)",
+                   (item_id,label,label.casefold(),fields["unit"],balance))
+    else:
+        if not row:
+            raise LookupError("Stock item not found")
+        if row["revision"]!=rev:
+            raise ValueError("Stock changed; reload before saving")
+        if row["archived"] and action!="restore":
+            raise ValueError("Restore this item before editing")
+        balance=row["quantity"]
+        delta=0
+        if action=="rename":
+            db.execute("UPDATE hq_workshop_stock SET label=?,label_key=? WHERE id=?",
+                       (label,label.casefold(),item_id))
+        elif action=="archive":
+            if balance:
+                raise ValueError("Stock must be zero before archiving")
+            db.execute("UPDATE hq_workshop_stock SET archived=1 WHERE id=?",(item_id,))
+        elif action=="restore":
+            if not row["archived"]:
+                raise ValueError("Item is already active")
+            db.execute("UPDATE hq_workshop_stock SET archived=0 WHERE id=?",(item_id,))
+        elif action=="reverse":
+            target=db.execute("""SELECT * FROM hq_workshop_stock_events
+                WHERE operation=? AND item_id=? AND action IN ('purchase','usage','waste','count')""",
+                (fields["target"],item_id)).fetchone()
+            # A physical stocktake resets quantity: older changes cannot be
+            # reversed through it. Only the most recent quantity event may be reversed.
+            latest=db.execute("""SELECT operation FROM hq_workshop_stock_events
+                WHERE item_id=? AND action IN ('purchase','usage','waste','count','reverse')
+                ORDER BY revision DESC LIMIT 1""",(item_id,)).fetchone()
+            if (not target or not latest or latest["operation"]!=target["operation"]
+                or db.execute("SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?",
+                              (fields["target"],)).fetchone()):
+                raise ValueError("Only the latest unreversed movement can be reversed; use a new physical count otherwise")
+            delta=-target["delta"]
+            reverses=target["operation"]
+        elif action=="count":
+            delta=fields["quantity"]-balance
+        elif action=="purchase":
+            delta=fields["quantity"]
+            purchase=fields["purchase_pence"]
+            if db.execute("""SELECT 1 FROM hq_workshop_stock_events e WHERE e.item_id=?
+                AND e.action='purchase' AND lower(e.reference)=lower(?)
+                AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation)""",
+                (item_id,reference)).fetchone():
+                raise ValueError("Purchase reference already used for this item")
+        else:
+            delta=-fields["quantity"]
+            work_id=fields.get("work_id")
+            if work_id and not db.execute("""SELECT 1 FROM hq_work_records w
+                LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+                WHERE w.id=? AND w.kind='job' AND COALESCE(a.is_archived,0)=0""",
+                (work_id,)).fetchone():
+                raise ValueError("Select an existing unarchived HQ job")
+        balance+=delta
+        if not 0<=balance<=MAX_Q:
+            raise ValueError("Movement would result in invalid stock; check the physical count")
+        db.execute("UPDATE hq_workshop_stock SET quantity=?,revision=? WHERE id=?",
+                   (balance,rev+1,item_id))
+    db.execute("""INSERT INTO hq_workshop_stock_events
+        (operation,item_id,revision,action,delta,balance,purchase_pence,reference,work_id,
+         reverses,payload,actor_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (op,item_id,rev+1,action,delta,balance,purchase,reference,work_id,reverses,
+         payload,actor_hash,datetime.now(timezone.utc).isoformat()))
+    return item_id
+
+
+def register(bp):
+    @bp.route("/hq/workshop-stock",methods=["GET","POST"])
+    @bp.route("/hq/workshop-stock/<item_id>",methods=["GET","POST"])
+    @required
+    def workshop_stock(item_id=None):
+        if not storage_ready():
+            abort(503)
+        if item_id is not None:
+            try:
+                ref(item_id)
+            except ValueError:
+                abort(404)
+        csrf=session.get("csrf")
+        actor=session.get("google_sub")
+        if not csrf or not actor:
+            abort(403)
+        error=None
+        status=200
+        try:
+            with closing(connect()) as db, db:
+                tables(db)
+                db.commit()
+                if request.method=="POST":
+                    if request.content_length is None or request.content_length>8192:
+                        abort(413)
+                    if not secrets.compare_digest(request.form.get("csrf",""),csrf):
+                        abort(403)
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        saved=apply(db,request.form,actor,item_id)
+                    except ValueError as exc:
+                        db.rollback()
+                        error,status=str(exc),409
+                    else:
+                        return redirect("/hq/workshop-stock/"+saved,303)
+                db.execute("BEGIN")
+                item=None
+                events=[]
+                items=[]
+                jobs=[]
+                latest=None
+                if item_id is None:
+                    items=[dict(r) for r in db.execute("SELECT * FROM hq_workshop_stock ORDER BY archived,label_key")]
+                else:
+                    item=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
+                    if not item:
+                        abort(404)
+                    events=[dict(r) for r in db.execute("""SELECT e.*,
+                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed
+                        FROM hq_workshop_stock_events e WHERE item_id=? ORDER BY revision DESC LIMIT 100""",(item_id,))]
+                    latest=db.execute("""SELECT operation,action FROM hq_workshop_stock_events
+                        WHERE item_id=? AND action IN ('purchase','usage','waste','count','reverse')
+                        ORDER BY revision DESC LIMIT 1""",(item_id,)).fetchone()
+                    jobs=[dict(r) for r in db.execute("""SELECT w.id,w.service,v.registration
+                        FROM hq_work_records w JOIN hq_vehicles v ON v.id=w.vehicle_id
+                        LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+                        WHERE w.kind='job' AND COALESCE(a.is_archived,0)=0
+                        ORDER BY w.created_at DESC LIMIT 200""")]
+                return render_template("hq_workshop_stock.html",item=item,items=items,
+                    events=events,jobs=jobs,latest=latest,units=UNITS,csrf=csrf,error=error,
+                    operation=lambda:secrets.token_hex(16)),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
+        except LookupError:
+            abort(404)
+        except (sqlite3.Error,OSError):
+            abort(503)
