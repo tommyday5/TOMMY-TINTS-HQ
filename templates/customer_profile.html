@@ -65,5 +65,13 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 {% if pending %}<section class="card"><h2>Waiting for owner review</h2>
 {% for item in pending %}<p><strong>{{ item.field|replace('_',' ')|title }}</strong>: {{ item.proposed_value }} · pending{% if item.vehicle_id %} (vehicle){% endif %}</p>{% endfor %}
 </section>{% endif %}
+<section class="card"><h2>Recent correction decisions</h2>
+<p>Last 50 completed requests. A decision describes the request at the time it was reviewed, not necessarily your current saved details.</p>
+{% for item in decisions %}<article>
+<p><strong>{{ item.field|replace('_',' ')|title }}</strong>: {{ item.proposed_value }}{% if item.vehicle_id %} (vehicle){% endif %}</p>
+<p>{% if item.status == 'resolved' %}<strong>Resolved — matched saved HQ details when reviewed.</strong>{% else %}<strong>Declined — correction not applied through this request.</strong>{% endif %}</p>
+<p>Requested {{ item.created_at[:10] }} · Reviewed {{ item.decided_at[:10] if item.decided_at else 'Date unavailable' }}</p>
+</article>{% else %}<p>No completed correction requests yet.</p>{% endfor %}
+</section>
 <p>Correcting a vehicle linked to approved work may require a separate evidence-preserving review. No customer booking, price, invoice or payment changes when you submit a correction.</p>
 </main></body></html>
