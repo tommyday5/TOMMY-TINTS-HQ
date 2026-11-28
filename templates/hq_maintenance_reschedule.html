@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Maintenance change requests — Tommy Tints</title>
+<style>
+:root{color-scheme:dark;background:#090b10;color:#fafafa;font-family:system-ui,sans-serif}
+body{padding:clamp(12px,3vw,32px)}main{max-width:850px;margin:auto}a{color:#ff727c}
+article{background:#181a21;border:1px solid #444851;border-radius:13px;padding:18px;margin:14px 0}
+p{color:#c5c9d3;line-height:1.5}label{display:block;margin:10px 0}input,button{font:inherit;padding:10px;border-radius:8px}button{background:#b71128;color:white;border:1px solid #fa3145;cursor:pointer;margin:5px 4px 0 0}input[type=date],input[type=time]{background:#101319;color:white;border:1px solid #666;max-width:100%}code{overflow-wrap:anywhere}.warning{border-left:4px solid #e7c72d;padding:10px;background:#302719}.error{border-left:4px solid #ff586a;padding:10px}
+</style></head><body><main>
+<p><a href="{{ '/hq/maintenance/visits' if owner else '/customer/maintenance' }}">← Maintenance visits</a></p>
+<h1>Maintenance change requests</h1>
+<p class="warning">Requests concern provisional native maintenance visits only. Approval updates the saved HQ visit time, not a confirmed appointment or an external Calendar/Square booking. It does not charge a fee or consume an allowance. {% if owner %}Check the full diary and travel requirements separately before approving; a start-time collision check is not an availability guarantee.{% endif %}</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if saved %}<p role="status">Decision or request saved in HQ.</p>{% endif %}
+{% if not owner %}
+<h2>Request a new time</h2>
+{% for v in visits %}
+<article><h3>{{ v.service }}</h3><p>Current provisional time: {{ v.visit_day }} {{ v.visit_time }}</p>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="request">
+<input type="hidden" name="visit_id" value="{{ v.id }}"><input type="hidden" name="revision" value="{{ v.revision }}">
+<input type="hidden" name="operation_id" value="{{ operations[v.id] }}">
+<label>Preferred date <input name="date" type="date" min="{{ today }}" required></label>
+<label>Preferred UK time <input name="time" type="time" required></label>
+<button>Request change</button></form></article>
+{% else %}<p>No eligible shared planned visits without a pending change request.</p>{% endfor %}
+{% endif %}
+<h2>{{ 'Owner review and history' if owner else 'My requests and decisions' }}</h2>
+{% if truncated %}<p>Showing the first 200 requests, pending first. Older entries remain saved.</p>{% endif %}
+{% for r in items %}
+<article>
+{% if owner %}<h3>{{ r.customer_name }}</h3><p><a href="/hq/maintenance/visits/{{ r.visit_id }}">Open canonical visit</a></p>{% endif %}
+<p>Original provisional time: {{ r.original_day }} {{ r.original_time }}</p>
+<p>Requested time: {{ r.requested_day }} {{ r.requested_time }}</p>
+<p><strong>{{ r.status|title }}</strong>{% if r.decided_at %} · {{ r.decided_at }}{% endif %}</p>
+{% if r.status=='approved' %}<p>Approved at review; see the current maintenance visit for subsequent changes. Not a confirmed booking.</p>{% endif %}
+{% if r.status=='pending' %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ r.id }}">
+{% if owner %}
+{% set changed = r.current_revision != r.visit_revision or r.current_status != 'planned' or r.current_archived or not r.current_visible or r.current_customer != r.customer_id %}
+{% if changed %}<p class="warning">Visit changed; decline this request. A fresh request is needed.</p>{% endif %}
+<label><input type="checkbox" name="confirm" value="yes" required> I confirm this decision; for approval I have reviewed the diary and travel feasibility.</label>
+{% if not changed %}<button name="decision" value="approved">Approve provisional time change</button>{% endif %}
+<button name="decision" value="declined">Decline request</button>
+{% else %}<button name="action" value="withdraw">Withdraw request</button>{% endif %}
+</form>{% endif %}
+</article>
+{% else %}<p>No saved requests yet.</p>{% endfor %}
+</main></body></html>

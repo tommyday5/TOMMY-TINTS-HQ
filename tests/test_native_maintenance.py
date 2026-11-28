@@ -157,5 +157,87 @@ class NativeMaintenanceTests(unittest.TestCase):
             save_visit(self.details(actual_minutes="1441"))
 
 
+    def test_customer_change_request_owner_approval_and_isolation(self):
+        self.login()
+        visit = save_visit(self.details(visit_day="2099-12-10", portal_visible="1"))
+        hidden = save_visit(self.details(visit_day="2099-12-11"))
+        other = save_visit(self.details(customer_id=self.customer_b, vehicle_id=self.vehicle_b,
+                                        visit_day="2099-12-12", portal_visible="1"))
+        with self.public.session_transaction() as sess:
+            sess["customer_portal_csrf"] = "customer-fixture"
+        url = "/customer/maintenance/reschedule"
+        owner_url = "/hq/maintenance/reschedule"
+        data = dict(action="request", csrf="customer-fixture", visit_id=visit,
+                    revision="0", date="2099-12-15", time="10:00",
+                    operation_id=uuid.uuid4().hex)
+        self.assertEqual(self.public.get(url).status_code, 302)
+        self.assertEqual(self.public.get(owner_url).status_code, 302)
+        with patch("hq_native_maintenance.active_customer", return_value=self.customer_a):
+            page = self.public.get(url)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(visit.encode(), page.data)
+            self.assertNotIn(other.encode(), page.data)
+            self.assertNotIn(hidden.encode(), page.data)
+            self.assertNotIn(b"PRIVATE MARGIN", page.data)
+            self.assertEqual(self.public.post(url, data={**data, "csrf":"bad"}).status_code, 403)
+            self.assertEqual(self.public.post(url, data={**data, "visit_id":other}).status_code, 404)
+            self.assertEqual(self.public.post(url, data={**data, "visit_id":hidden}).status_code, 404)
+            self.assertEqual(self.public.post(url, data=data).status_code, 303)
+            self.assertEqual(self.public.post(url, data=data).status_code, 303)
+            self.assertEqual(self.public.post(url, data={**data, "operation_id":uuid.uuid4().hex}).status_code, 409)
+        with connect() as db:
+            rows = db.execute("SELECT * FROM hq_maintenance_reschedule_requests").fetchall()
+            self.assertEqual(len(rows), 1)
+            ref = rows[0]["id"]
+        self.assertEqual(visit_snapshot(visit)["visit_day"], "2099-12-10")
+        review = self.owner.get(owner_url)
+        self.assertIn(ref.encode(), review.data)
+        self.assertIn(b"Synthetic One", review.data)
+        decision = dict(csrf="fixture-csrf", request_id=ref, decision="approved", confirm="yes")
+        self.assertEqual(self.owner.post(owner_url, data={**decision,"confirm":""}).status_code, 409)
+        self.assertEqual(self.owner.post(owner_url, data=decision).status_code, 303)
+        self.assertEqual(self.owner.post(owner_url, data=decision).status_code, 303)
+        changed = visit_snapshot(visit)
+        self.assertEqual((changed["visit_day"],changed["visit_time"],changed["revision"],changed["status"]),
+                         ("2099-12-15","10:00",1,"planned"))
+        self.assertIsNone(changed["planned_price_pence"])
+        with patch("hq_native_maintenance.active_customer", return_value=self.customer_a):
+            page = self.public.get(url)
+            self.assertIn(b"Approved", page.data)
+            self.assertIn(b"2099-12-15", self.public.get("/customer/maintenance").data)
+            self.assertIn("no-store",page.headers["Cache-Control"])
+        with patch("hq_native_maintenance.active_customer", return_value=self.customer_b):
+            page = self.public.get(url)
+            self.assertNotIn(b"2099-12-15",page.data)
+            self.assertEqual(self.public.post(url,data={"csrf":"customer-fixture",
+                "action":"withdraw","request_id":ref}).status_code,404)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_maintenance_visit_audit WHERE visit_id=?",
+                                        (visit,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0],0)
+
+    def test_reschedule_conflict_stale_revision_and_withdrawal(self):
+        from hq_native_maintenance import submit_reschedule, decide_reschedule
+        first = self.details(visit_day="2099-11-01", portal_visible="1")
+        visit = save_visit(first)
+        blocked = save_visit(self.details(customer_id=self.customer_b,vehicle_id=self.vehicle_b,
+                            visit_day="2099-11-02",visit_time="10:00"))
+        ref = submit_reschedule(self.customer_a,visit,0,"2099-11-02","10:00",uuid.uuid4().hex)
+        with self.assertRaisesRegex(ValueError,"start time"):
+            decide_reschedule(ref,"approved",actor="synthetic-owner")
+        self.assertEqual(visit_snapshot(visit)["revision"],0)
+        archive_visit(blocked,0,archive=True)
+        save_visit({**first,"visit_time":"12:00"},visit_id=visit,expected_revision=0)
+        with self.assertRaisesRegex(ValueError,"Visit changed"):
+            decide_reschedule(ref,"approved",actor="synthetic-owner")
+        decide_reschedule(ref,"declined",actor="synthetic-owner")
+        next_ref = submit_reschedule(self.customer_a,visit,1,"2099-11-03","11:00",uuid.uuid4().hex)
+        decide_reschedule(next_ref,"withdrawn",actor=self.customer_a,customer_id=self.customer_a)
+        with self.assertRaisesRegex(ValueError,"already been decided"):
+            decide_reschedule(next_ref,"approved",actor="synthetic-owner")
+        self.assertEqual(visit_snapshot(visit)["visit_time"],"12:00")
+
+
+
 if __name__ == "__main__":
     unittest.main()
