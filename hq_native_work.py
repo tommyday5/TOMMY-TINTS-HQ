@@ -1273,3 +1273,8 @@ def timer_push_worker():
     response = current_app.send_static_file("timer-push-sw.js")
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+# Private planned lead assignment, separate from actual labour and payroll.
+from hq_staff_allocation import register as register_staff_allocation
+register_staff_allocation(native_work)
