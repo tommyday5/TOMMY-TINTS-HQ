@@ -227,8 +227,8 @@ def latest_link(db, source):
         WHERE source_id=? ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
 
 
-def link_preview(db, batch, source):
-    review = _statement_review(db, batch)
+def link_preview(db, batch, source, review=None):
+    review = review if review is not None else _statement_review(db, batch)
     if not review or review["statement"]["withdrawal_reason"] is not None:
         raise ValueError("Choose active retained statement evidence.")
     events = [e for e in review["events"] if e["transaction_id"] == source]
@@ -264,26 +264,33 @@ def link_preview(db, batch, source):
                     occurred_at=event["occurred_at"], amount_pence=event["amount_pence"],
                     proposal_kind=kind, proposal_id=row["id"], proposal_manifest=row["manifest"],
                     reference=data.get("reference"))
-    return dict(evidence=evidence, stamp=digest(evidence))
+    stamp = digest(evidence)
+    previous = latest_link(db, source)
+    return dict(evidence=evidence, stamp=stamp,
+                approval=digest([stamp, previous["id"] if previous else None]))
 
 
 def save_link(db, batch, source, stamp, operation, actor):
     current = link_preview(db, batch, source)
-    if not secrets.compare_digest(current["stamp"], stamp):
-        raise ValueError("Evidence changed; review the exact link again.")
     prior = db.execute("SELECT * FROM finance_statement_settlement_links WHERE operation=?", (operation,)).fetchone()
     active = latest_link(db, source)
     if prior:
+        previous = db.execute("""SELECT id FROM finance_statement_settlement_links
+            WHERE source_id=? AND id<? ORDER BY id DESC LIMIT 1""", (source,prior["id"])).fetchone()
+        original_approval = digest([current["stamp"], previous["id"] if previous else None])
         if (active and prior["id"] == active["id"] and prior["state"] == "linked"
-                and prior["manifest"] == stamp and prior["actor"] == actor):
+                and prior["manifest"] == current["stamp"] and prior["actor"] == actor
+                and secrets.compare_digest(original_approval, stamp)):
             return
         raise ValueError("Operation already used or link withdrawn.")
+    if not secrets.compare_digest(current["approval"], stamp):
+        raise ValueError("Evidence or link history changed; review the exact link again.")
     if active and active["state"] == "linked":
         raise ValueError("Withdraw the existing link before saving another.")
     db.execute("""INSERT INTO finance_statement_settlement_links
         (batch_id,source_id,state,manifest,evidence,actor,operation,created_at)
         VALUES(?,?,'linked',?,?,?,?,?)""",
-        (batch,source,stamp,json.dumps(current["evidence"],sort_keys=True),actor,operation,
+        (batch,source,current["stamp"],json.dumps(current["evidence"],sort_keys=True),actor,operation,
          datetime.now(timezone.utc).isoformat()))
 
 
@@ -308,7 +315,7 @@ def withdraw_link(db, batch, source, target, reason, operation, actor):
          datetime.now(timezone.utc).isoformat()))
 
 
-def link_history(db, batch):
+def link_history(db, batch, review):
     # Preserve access to every current link, even after many historical edits.
     rows = db.execute("""SELECT e.*, NOT EXISTS
         (SELECT 1 FROM finance_statement_settlement_links n
@@ -328,7 +335,7 @@ def link_history(db, batch):
         item["current_agreement"] = False
         if item["active"]:
             try:
-                item["current_agreement"] = link_preview(db,batch,item["source_id"])["stamp"] == item["manifest"]
+                item["current_agreement"] = link_preview(db,batch,item["source_id"],review)["stamp"] == item["manifest"]
             except (ValueError,TypeError,KeyError,OverflowError):
                 pass
         item["operation"] = secrets.token_hex(16)
@@ -387,7 +394,7 @@ def register(bp):
                 review = _statement_review(db,batch)
                 if review is None:
                     abort(404)
-                links = link_history(db,batch)
+                links = link_history(db,batch,review)
         except (ValueError,TypeError,KeyError,OverflowError):
             review = preview = None
             links = []
