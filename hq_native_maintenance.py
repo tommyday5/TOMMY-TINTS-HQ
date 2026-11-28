@@ -418,3 +418,249 @@ def customer_index():
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Customer maintenance unavailable")
         abort(503)
+
+
+# Customer change requests for provisional native maintenance visits. This does
+# not alter a confirmed booking, a provider calendar, a package or a payment.
+def _reschedule_tables(db):
+    _tables(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_maintenance_reschedule_requests (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL UNIQUE,
+        visit_id TEXT NOT NULL REFERENCES hq_maintenance_visits(id),
+        customer_id TEXT NOT NULL REFERENCES hq_customers(id),
+        visit_revision INTEGER NOT NULL,
+        original_day TEXT NOT NULL,
+        original_time TEXT NOT NULL,
+        requested_day TEXT NOT NULL,
+        requested_time TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','approved','declined','withdrawn')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        decision_actor_fingerprint TEXT
+    )""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS hq_maintenance_reschedule_pending
+        ON hq_maintenance_reschedule_requests(visit_id) WHERE status='pending'""")
+
+
+def _uk_today():
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Europe/London")).date()
+
+
+def _reschedule_slot(day, clock):
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError("Choose a valid date")
+    try:
+        parsed = date.fromisoformat(day)
+        time.fromisoformat(clock)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a valid date and time")
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+        raise ValueError("Choose a valid time")
+    if not _uk_today() <= parsed <= date(2100, 12, 31):
+        raise ValueError("Choose a date from today onwards")
+    return day, clock
+
+
+def _reschedule_revision(raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", raw):
+        raise ValueError("Reload the visit before requesting a change")
+    revision = int(raw)
+    if revision >= 2147483647:
+        raise ValueError("Invalid visit revision")
+    return revision
+
+
+def submit_reschedule(customer_id, visit_id, revision, day, clock, operation_id):
+    if not storage_ready():
+        raise OSError("Persistent HQ storage unavailable")
+    for ref in (customer_id, visit_id, operation_id):
+        _reference(ref)
+    day, clock = _reschedule_slot(day, clock)
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _reschedule_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        retry = db.execute("SELECT * FROM hq_maintenance_reschedule_requests WHERE operation_id=?",
+                           (operation_id,)).fetchone()
+        if retry:
+            if (retry["customer_id"], retry["visit_id"], retry["visit_revision"],
+                retry["requested_day"], retry["requested_time"]) != (
+                    customer_id, visit_id, revision, day, clock):
+                raise ValueError("Submission reference already used")
+            return retry["id"]
+        visit = db.execute("""SELECT * FROM hq_maintenance_visits
+            WHERE id=? AND customer_id=? AND portal_visible=1 AND archived=0""",
+                           (visit_id, customer_id)).fetchone()
+        if not visit:
+            raise LookupError("Visit not found")
+        if (visit["status"] != "planned" or visit["revision"] != revision or
+                visit["visit_day"] < _uk_today().isoformat()):
+            raise ValueError("This planned visit changed or is no longer eligible; reload")
+        if (visit["visit_day"], visit["visit_time"]) == (day, clock):
+            raise ValueError("Choose a different date or time")
+        if db.execute("""SELECT 1 FROM hq_maintenance_reschedule_requests
+                WHERE visit_id=? AND status='pending'""", (visit_id,)).fetchone():
+            raise ValueError("A change request is already awaiting review")
+        ref = uuid.uuid4().hex
+        db.execute("""INSERT INTO hq_maintenance_reschedule_requests
+            (id,operation_id,visit_id,customer_id,visit_revision,original_day,
+             original_time,requested_day,requested_time,status,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
+            (ref, operation_id, visit_id, customer_id, revision, visit["visit_day"],
+             visit["visit_time"], day, clock, _now()))
+        return ref
+
+
+def decide_reschedule(ref, decision, *, actor, customer_id=None):
+    if not storage_ready():
+        raise OSError("Persistent HQ storage unavailable")
+    _reference(ref)
+    if customer_id is not None:
+        _reference(customer_id)
+        if decision != "withdrawn":
+            raise ValueError("Invalid customer action")
+    elif decision not in ("approved", "declined"):
+        raise ValueError("Invalid owner action")
+    if not isinstance(actor, str) or not actor:
+        raise ValueError("Actor required")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _reschedule_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM hq_maintenance_reschedule_requests WHERE id=?",
+                         (ref,)).fetchone()
+        if not row or (customer_id is not None and row["customer_id"] != customer_id):
+            raise LookupError("Request not found")
+        if row["status"] == decision:
+            return  # exact replay never changes the visit again
+        if row["status"] != "pending":
+            raise ValueError("Request has already been decided")
+        if decision == "approved":
+            day, clock = _reschedule_slot(row["requested_day"], row["requested_time"])
+            visit = db.execute("SELECT * FROM hq_maintenance_visits WHERE id=?",
+                               (row["visit_id"],)).fetchone()
+            if (not visit or visit["customer_id"] != row["customer_id"] or
+                    visit["archived"] or not visit["portal_visible"] or
+                    visit["status"] != "planned" or visit["revision"] != row["visit_revision"] or
+                    visit["visit_day"] < _uk_today().isoformat() or
+                    (visit["visit_day"], visit["visit_time"]) !=
+                    (row["original_day"], row["original_time"])):
+                raise ValueError("Visit changed; decline this request and ask for a fresh one")
+            if db.execute("""SELECT 1 FROM hq_maintenance_visits
+                WHERE id!=? AND archived=0 AND status!='cancelled'
+                AND visit_day=? AND visit_time=?""", (visit["id"], day, clock)).fetchone():
+                raise ValueError("Another native visit already uses this start time")
+            before = _record(visit)
+            after = {**before, "visit_day": day, "visit_time": clock}
+            changed = db.execute("""UPDATE hq_maintenance_visits
+                SET visit_day=?,visit_time=?,revision=revision+1,updated_at=?
+                WHERE id=? AND revision=?""",
+                (day, clock, _now(), visit["id"], visit["revision"]))
+            if changed.rowcount != 1:
+                raise ValueError("Visit changed; reload")
+            _audit(db, visit["id"], visit["revision"] + 1, "edit", before, after, actor)
+        db.execute("""UPDATE hq_maintenance_reschedule_requests
+            SET status=?,decided_at=?,decision_actor_fingerprint=? WHERE id=? AND status='pending'""",
+            (decision, _now(), hashlib.sha256(actor.encode("utf-8")).hexdigest(), ref))
+
+
+def _reschedule_page(customer_id=None, error=None, status=200):
+    if not storage_ready():
+        abort(503)
+    try:
+        with connect() as db:
+            _schema(db)
+            _reschedule_tables(db)
+            db.execute("BEGIN")
+            if customer_id is None:
+                visits = []
+                rows = db.execute("""SELECT r.*, c.name AS customer_name,
+                    v.revision AS current_revision, v.status AS current_status,
+                    v.archived AS current_archived, v.portal_visible AS current_visible,
+                    v.customer_id AS current_customer
+                    FROM hq_maintenance_reschedule_requests r
+                    JOIN hq_customers c ON c.id=r.customer_id
+                    JOIN hq_maintenance_visits v ON v.id=r.visit_id
+                    ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,
+                    r.created_at DESC,r.id DESC LIMIT 201""").fetchall()
+            else:
+                visits = [dict(r) for r in db.execute("""SELECT v.id,v.revision,v.visit_day,
+                    v.visit_time,v.service FROM hq_maintenance_visits v
+                    WHERE v.customer_id=? AND v.portal_visible=1 AND v.archived=0
+                    AND v.status='planned' AND v.visit_day>=?
+                    AND NOT EXISTS (SELECT 1 FROM hq_maintenance_reschedule_requests r
+                        WHERE r.visit_id=v.id AND r.status='pending')
+                    ORDER BY v.visit_day,v.visit_time,v.id LIMIT 150""",
+                    (customer_id, _uk_today().isoformat()))]
+                rows = db.execute("""SELECT id,original_day,original_time,requested_day,
+                    requested_time,status,created_at,decided_at
+                    FROM hq_maintenance_reschedule_requests WHERE customer_id=?
+                    ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END,
+                    created_at DESC,id DESC LIMIT 201""", (customer_id,)).fetchall()
+            items = [dict(r) for r in rows[:200]]
+        return render_template("hq_maintenance_reschedule.html",
+            owner=customer_id is None, visits=visits, items=items,
+            truncated=len(rows)>200, operations={v["id"]:uuid.uuid4().hex for v in visits},
+            csrf=session["csrf" if customer_id is None else "customer_portal_csrf"],
+            today=_uk_today().isoformat(), error=error,
+            saved=request.args.get("saved")=="1"), status
+    except (sqlite3.Error, OSError):
+        current_app.logger.exception("Maintenance change requests unavailable")
+        abort(503)
+
+
+@native_maintenance.route("/customer/maintenance/reschedule", methods=["GET", "POST"])
+def customer_reschedule():
+    customer_id = active_customer()
+    if not customer_id:
+        return redirect("/customer/login")
+    if request.method == "POST":
+        if request.content_length is None or request.content_length > 2500:
+            abort(413)
+        token = session.get("customer_portal_csrf")
+        if not token or not secrets.compare_digest(request.form.get("csrf", ""), token):
+            abort(403)
+        try:
+            action = request.form.get("action")
+            if action == "request":
+                submit_reschedule(customer_id, request.form.get("visit_id"),
+                    _reschedule_revision(request.form.get("revision")),
+                    request.form.get("date"), request.form.get("time"),
+                    request.form.get("operation_id"))
+            elif action == "withdraw":
+                decide_reschedule(request.form.get("request_id"), "withdrawn",
+                                  actor=customer_id, customer_id=customer_id)
+            else:
+                abort(400)
+        except LookupError:
+            abort(404)
+        except ValueError as exc:
+            return _reschedule_page(customer_id, str(exc), 409)
+        except (sqlite3.Error, OSError):
+            abort(503)
+        return redirect("/customer/maintenance/reschedule?saved=1", code=303)
+    return _reschedule_page(customer_id)
+
+
+@native_maintenance.route("/hq/maintenance/reschedule", methods=["GET", "POST"])
+@required
+def owner_reschedule():
+    if request.method == "POST":
+        _owner_csrf()
+        try:
+            if request.form.get("confirm") != "yes":
+                raise ValueError("Confirm the requested decision")
+            decide_reschedule(request.form.get("request_id"), request.form.get("decision"),
+                              actor=session.get("google_sub", "owner"))
+        except LookupError:
+            abort(404)
+        except ValueError as exc:
+            return _reschedule_page(error=str(exc), status=409)
+        except (sqlite3.Error, OSError):
+            abort(503)
+        return redirect("/hq/maintenance/reschedule?saved=1", code=303)
+    return _reschedule_page()
