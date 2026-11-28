@@ -3,6 +3,7 @@
 <h1>Retained statement review</h1>
 <p>Owner-supplied evidence only. Neither matching balances nor a matching retained digest independently authenticates a bank statement, confirms a receipt, or verifies the current bank balance.</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 {% if review %}
 {% set s=review.statement %}
 <h2>{{ s.account_ref }} · {{ s.start_day }} to {{ s.end_day }}</h2>
@@ -17,5 +18,23 @@
 <h2>Retained transactions ({{ review.events|length }})</h2>
 <p>Exact provider references, UTC timestamps and signed pence. No classification or invoice allocation is implied.</p>
 <ul>{% for e in review.events %}<li>{{ e.transaction_id }} · {{ e.occurred_at }} · {{ e.amount_pence }}p</li>{% else %}<li>No retained movements.</li>{% endfor %}</ul>
+<h2>Match retained statement to existing payout proposal</h2>
+<p>Compare an exact transaction reference, signed amount and UK transaction date with one retained Square or DNA payout proposal. Saving an evidence link does not authenticate the bank, record a receipt, allocate a payment or change any financial totals.</p>
+{% if not s.withdrawal_reason %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Exact positive transaction ID<input name="source" required maxlength="200"></label><button name="action" value="preview_link">Review exact payout evidence link</button></form>
+{% endif %}
+{% if preview %}
+<article><h3>Exact evidence agreement</h3><p>{{ preview.evidence.proposal_kind }} · proposal {{ preview.evidence.proposal_id }} · {{ preview.evidence.reference }}</p>
+<p>Account {{ preview.evidence.account }} · {{ preview.evidence.source }} · {{ preview.evidence.occurred_at }} · {{ preview.evidence.amount_pence }}p</p>
+<p>Manifest <code>{{ preview.stamp }}</code></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ preview.evidence.source }}"><input type="hidden" name="stamp" value="{{ preview.approval }}"><input type="hidden" name="operation" value="{{ preview.operation }}"><label><input type="checkbox" name="confirm" value="yes" required> I approve linking this exact account transaction and proposal as retained evidence only.</label><button name="action" value="save_link">Save evidence link</button></form></article>
+{% endif %}
+<h3>Saved link history</h3>
+<p>Current links and last 100 revisions. Changes to either evidence set require review, not automatic reconciliation.</p>
+{% for link in links %}<article><p>{{ link.source_id }} · {{ link.state }} · {{ link.created_at }}</p>
+{% if link.state == 'linked' %}<p>{{ link.data.proposal_kind }} · proposal {{ link.data.proposal_id }} · {{ link.data.amount_pence }}p · {{ link.data.reference }}</p>{% else %}<p>Withdrawal reason: {{ link.data.reason }}</p>{% endif %}
+{% if link.active %}<p>{{ 'Retained evidence still agrees' if link.current_agreement else 'Evidence changed or withdrawn; review required' }}. Not bank verified.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ link.source_id }}"><input type="hidden" name="target" value="{{ link.id }}"><input type="hidden" name="operation" value="{{ link.operation }}"><label>Withdrawal reason<input name="reason" maxlength="500" required></label><label><input type="checkbox" name="confirm" value="yes" required> Withdraw link, retain evidence and history</label><button name="action" value="withdraw_link">Withdraw link</button></form>{% endif %}
+</article>{% else %}<p>No saved links.</p>{% endfor %}
 {% endif %}
 </main></body></html>

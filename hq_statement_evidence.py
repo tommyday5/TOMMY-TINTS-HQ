@@ -148,87 +148,266 @@ def statement_review(batch):
         schema(db)
         db.commit()
         db.execute("BEGIN")
-        row = db.execute("""SELECT s.*,w.reason AS withdrawal_reason
-            FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
-            ON w.batch_id=s.id WHERE s.id=?""", (batch,)).fetchone()
-        if row is None:
-            return None
-        statement = dict(row)
-        manifest = json.loads(statement["manifest"])
-        rows = db.execute("""SELECT evidence_id,amount,occurred_at
-            FROM finance_statement_events WHERE batch_id=?
-            ORDER BY occurred_at,evidence_id LIMIT 501""", (batch,)).fetchall()
-        prefix = "monzo:" + statement["account_ref"] + ":"
-        if len(rows) > 500 or any(not r["evidence_id"].startswith(prefix) for r in rows):
-            raise ValueError("Retained event evidence is inconsistent.")
-        canonical = normalise_monzo_rows([
-            dict(transaction_id=r["evidence_id"][len(prefix):], amount_pence=r["amount"],
-                 currency="GBP", booked_at=r["occurred_at"]) for r in rows
-        ], account_ref=statement["account_ref"])
-        roll = preview_bank_rollforward(canonical, opening_pence=statement["opening"],
-                                        closing_pence=statement["closing"])
-        if (digest(manifest) != batch or manifest["account"] != statement["account_ref"]
-                or manifest["start"] != statement["start_day"] or manifest["end"] != statement["end_day"]
-                or manifest["opening"] != statement["opening"] or manifest["closing"] != statement["closing"]
-                or manifest["source_digest"] != statement["source_digest"]
-                or manifest["count"] != len(rows)
-                or manifest["event_digest"] != canonical["canonical_event_digest"]
-                or manifest["rollforward"] != roll or not roll["arithmetically_consistent"]):
-            raise ValueError("Retained statement evidence is inconsistent.")
-        neighbours = []
-        if statement["withdrawal_reason"] is None:
-            for direction, condition, ordering in (
-                    ("Previous", "s.end_day < ?", "s.end_day DESC"),
-                    ("Next", "s.start_day > ?", "s.start_day ASC")):
-                boundary = statement["start_day"] if direction == "Previous" else statement["end_day"]
-                # Conditions and ordering are fixed internal constants, never form input.
-                neighbour = db.execute(f"""SELECT s.id,s.start_day,s.end_day,s.opening,s.closing
-                    FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
-                    ON w.batch_id=s.id WHERE w.batch_id IS NULL AND s.account_ref=?
-                    AND {condition} ORDER BY {ordering},s.id LIMIT 1""",
-                    (statement["account_ref"], boundary)).fetchone()
-                if neighbour is None:
-                    neighbours.append(dict(direction=direction, status="No retained adjacent evidence"))
-                    continue
-                n = dict(neighbour)
-                if direction == "Previous":
-                    days = (date.fromisoformat(statement["start_day"]) -
-                            date.fromisoformat(n["end_day"])).days - 1
-                    difference = statement["opening"] - n["closing"]
-                else:
-                    days = (date.fromisoformat(n["start_day"]) -
-                            date.fromisoformat(statement["end_day"])).days - 1
-                    difference = n["opening"] - statement["closing"]
-                status = ("Coverage gap" if days else
-                          "Balance mismatch" if difference else "Adjacent balances agree")
-                neighbours.append(dict(direction=direction, status=status, days=days,
-                                       difference=difference if not days else None, **n))
-        return dict(statement=statement, events=canonical["events"], roll=roll,
-                    neighbours=neighbours)
+        return _statement_review(db, batch)
+
+
+def _statement_review(db, batch):
+    row = db.execute("""SELECT s.*,w.reason AS withdrawal_reason
+        FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
+        ON w.batch_id=s.id WHERE s.id=?""", (batch,)).fetchone()
+    if row is None:
+        return None
+    statement = dict(row)
+    manifest = json.loads(statement["manifest"])
+    rows = db.execute("""SELECT evidence_id,amount,occurred_at
+        FROM finance_statement_events WHERE batch_id=?
+        ORDER BY occurred_at,evidence_id LIMIT 501""", (batch,)).fetchall()
+    prefix = "monzo:" + statement["account_ref"] + ":"
+    if len(rows) > 500 or any(not r["evidence_id"].startswith(prefix) for r in rows):
+        raise ValueError("Retained event evidence is inconsistent.")
+    canonical = normalise_monzo_rows([
+        dict(transaction_id=r["evidence_id"][len(prefix):], amount_pence=r["amount"],
+             currency="GBP", booked_at=r["occurred_at"]) for r in rows
+    ], account_ref=statement["account_ref"])
+    roll = preview_bank_rollforward(canonical, opening_pence=statement["opening"],
+                                    closing_pence=statement["closing"])
+    if (digest(manifest) != batch or manifest["account"] != statement["account_ref"]
+            or manifest["start"] != statement["start_day"] or manifest["end"] != statement["end_day"]
+            or manifest["opening"] != statement["opening"] or manifest["closing"] != statement["closing"]
+            or manifest["source_digest"] != statement["source_digest"]
+            or manifest["count"] != len(rows)
+            or manifest["event_digest"] != canonical["canonical_event_digest"]
+            or manifest["rollforward"] != roll or not roll["arithmetically_consistent"]):
+        raise ValueError("Retained statement evidence is inconsistent.")
+    neighbours = []
+    if statement["withdrawal_reason"] is None:
+        for direction, condition, ordering in (
+                ("Previous", "s.end_day < ?", "s.end_day DESC"),
+                ("Next", "s.start_day > ?", "s.start_day ASC")):
+            boundary = statement["start_day"] if direction == "Previous" else statement["end_day"]
+            # Conditions and ordering are fixed internal constants, never form input.
+            neighbour = db.execute(f"""SELECT s.id,s.start_day,s.end_day,s.opening,s.closing
+                FROM finance_statement_evidence s LEFT JOIN finance_statement_withdrawals w
+                ON w.batch_id=s.id WHERE w.batch_id IS NULL AND s.account_ref=?
+                AND {condition} ORDER BY {ordering},s.id LIMIT 1""",
+                (statement["account_ref"], boundary)).fetchone()
+            if neighbour is None:
+                neighbours.append(dict(direction=direction, status="No retained adjacent evidence"))
+                continue
+            n = dict(neighbour)
+            if direction == "Previous":
+                days = (date.fromisoformat(statement["start_day"]) -
+                        date.fromisoformat(n["end_day"])).days - 1
+                difference = statement["opening"] - n["closing"]
+            else:
+                days = (date.fromisoformat(n["start_day"]) -
+                        date.fromisoformat(statement["end_day"])).days - 1
+                difference = n["opening"] - statement["closing"]
+            status = ("Coverage gap" if days else
+                      "Balance mismatch" if difference else "Adjacent balances agree")
+            neighbours.append(dict(direction=direction, status=status, days=days,
+                                   difference=difference if not days else None, **n))
+    return dict(statement=statement, events=canonical["events"], roll=roll,
+                neighbours=neighbours)
+
+
+# These links compare two retained evidence sets. Neither one authenticates Monzo.
+def link_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS finance_statement_settlement_links (
+        id INTEGER PRIMARY KEY, batch_id TEXT NOT NULL, source_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('linked','withdrawn')),
+        manifest TEXT NOT NULL, evidence TEXT NOT NULL, actor TEXT NOT NULL,
+        operation TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS finance_statement_link_source
+        ON finance_statement_settlement_links(source_id,id)""")
+
+
+def latest_link(db, source):
+    return db.execute("""SELECT * FROM finance_statement_settlement_links
+        WHERE source_id=? ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
+
+
+def link_preview(db, batch, source, review=None):
+    review = review if review is not None else _statement_review(db, batch)
+    if not review or review["statement"]["withdrawal_reason"] is not None:
+        raise ValueError("Choose active retained statement evidence.")
+    events = [e for e in review["events"] if e["transaction_id"] == source]
+    if len(events) != 1 or events[0]["amount_pence"] <= 0:
+        raise ValueError("Choose one exact positive retained transaction ID.")
+    event = events[0]
+    # Query only pre-existing proposals. No provider/worksheet fetch or settlement writes.
+    from hq_square_invoice_evidence import digest as proposal_digest
+    proposals = []
+    for table, key, kind in (
+        ("hq_square_settlement_reviews","allocation_id","Square payment"),
+        ("hq_square_batch_reviews","source_id","Square combined payout"),
+        ("hq_dna_payout_reviews","payout_id","DNA payout"),
+    ):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            continue
+        # Identifiers above are fixed internal constants.
+        rows = db.execute(f"""SELECT e.* FROM {table} e
+            WHERE e.source_id=? AND e.state='proposed' AND NOT EXISTS
+            (SELECT 1 FROM {table} n WHERE n.{key}=e.{key} AND n.id>e.id)
+            LIMIT 2""", (source,)).fetchall()
+        proposals.extend((kind, dict(r)) for r in rows)
+    if len(proposals) != 1:
+        raise ValueError("Exactly one active settlement proposal with this transaction ID is required.")
+    kind, row = proposals[0]
+    data = json.loads(row["evidence"])
+    day = datetime.fromisoformat(event["occurred_at"]).astimezone(ZoneInfo("Europe/London")).date().isoformat()
+    if (proposal_digest(data) != row["manifest"] or data.get("source_id") != source
+            or type(data.get("net")) is not int or data["net"] != event["amount_pence"]
+            or data.get("source_date") != day):
+        raise ValueError("Settlement proposal amount, date or retained digest differs.")
+    evidence = dict(batch=batch, source=source, account=event["account_ref"],
+                    occurred_at=event["occurred_at"], amount_pence=event["amount_pence"],
+                    proposal_kind=kind, proposal_id=row["id"], proposal_manifest=row["manifest"],
+                    reference=data.get("reference"))
+    stamp = digest(evidence)
+    previous = latest_link(db, source)
+    return dict(evidence=evidence, stamp=stamp,
+                approval=digest([stamp, previous["id"] if previous else None]))
+
+
+def save_link(db, batch, source, stamp, operation, actor):
+    current = link_preview(db, batch, source)
+    prior = db.execute("SELECT * FROM finance_statement_settlement_links WHERE operation=?", (operation,)).fetchone()
+    active = latest_link(db, source)
+    if prior:
+        previous = db.execute("""SELECT id FROM finance_statement_settlement_links
+            WHERE source_id=? AND id<? ORDER BY id DESC LIMIT 1""", (source,prior["id"])).fetchone()
+        original_approval = digest([current["stamp"], previous["id"] if previous else None])
+        if (active and prior["id"] == active["id"] and prior["state"] == "linked"
+                and prior["manifest"] == current["stamp"] and prior["actor"] == actor
+                and secrets.compare_digest(original_approval, stamp)):
+            return
+        raise ValueError("Operation already used or link withdrawn.")
+    if not secrets.compare_digest(current["approval"], stamp):
+        raise ValueError("Evidence or link history changed; review the exact link again.")
+    if active and active["state"] == "linked":
+        raise ValueError("Withdraw the existing link before saving another.")
+    db.execute("""INSERT INTO finance_statement_settlement_links
+        (batch_id,source_id,state,manifest,evidence,actor,operation,created_at)
+        VALUES(?,?,'linked',?,?,?,?,?)""",
+        (batch,source,current["stamp"],json.dumps(current["evidence"],sort_keys=True),actor,operation,
+         datetime.now(timezone.utc).isoformat()))
+
+
+def withdraw_link(db, batch, source, target, reason, operation, actor):
+    reason = reason.strip()
+    if not 1 <= len(reason) <= 500:
+        raise ValueError("Provide a withdrawal reason.")
+    prior = db.execute("SELECT * FROM finance_statement_settlement_links WHERE operation=?", (operation,)).fetchone()
+    if prior:
+        if (prior["state"] == "withdrawn" and prior["actor"] == actor
+                and prior["batch_id"] == batch and prior["source_id"] == source
+                and json.loads(prior["evidence"]) == dict(withdraws=target,reason=reason)):
+            return
+        raise ValueError("Operation already used.")
+    active = latest_link(db, source)
+    if not active or active["state"] != "linked" or active["id"] != target or active["batch_id"] != batch:
+        raise ValueError("Link changed; reload before withdrawing.")
+    db.execute("""INSERT INTO finance_statement_settlement_links
+        (batch_id,source_id,state,manifest,evidence,actor,operation,created_at)
+        VALUES(?,?,'withdrawn',?,?,?,?,?)""",
+        (batch,source,active["manifest"],json.dumps(dict(withdraws=target,reason=reason)),actor,operation,
+         datetime.now(timezone.utc).isoformat()))
+
+
+def link_history(db, batch, review):
+    # Preserve access to every current link, even after many historical edits.
+    rows = db.execute("""SELECT e.*, NOT EXISTS
+        (SELECT 1 FROM finance_statement_settlement_links n
+        WHERE n.source_id=e.source_id AND n.id>e.id) AS latest
+        FROM finance_statement_settlement_links e WHERE e.batch_id=?
+        AND (e.id IN (SELECT id FROM finance_statement_settlement_links
+                      WHERE batch_id=? ORDER BY id DESC LIMIT 100)
+             OR (e.state='linked' AND NOT EXISTS
+                 (SELECT 1 FROM finance_statement_settlement_links n
+                  WHERE n.source_id=e.source_id AND n.id>e.id)))
+        ORDER BY e.id DESC""", (batch,batch)).fetchall()
+    history = []
+    for r in rows:
+        item = dict(r)
+        item["data"] = json.loads(item["evidence"])
+        item["active"] = bool(item["latest"] and item["state"] == "linked")
+        item["current_agreement"] = False
+        if item["active"]:
+            try:
+                item["current_agreement"] = link_preview(db,batch,item["source_id"],review)["stamp"] == item["manifest"]
+            except (ValueError,TypeError,KeyError,OverflowError):
+                pass
+        item["operation"] = secrets.token_hex(16)
+        history.append(item)
+    return history
+
 
 
 def register(bp):
-    @bp.get("/hq/finance/statement-evidence/<batch>")
+    @bp.route("/hq/finance/statement-evidence/<batch>", methods=["GET","POST"])
     @required
     def statement_evidence_detail(batch):
         if not storage_ready():
             abort(503)
         if len(batch) != 64 or any(c not in "0123456789abcdef" for c in batch):
             abort(404)
-        review = None
-        error = None
+        review = preview = None
+        links = []
+        error = notice = None
         status = 200
         try:
-            review = statement_review(batch)
-        except (ValueError, TypeError, KeyError, OverflowError):
+            with closing(connect()) as db, db:
+                schema(db)
+                link_schema(db)
+                db.commit()
+                db.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
+                if request.method == "POST":
+                    request.max_content_length = 4096
+                    csrf = session.get("csrf")
+                    actor = session.get("google_sub")
+                    if not csrf or not actor or not secrets.compare_digest(request.form.get("csrf",""),csrf):
+                        abort(403)
+                    action = request.form.get("action")
+                    source = request.form.get("source","")
+                    operation = request.form.get("operation","")
+                    try:
+                        if action == "preview_link":
+                            preview = link_preview(db,batch,source)
+                            preview["operation"] = secrets.token_hex(16)
+                        elif action in ("save_link","withdraw_link"):
+                            if (request.form.get("confirm") != "yes" or len(operation) != 32
+                                    or any(ch not in "0123456789abcdef" for ch in operation)):
+                                raise ValueError("Explicit confirmation and fresh operation required.")
+                            if action == "save_link":
+                                save_link(db,batch,source,request.form.get("stamp",""),operation,actor)
+                                notice = "Evidence link saved; no bank verification or allocation."
+                            else:
+                                withdraw_link(db,batch,source,int(request.form.get("target","")),
+                                              request.form.get("reason",""),operation,actor)
+                                notice = "Evidence link withdrawn; history retained."
+                        else:
+                            raise ValueError("Unknown action.")
+                    except (ValueError,TypeError,KeyError,OverflowError) as exc:
+                        error = "Link review not saved. Check the exact active transaction, proposal, date, amount, approval and history."
+                        status = 409
+                review = _statement_review(db,batch)
+                if review is None:
+                    abort(404)
+                links = link_history(db,batch,review)
+        except (ValueError,TypeError,KeyError,OverflowError):
+            review = preview = None
+            links = []
             error = "Retained evidence is inconsistent. No totals or continuity claims are shown."
             status = 409
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error,OSError):
+            review = preview = None
+            links = []
             error = "Persistent evidence unavailable."
             status = 503
-        if review is None and error is None:
-            abort(404)
-        return render_template("finance_statement_detail.html", review=review, error=error), status, {"Cache-Control":"no-store"}
+        return render_template("finance_statement_detail.html", review=review, error=error,
+                               preview=preview,links=links,notice=notice,
+                               csrf=session.get("csrf","")), status, {"Cache-Control":"no-store"}
 
 
     @bp.route("/hq/finance/statement-evidence", methods=["GET","POST"])
