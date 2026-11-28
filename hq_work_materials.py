@@ -71,6 +71,10 @@ def _tables(db):
         replacement_entry_id TEXT NOT NULL UNIQUE REFERENCES hq_work_material_entries(entry_id),
         request_fingerprint TEXT NOT NULL, reason TEXT NOT NULL)""")
 
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock_material_links (
+        stock_operation TEXT PRIMARY KEY,
+        entry_id TEXT NOT NULL UNIQUE REFERENCES hq_work_material_entries(entry_id))""")
+
 
 def _payload(payload):
     if not isinstance(payload, dict):
@@ -204,37 +208,42 @@ def append_work_material(work_id, payload, expected_revision, owner_identity):
         _schema(db)
         _tables(db)
         db.execute("BEGIN IMMEDIATE")
-        work = _work(db, work_id)
-        previous = db.execute(
-            "SELECT entry_id,work_id,payload_fingerprint,voided_at FROM hq_work_material_entries WHERE operation_id=?",
-            (fields["operation_id"],)).fetchone()
-        if previous:
-            if previous["work_id"] != work_id or not hmac.compare_digest(previous["payload_fingerprint"], fingerprint):
-                raise MaterialEntryAlreadyUsedError("Operation was already submitted with different material details")
-            if previous["voided_at"] is not None:
-                raise MaterialEntryAlreadyUsedError("This material entry has been reversed or corrected.")
-            return previous["entry_id"]
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Materials can only be recorded on approved or in-progress jobs")
-        if work["revision"] != expected_revision:
-            raise StaleWorkRecordError("This job changed. Reload before recording materials.")
-        changed = db.execute(
-            "UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
-            (work_id, expected_revision))
-        if changed.rowcount != 1:
-            raise StaleWorkRecordError("This job changed. Reload before recording materials.")
-        entry_id = uuid.uuid4().hex
-        db.execute("""INSERT INTO hq_work_material_entries
-            (entry_id,work_id,operation_id,payload_fingerprint,material_name,quantity_milli,
-             unit,actual_cost_pence,source_note,actor_fingerprint,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (entry_id, work_id, fields["operation_id"], fingerprint, fields["material_name"],
-             fields["quantity_milli"], fields["unit"], fields["actual_cost_pence"],
-             fields["source_note"], actor, _now()))
-        _audit_work(db, work_id, expected_revision + 1, "material_usage_added",
-                    {"entry_count_change": 0},
-                    {"entry_count_change": 1, "entry_id": entry_id,
-                     "cost_known": fields["actual_cost_pence"] is not None})
+        return _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint)
+
+
+def _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint):
+    """Caller owns the write transaction and has initialized both schemas."""
+    work = _work(db, work_id)
+    previous = db.execute(
+        "SELECT entry_id,work_id,payload_fingerprint,voided_at FROM hq_work_material_entries WHERE operation_id=?",
+        (fields["operation_id"],)).fetchone()
+    if previous:
+        if previous["work_id"] != work_id or not hmac.compare_digest(previous["payload_fingerprint"], fingerprint):
+            raise MaterialEntryAlreadyUsedError("Operation was already submitted with different material details")
+        if previous["voided_at"] is not None:
+            raise MaterialEntryAlreadyUsedError("This material entry has been reversed or corrected.")
+        return previous["entry_id"]
+    if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
+        raise ValueError("Materials can only be recorded on approved or in-progress jobs")
+    if work["revision"] != expected_revision:
+        raise StaleWorkRecordError("This job changed. Reload before recording materials.")
+    changed = db.execute(
+        "UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
+        (work_id, expected_revision))
+    if changed.rowcount != 1:
+        raise StaleWorkRecordError("This job changed. Reload before recording materials.")
+    entry_id = uuid.uuid4().hex
+    db.execute("""INSERT INTO hq_work_material_entries
+        (entry_id,work_id,operation_id,payload_fingerprint,material_name,quantity_milli,
+         unit,actual_cost_pence,source_note,actor_fingerprint,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (entry_id, work_id, fields["operation_id"], fingerprint, fields["material_name"],
+         fields["quantity_milli"], fields["unit"], fields["actual_cost_pence"],
+         fields["source_note"], actor, _now()))
+    _audit_work(db, work_id, expected_revision + 1, "material_usage_added",
+                {"entry_count_change": 0},
+                {"entry_count_change": 1, "entry_id": entry_id,
+                 "cost_known": fields["actual_cost_pence"] is not None})
     return entry_id
 
 
@@ -256,6 +265,8 @@ def void_work_material(work_id, entry_id, expected_revision, owner_identity):
             raise LookupError("Material entry not found")
         if entry["voided_at"] is not None:
             return work["revision"]
+        if db.execute("SELECT 1 FROM hq_workshop_stock_material_links WHERE entry_id=?", (entry_id,)).fetchone():
+            raise ValueError("Reverse the linked stock movement instead, so stock and job usage remain consistent")
         if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
             raise ValueError("Closed-job material history is locked")
         if work["revision"] != expected_revision:
@@ -332,9 +343,54 @@ def correct_work_material_cost(work_id, entry_id, payload, expected_revision, ow
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             (replacement, work_id, operation, fingerprint, entry["material_name"], entry["quantity_milli"],
              entry["unit"], cost, entry["source_note"], actor, now))
+        db.execute("UPDATE hq_workshop_stock_material_links SET entry_id=? WHERE entry_id=?",
+                   (replacement, entry_id))
         db.execute("INSERT INTO hq_work_material_cost_corrections VALUES(?,?,?,?,?,?)",
                    (operation, work_id, entry_id, replacement, fingerprint, reason.strip()))
         _audit_work(db, work_id, expected_revision + 1, "material_cost_corrected",
                     {"entry_id": entry_id, "cost_known": entry["actual_cost_pence"] is not None},
                     {"entry_id": replacement, "cost_known": cost is not None})
     return replacement
+
+
+def post_stock_usage(db, stock_operation, work_id, revision, payload, owner_identity):
+    """Post explicitly reviewed material usage in the stock transaction."""
+    _validate_id(work_id)
+    _validate_revision(revision)
+    fields = _payload(payload)
+    if fields["operation_id"] != stock_operation:
+        raise ValueError("Stock operation mismatch")
+    if db.execute("SELECT 1 FROM hq_work_material_entries WHERE operation_id=?", (stock_operation,)).fetchone():
+        raise ValueError("Material operation already exists")
+    # Existing manually recorded usage may be the same physical consumption.
+    if db.execute("""SELECT 1 FROM hq_work_material_entries WHERE work_id=?
+        AND voided_at IS NULL AND lower(material_name)=lower(?) AND unit=?
+        AND quantity_milli=? AND NOT EXISTS (
+        SELECT 1 FROM hq_workshop_stock_material_links l
+        WHERE l.entry_id=hq_work_material_entries.entry_id)""",
+        (work_id, fields["material_name"], fields["unit"], fields["quantity_milli"])).fetchone():
+        raise ValueError("Matching manual job usage exists; review it before posting another cost")
+    entry = _append_in_transaction(db, work_id, fields, revision,
+        _actor_fingerprint(owner_identity), _fingerprint(fields))
+    db.execute("INSERT INTO hq_workshop_stock_material_links VALUES(?,?)", (stock_operation, entry))
+
+
+def reverse_stock_usage(db, stock_operation, revision, owner_identity):
+    """Void the current linked material entry, including a corrected cost."""
+    link = db.execute("""SELECT e.* FROM hq_workshop_stock_material_links l
+        JOIN hq_work_material_entries e ON e.entry_id=l.entry_id
+        WHERE l.stock_operation=?""", (stock_operation,)).fetchone()
+    if link is None:
+        return
+    _validate_revision(revision)
+    work = _work(db, link["work_id"])
+    if (link["voided_at"] is not None or work["revision"] != revision or
+        work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]):
+        raise ValueError("Linked job changed or is closed; review before reversing stock")
+    db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
+               (work["id"], revision))
+    db.execute("""UPDATE hq_work_material_entries SET voided_at=?,voided_by_fingerprint=?
+        WHERE entry_id=? AND voided_at IS NULL""", (_now(), _actor_fingerprint(owner_identity), link["entry_id"]))
+    _audit_work(db, work["id"], revision+1, "material_usage_voided",
+                {"entry_id": link["entry_id"], "voided": False},
+                {"entry_id": link["entry_id"], "voided": True, "stock_operation": stock_operation})
