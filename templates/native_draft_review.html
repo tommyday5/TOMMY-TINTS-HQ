@@ -8,6 +8,7 @@
 <body><main>
 <p><a href="{{ url_for('.edit_work',work_id=record.id) }}">Edit scope &amp; tier</a> · <a href="{{ url_for('.timer_jobs') }}">Job timer</a></p>
 <h1>Review native HQ {{ record.kind }}</h1>
+<p><a href="/hq/staff">Staff directory &amp; allocation</a>{% if record.kind == 'job' %} · <a href="/hq/work/{{ record.id }}/allocation">Edit planned job lead</a>{% endif %}</p>
 <p>{{ record.customer_name }} · {{ record.make }} {{ record.model }} · {{ record.registration }}<br>{{ record.service }} · {{ record.customer_tier }} · {{ record.status.replace('_',' ') }}</p>
 <p>{{ record.notes }}</p><p>HQ ID <code>{{ record.id }}</code> · revision {{ record.revision }}</p>
 {% if error %}<p class="error" role="alert">{{ error }}. Review the current saved values before trying again.</p>{% endif %}
