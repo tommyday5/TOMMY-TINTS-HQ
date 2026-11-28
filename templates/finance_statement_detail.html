@@ -27,7 +27,7 @@
 <article><h3>Exact evidence agreement</h3><p>{{ preview.evidence.proposal_kind }} · proposal {{ preview.evidence.proposal_id }} · {{ preview.evidence.reference }}</p>
 <p>Account {{ preview.evidence.account }} · {{ preview.evidence.source }} · {{ preview.evidence.occurred_at }} · {{ preview.evidence.amount_pence }}p</p>
 <p>Manifest <code>{{ preview.stamp }}</code></p>
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ preview.evidence.source }}"><input type="hidden" name="stamp" value="{{ preview.stamp }}"><input type="hidden" name="operation" value="{{ preview.operation }}"><label><input type="checkbox" name="confirm" value="yes" required> I approve linking this exact account transaction and proposal as retained evidence only.</label><button name="action" value="save_link">Save evidence link</button></form></article>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ preview.evidence.source }}"><input type="hidden" name="stamp" value="{{ preview.approval }}"><input type="hidden" name="operation" value="{{ preview.operation }}"><label><input type="checkbox" name="confirm" value="yes" required> I approve linking this exact account transaction and proposal as retained evidence only.</label><button name="action" value="save_link">Save evidence link</button></form></article>
 {% endif %}
 <h3>Saved link history</h3>
 <p>Current links and last 100 revisions. Changes to either evidence set require review, not automatic reconciliation.</p>
