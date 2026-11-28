@@ -127,3 +127,67 @@ class StatementEvidenceTests(unittest.TestCase):
         self.assertEqual(response.status_code,409)
         self.assertNotIn(b"synthetic-c",response.data)
         self.assertIn(b"No totals or continuity claims",response.data)
+
+
+    def test_owner_can_save_and_withdraw_exact_statement_payout_link(self):
+        from hq_statement_evidence import link_preview, link_schema
+        from hq_settlement_review import dna_tables, dna_evidence
+        from hq_square_invoice_evidence import digest as payout_digest
+        # Retained worksheet-based payout proposal, explicitly not bank verified.
+        # Use the existing table schema and exact evidence digest; no provider calls.
+        from unittest.mock import patch
+        entry = {"ref":"synthetic-a","day":"2026-11-01","pence":500,
+                 "evidence":"synthetic-source","legacy_evidence":"synthetic-legacy"}
+        with patch("hq_settlement_review.source_digest",return_value="synthetic-source-digest"):
+            evidence=dna_evidence(entry,"synthetic-payout",550,50,"Synthetic payout statement")
+        manifest=payout_digest(evidence)
+        p=self.preview()
+        batch=save(p,p["stamp"],"owner")
+        with connect() as db:
+            dna_tables(db)
+            db.execute("""INSERT INTO hq_dna_payout_reviews
+                (source_id,payout_id,manifest,state,evidence,actor,created,operation)
+                VALUES(?,?,?,'proposed',?,?,?,?)""",
+                ("synthetic-a","synthetic-payout",manifest,json.dumps(evidence),
+                 "owner","2026-11-28T12:00:00Z","synthetic-op"))
+        url="/hq/finance/statement-evidence/"+batch
+        self.assertEqual(self.client.post(url,data={"action":"preview_link"}).status_code,302)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="statement-csrf")
+        form=dict(csrf="statement-csrf",source="synthetic-a",action="preview_link")
+        self.assertEqual(self.client.post(url,data=dict(form,csrf="bad")).status_code,403)
+        preview_response=self.client.post(url,data=form)
+        self.assertEqual(preview_response.status_code,200)
+        self.assertIn(b"Exact evidence agreement",preview_response.data)
+        self.assertEqual(self.client.post(url,data=dict(form,source="synthetic-b")).status_code,409)
+        with connect() as db:
+            link_schema(db)
+            stamp=link_preview(db,batch,"synthetic-a")["stamp"]
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_settlement_links").fetchone()[0],0)
+        form.update(action="save_link",stamp=stamp,operation="a"*32)
+        self.assertEqual(self.client.post(url,data=form).status_code,409)
+        self.assertEqual(self.client.post(url,data=dict(form,confirm="yes",stamp="0"*64)).status_code,409)
+        good=dict(form,confirm="yes")
+        self.assertEqual(self.client.post(url,data=good).status_code,200)
+        self.assertEqual(self.client.post(url,data=good).status_code,200)
+        self.assertEqual(self.client.post(url,data=dict(good,operation="b"*32)).status_code,409)
+        fresh=self.client.get(url)
+        self.assertIn(b"Retained evidence still agrees",fresh.data)
+        self.assertIn(b"Not bank verified",fresh.data)
+        self.assertIn("no-store",fresh.headers["Cache-Control"])
+        with connect() as db:
+            link=db.execute("SELECT * FROM finance_statement_settlement_links").fetchone()
+            target=link["id"]
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_settlement_links").fetchone()[0],1)
+            db.execute("UPDATE hq_dna_payout_reviews SET state='withdrawn' WHERE operation='synthetic-op'")
+        self.assertIn(b"Evidence changed or withdrawn; review required",self.client.get(url).data)
+        self.assertEqual(self.client.post(url,data=good).status_code,409)
+        undo=dict(form,action="withdraw_link",target=str(target),reason="Synthetic correction",
+                  confirm="yes",operation="c"*32)
+        self.assertEqual(self.client.post(url,data=undo).status_code,200)
+        self.assertEqual(self.client.post(url,data=undo).status_code,200)
+        self.assertIn(b"Synthetic correction",self.client.get(url).data)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_settlement_links").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_events").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_dna_payout_reviews").fetchone()[0],1)
