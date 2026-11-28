@@ -101,3 +101,46 @@ class CreditorCaseTests(unittest.TestCase):
         self.assertEqual(snapshot(self.identifier)[1],1)
         self.assertNotIn(b"Synthetic Creditor",app.test_client().get(URL).data)
         self.assertNotIn(b"Synthetic Creditor",app.test_client().get("/book").data)
+
+
+    def test_evidence_timeline_save_reload_correction_and_case_isolation(self):
+        self.login()
+        self.assertEqual(self.client.post(URL, data=self.fields()).status_code, 303)
+        evidence_url = URL + "/" + self.identifier + "/evidence"
+        self.assertIn(b"Evidence timeline", self.client.get(URL+"?case="+self.identifier).data)
+        self.assertEqual(app.test_client().get(evidence_url).status_code, 302)
+        operation = uuid.uuid4().hex
+        entry = dict(operation=operation, revision="1", csrf="test-csrf", confirm="yes",
+                     kind="correspondence_received", occurred_on="2026-01-01",
+                     reference="Synthetic email A", summary="Example evidence received", corrects_id="")
+        self.assertEqual(self.client.post(evidence_url, data=dict(entry, csrf="wrong")).status_code, 403)
+        self.assertEqual(self.client.post(evidence_url, data=dict(entry, confirm="")).status_code, 400)
+        self.assertEqual(self.client.post(evidence_url, data=entry).status_code, 303)
+        self.assertEqual(self.client.post(evidence_url, data=entry).status_code, 303)
+        self.assertEqual(self.client.post(evidence_url, data=dict(entry, summary="Changed")).status_code, 409)
+        other_id = uuid.uuid4().hex
+        self.assertEqual(self.client.post(URL,data=self.fields(id=other_id, reference="CASE-002")).status_code,303)
+        other_url = URL + "/" + other_id + "/evidence"
+        correction = dict(entry, operation=uuid.uuid4().hex, kind="correction",
+                          corrects_id=operation, summary="Correction to the original summary")
+        self.assertEqual(self.client.post(other_url,data=correction).status_code,409)
+        self.assertNotIn(b"Synthetic email A",self.client.get(other_url).data)
+        self.assertEqual(self.client.post(evidence_url,data=correction).status_code,303)
+        self.assertEqual(self.client.post(evidence_url,data=dict(correction,operation=uuid.uuid4().hex)).status_code,409)
+        for _ in range(2):
+            page = self.client.get(evidence_url)
+            self.assertEqual(page.status_code,200)
+            self.assertEqual(page.headers["Cache-Control"],"no-store")
+            self.assertIn(b"Example evidence received",page.data)
+            self.assertIn(b"Correction to the original summary",page.data)
+            self.assertIn(b"Corrected by a later entry",page.data)
+        self.assertEqual(self.client.post(URL,data=self.fields(revision="1",archived="yes")).status_code,303)
+        self.assertEqual(self.client.post(evidence_url,data=dict(entry,operation=uuid.uuid4().hex,revision="2")).status_code,409)
+        self.assertIn(b"Example evidence received",self.client.get(evidence_url).data)
+        self.assertEqual(snapshot(self.identifier)[2]["claimed_balance"],12550)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_creditor_evidence_log").fetchone()[0],2)
+            for table in ("finance_transactions","finance_bills"):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone():
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
+        self.assertNotIn(b"Synthetic email A",app.test_client().get("/book").data)

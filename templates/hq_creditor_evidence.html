@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Creditor evidence timeline · Tommy Tints HQ</title><style>
+:root{color-scheme:dark;font-family:system-ui;background:#090b0f;color:#f4f5f7}*{box-sizing:border-box}body{margin:0;padding:clamp(12px,3vw,28px)}main{max-width:980px;margin:auto}section{border:1px solid #454954;background:#181c24;border-radius:14px;padding:18px;margin:16px 0}a{color:#ff858e}p,li{line-height:1.5;overflow-wrap:anywhere}label{display:block;margin:12px 0}input,select,button{font:inherit;padding:10px;border:1px solid #737783;border-radius:8px;max-width:100%}input:not([type=checkbox]),select{width:100%}button{background:#ae182a;color:white;cursor:pointer}input:focus-visible,button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #f9d448;outline-offset:3px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.hint{color:#c1c5ce}.case{border-bottom:1px solid #454954;padding:8px 0}.notice{border-left:4px solid #edc64c;padding:8px 12px;background:#332a1b}@media(max-width:620px){.grid{grid-template-columns:1fr}}
+
+textarea{font:inherit;width:100%;min-height:90px;padding:10px;border:1px solid #737783;border-radius:8px}select{max-width:100%}
+</style></head><body><main>
+<nav><a href="{{ url_for('.creditor_cases',case=case.id) }}">← Creditor case</a> · <a href="/hq/finance">Finance Command Centre</a></nav>
+<h1>Evidence timeline: {{ case.creditor }}</h1>
+<p>Case {{ case.reference or 'reference not set' }} · Revision {{ case.revision }}{% if case.archived %} · Archived{% endif %}</p>
+<p class="notice">Private owner-reported evidence index. Keep original correspondence and documents separately. Entries do not send messages, confirm receipt by a creditor, admit liability, change case status or record payments. A correction appends to history instead of deleting the original.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% elif saved %}<p role="status">Evidence entry saved.</p>{% endif %}
+{% if not case.archived %}<section><h2>Record evidence</h2>
+<form method="post" action="{{ url_for('.creditor_evidence',case_id=case.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="revision" value="{{ case.revision }}">
+<label>Event type<select name="kind">{% for kind in kinds %}<option value="{{ kind }}">{{ kind.replace('_',' ')|capitalize }}</option>{% endfor %}</select></label>
+<label>Actual event date<input type="date" name="occurred_on" required></label>
+<label>Original document, email or evidence reference<input name="reference" required maxlength="160"></label>
+<label>Factual summary<textarea name="summary" required maxlength="1000"></textarea></label>
+<label>Earlier entry to correct (only for Correction)<select name="corrects_id"><option value="">None</option>{% for entry in events if not entry.corrected %}<option value="{{ entry.id }}">{{ entry.occurred_on }} · {{ entry.reference }} · {{ entry.id }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="confirm" value="yes" required> I approve recording this evidence reference and summary only.</label><button>Save evidence entry</button>
+</form></section>{% else %}<p>Reopen the case before recording new evidence. Existing history remains available.</p>{% endif %}
+<section><h2>Saved evidence ({{ count }})</h2>{% if count>250 %}<p>Latest 250 entries by event date shown; earlier records remain retained.</p>{% endif %}
+{% for entry in events %}<article class="case"><h3>{{ entry.occurred_on }} · {{ entry.kind.replace('_',' ')|capitalize }}</h3><p>{{ entry.reference }}{% if entry.corrected %} · Corrected by a later entry{% endif %}</p><p>{{ entry.summary }}</p><p class="hint">Entry {{ entry.id }} · Recorded {{ entry.created_at }} · Case revision {{ entry.case_revision }}{% if entry.corrects_id %} · Corrects {{ entry.corrects_id }}{% endif %}</p></article>{% else %}<p>No evidence entries recorded for this case yet.</p>{% endfor %}</section></main></body></html>

@@ -160,6 +160,101 @@ def snapshot(identifier=""):
         return records, count, _record(row), history, row["revision"]
 
 
+
+EVIDENCE_KINDS = ("correspondence_received", "correspondence_sent_reported",
+                  "document_received", "phone_call_reported", "owner_review",
+                  "correction")
+
+
+def _evidence_tables(db):
+    _tables(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_creditor_evidence_log (
+        id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES hq_creditor_cases(id),
+        case_revision INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
+        occurred_on TEXT NOT NULL, reference TEXT NOT NULL, summary TEXT NOT NULL,
+        corrects_id TEXT REFERENCES hq_creditor_evidence_log(id),
+        created_at TEXT NOT NULL, UNIQUE(corrects_id))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS hq_creditor_evidence_case_date
+        ON hq_creditor_evidence_log(case_id,occurred_on,created_at)""")
+
+
+def _evidence_fields(form):
+    kind = form.get("kind", "")
+    if kind not in EVIDENCE_KINDS:
+        raise ValueError("Choose an evidence type.")
+    occurred = form.get("occurred_on", "")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", occurred):
+        raise ValueError("Enter the actual event date.")
+    if date.fromisoformat(occurred) > datetime.now(timezone.utc).date():
+        raise ValueError("Evidence cannot describe a future event.")
+    values = []
+    for key, limit in (("reference", 160), ("summary", 1000)):
+        value = form.get(key, "").strip()
+        if not value or len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError("Enter an evidence reference and a short factual summary.")
+        values.append(value)
+    corrects = form.get("corrects_id", "")
+    if (kind == "correction") != bool(corrects) or (corrects and not ID.fullmatch(corrects)):
+        raise ValueError("A correction must identify the earlier entry.")
+    return kind, occurred, *values, corrects or None
+
+
+def save_evidence(case_id, operation, revision, form, owner):
+    if not storage_ready():
+        raise RuntimeError("Persistent storage required.")
+    if (not ID.fullmatch(case_id) or not ID.fullmatch(operation)
+            or type(revision) is not int or not 1 <= revision < 2**63-1):
+        raise ValueError("Invalid case, operation or revision.")
+    kind, occurred, reference, summary, corrects = _evidence_fields(form)
+    actor = _actor_fingerprint(owner)
+    with closing(connect()) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _evidence_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute("SELECT * FROM hq_creditor_evidence_log WHERE id=?", (operation,)).fetchone()
+        expected = (case_id, revision, actor, kind, occurred, reference, summary, corrects)
+        if old:
+            if tuple(old[k] for k in ("case_id", "case_revision", "actor", "kind",
+                    "occurred_on", "reference", "summary", "corrects_id")) != expected:
+                raise ValueError("Operation already used with different evidence.")
+            return
+        case = db.execute("SELECT revision,archived FROM hq_creditor_cases WHERE id=?", (case_id,)).fetchone()
+        if not case:
+            raise LookupError("Case not found.")
+        if case["revision"] != revision or case["archived"]:
+            raise ValueError("Case changed or is archived. Reload or reopen before adding evidence.")
+        if corrects:
+            target = db.execute("SELECT case_id FROM hq_creditor_evidence_log WHERE id=?", (corrects,)).fetchone()
+            if not target or target["case_id"] != case_id:
+                raise ValueError("Correction must refer to evidence on this case.")
+            if db.execute("SELECT 1 FROM hq_creditor_evidence_log WHERE corrects_id=?", (corrects,)).fetchone():
+                raise ValueError("This entry already has a correction. Review the latest entry.")
+        db.execute("""INSERT INTO hq_creditor_evidence_log
+            (id,case_id,case_revision,actor,kind,occurred_on,reference,summary,corrects_id,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (operation, *expected, datetime.now(timezone.utc).isoformat()))
+
+
+def evidence_snapshot(case_id):
+    if not storage_ready():
+        raise RuntimeError("Persistent storage required.")
+    if not ID.fullmatch(case_id):
+        raise ValueError("Invalid case reference.")
+    with closing(connect()) as db, db:
+        _evidence_tables(db)
+        db.execute("BEGIN")
+        case = db.execute("SELECT * FROM hq_creditor_cases WHERE id=?", (case_id,)).fetchone()
+        if not case:
+            raise LookupError("Case not found.")
+        count = db.execute("SELECT COUNT(*) FROM hq_creditor_evidence_log WHERE case_id=?", (case_id,)).fetchone()[0]
+        events = [dict(r) for r in db.execute("""SELECT e.id,e.kind,e.occurred_on,e.reference,e.summary,
+            e.corrects_id,e.created_at,e.case_revision,
+            EXISTS(SELECT 1 FROM hq_creditor_evidence_log c WHERE c.corrects_id=e.id) AS corrected
+            FROM hq_creditor_evidence_log e WHERE e.case_id=?
+            ORDER BY e.occurred_on DESC,e.created_at DESC,e.id LIMIT 250""", (case_id,))]
+        return _record(case), events, count
+
+
 def register(bp):
     @bp.route("/hq/finance/creditors", methods=["GET", "POST"])
     @required
@@ -205,3 +300,45 @@ def register(bp):
                                history=history, history_count=history_count, scopes=SCOPES, statuses=STATUSES,
                                inclusions=INCLUSION, amounts=AMOUNTS, csrf=session.get("csrf", ""),
                                operation=uuid.uuid4().hex, error=error, saved=request.args.get("saved")=="1"), code, {"Cache-Control":"no-store"}
+
+
+    @bp.route("/hq/finance/creditors/<case_id>/evidence", methods=["GET", "POST"])
+    @required
+    def creditor_evidence(case_id):
+        error, code = None, 200
+        if request.method == "POST":
+            if request.content_length is None or request.content_length > 8192:
+                abort(413)
+            csrf = session.get("csrf")
+            if not csrf or not secrets.compare_digest(request.form.get("csrf", ""), csrf):
+                abort(403)
+            if request.form.get("confirm") != "yes":
+                error, code = "Confirm this is an owner-reported evidence entry only.", 400
+            else:
+                try:
+                    revision = request.form.get("revision", "")
+                    if not re.fullmatch(r"[0-9]{1,19}", revision):
+                        raise ValueError("Invalid revision.")
+                    save_evidence(case_id, request.form.get("operation", ""), int(revision),
+                                  request.form, session.get("google_sub"))
+                    response = redirect(url_for(".creditor_evidence", case_id=case_id, saved="1"), 303)
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+                except ValueError as exc:
+                    error, code = str(exc), 409
+                except LookupError:
+                    abort(404)
+                except (sqlite3.Error, RuntimeError, OSError):
+                    return "Persistent evidence storage unavailable; save not confirmed.", 503, {"Cache-Control":"no-store"}
+        try:
+            case, events, count = evidence_snapshot(case_id)
+        except LookupError:
+            abort(404)
+        except ValueError:
+            abort(400)
+        except (sqlite3.Error, RuntimeError, OSError):
+            return "Persistent evidence storage unavailable.", 503, {"Cache-Control":"no-store"}
+        return render_template("hq_creditor_evidence.html", case=case, events=events, count=count,
+                               kinds=EVIDENCE_KINDS, csrf=session.get("csrf", ""),
+                               operation=uuid.uuid4().hex, error=error,
+                               saved=request.args.get("saved") == "1"), code, {"Cache-Control":"no-store"}
