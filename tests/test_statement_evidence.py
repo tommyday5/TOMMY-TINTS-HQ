@@ -162,7 +162,7 @@ class StatementEvidenceTests(unittest.TestCase):
         self.assertEqual(self.client.post(url,data=dict(form,source="synthetic-b")).status_code,409)
         with connect() as db:
             link_schema(db)
-            stamp=link_preview(db,batch,"synthetic-a")["stamp"]
+            stamp=link_preview(db,batch,"synthetic-a")["approval"]
             self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_settlement_links").fetchone()[0],0)
         form.update(action="save_link",stamp=stamp,operation="a"*32)
         self.assertEqual(self.client.post(url,data=form).status_code,409)
@@ -191,3 +191,9 @@ class StatementEvidenceTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_settlement_links").fetchone()[0],2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_events").fetchone()[0],2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_dna_payout_reviews").fetchone()[0],1)
+            db.execute("UPDATE hq_dna_payout_reviews SET state='proposed' WHERE operation='synthetic-op'")
+        self.assertEqual(self.client.post(url,data=dict(good,operation="d"*32)).status_code,409)
+        with connect() as db:
+            fresh_stamp=link_preview(db,batch,"synthetic-a")["approval"]
+        self.assertNotEqual(fresh_stamp,stamp)
+        self.assertEqual(self.client.post(url,data=dict(good,operation="e"*32,stamp=fresh_stamp)).status_code,200)
