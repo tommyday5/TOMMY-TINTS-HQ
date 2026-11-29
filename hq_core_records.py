@@ -326,6 +326,21 @@ def change_work_status(record_id, new_status, expected_revision=None):
         if old != new_status and new_status == "approved" and row["price_pence"] is None:
             raise ValueError("Set and review a draft price before approval")
         if not unchanged:
+            if new_status == "approved" and row["kind"] == "quote" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_native_quote_publications'").fetchone():
+                published = db.execute("""SELECT p.*,w.customer_id AS current_customer,w.vehicle_id AS current_vehicle,
+                    w.deposit_pence AS current_deposit,v.customer_id AS vehicle_owner
+                    FROM hq_native_quote_publications p JOIN hq_work_records w ON w.id=p.work_id
+                    LEFT JOIN hq_vehicles v ON v.id=w.vehicle_id
+                    WHERE p.work_id=? ORDER BY p.work_revision DESC LIMIT 1""", (record_id,)).fetchone()
+                if published and (published["work_revision"] != row["revision"]
+                    or published["decision"] != "accepted"
+                    or published["price_pence"] != row["price_pence"]
+                    or published["deposit_pence"] != published["current_deposit"]
+                    or published["customer_id"] != published["current_customer"]
+                    or published["vehicle_id"] != published["current_vehicle"]
+                    or published["customer_id"] != published["vehicle_owner"]):
+                    raise ValueError("Published native quote requires customer acceptance of current terms before approval")
             if new_status in ("completed", "cancelled"):
                 from hq_work_timer import tables as timer_tables, _open as open_timer
                 timer_tables(db)
