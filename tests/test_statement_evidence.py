@@ -191,11 +191,24 @@ class StatementEvidenceTests(unittest.TestCase):
         fresh=self.client.get(url)
         self.assertIn(b"Current owner-reviewed net deposit agreement",fresh.data)
         self.assertIn(b"Documented withheld processing fee",fresh.data)
+        from datetime import date
+        from hq_monthly_target import current_month_report
+        report=current_month_report(date(2026,11,28))
+        self.assertEqual(report["settlements"],dict(count=1,matched=1,unresolved=[],
+            gross=550,withheld=50,net=500,separately_debited=None))
+        self.assertEqual(report["cash_movement"],dict(incoming=500,outgoing=0,net=500))
+        self.assertIsNone(report["net"])
+        self.assertIsNone(report["gap"])
+        self.assertFalse(report["bank_verified"])
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT SUM(amount) FROM finance_transactions").fetchone()[0],500)
             db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(ref,))
         self.assertIn(b"Native comparison changed; review again",self.client.get(url).data)
+        changed=current_month_report(date(2026,11,28))
+        self.assertEqual(changed["settlements"]["unresolved"],[ref])
+        self.assertIsNone(changed["settlements"]["gross"])
+        self.assertEqual(changed["cash_movement"]["net"],500)
         self.assertIn("no-store",fresh.headers["Cache-Control"])
         with connect() as db:
             link=db.execute("SELECT * FROM finance_statement_settlement_links").fetchone()
