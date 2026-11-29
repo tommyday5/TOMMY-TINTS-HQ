@@ -28,6 +28,7 @@ button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f
 <div class="no-print">
 <p><a href="/hq/customers">← Customers</a> · <a href="/?page=jobs">HQ job cards</a></p>
 <h1>Customer-safe work document</h1>
+{% if record.kind=='job' %}<p><a href="/hq/work/{{ record.id }}/agreements">Job agreements &amp; sign-off evidence</a></p>{% endif %}
 <p class="muted">Owner-only editing and print preview. This saves to the canonical HQ job; it does not send a document, book an appointment or create an invoice. Internal notes and costs never appear in the printable section.</p>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get('saved') == '1' %}<p role="status">Customer-facing description saved to HQ.</p>{% endif %}

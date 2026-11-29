@@ -250,3 +250,7 @@ def work_document(work_id):
         abort(503)
     return render_template("hq_customer_document.html", record=snapshot,
                            csrf=session["csrf"], error=None)
+
+
+from hq_job_agreements import register as register_agreements
+register_agreements(customer_documents)
