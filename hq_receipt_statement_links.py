@@ -33,6 +33,12 @@ def schema(db):
         actor TEXT NOT NULL, created_at TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS receipt_statement_allocation ON finance_receipt_statement_links(allocation,id)")
     db.execute("CREATE INDEX IF NOT EXISTS receipt_statement_transaction ON finance_receipt_statement_links(transaction_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS finance_receipt_statement_groups(
+        id INTEGER PRIMARY KEY, transaction_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('linked','withdrawn')),
+        payload TEXT NOT NULL, operation TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS receipt_statement_group_tx ON finance_receipt_statement_groups(transaction_id,id)")
 
 
 def active_links(db):
@@ -41,7 +47,7 @@ def active_links(db):
         WHERE n.allocation=l.allocation AND n.id>l.id) ORDER BY l.id DESC""").fetchall()
 
 
-def context(db, allocation, ref, reason):
+def context(db, allocation, ref, reason, *, group_total=None):
     reason = reason.strip()
     if not HEX.fullmatch(allocation) or not HEX.fullmatch(ref) or not 1 <= len(reason) <= 500:
         raise ValueError("Exact allocation and transaction IDs and a reason required.")
@@ -61,7 +67,8 @@ def context(db, allocation, ref, reason):
     record = native(db,ref)
     if (not record or record["category"] != "customer_income" or not record["reviewed"]
             or record["amount"] <= 0 or split_active(db,ref)
-            or record["amount"] != row["amount_pence"] or record["day"] != row["received_on"]):
+            or record["amount"] != (row["amount_pence"] if group_total is None else group_total)
+            or record["day"] != row["received_on"]):
         raise ValueError("Choose an exact positive, reviewed, unsplit customer receipt with matching date and amount.")
     assignment = record.get("account_assignment") or {}
     if (not assignment.get("account_ref") or assignment.get("transaction_revision") != record["revision"]
@@ -85,12 +92,17 @@ def preview(db, allocation, ref, reason):
     data = context(db,allocation,ref,reason)
     if any(l["allocation"] == allocation or l["transaction_id"] == ref for l in active_links(db)):
         raise ValueError("Allocation or transaction already linked; withdraw first.")
+    if group_conflict(db, [allocation], ref):
+        raise ValueError("Allocation or transaction already belongs to a receipt group; withdraw first.")
     prior = db.execute("SELECT MAX(id) FROM finance_receipt_statement_links WHERE allocation=? OR transaction_id=?",
                        (allocation,ref)).fetchone()[0]
-    return dict(data=data,approval=digest([data,prior]))
+    group_watermark = db.execute("SELECT MAX(id) FROM finance_receipt_statement_groups").fetchone()[0]
+    return dict(data=data,approval=digest([data,prior,group_watermark]))
 
 
 def save(db, allocation, ref, reason, approval, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in group review.")
     if not HEX.fullmatch(op):
         raise ValueError("Operation required.")
     prior = db.execute("SELECT * FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone()
@@ -116,6 +128,8 @@ def append(db, allocation, ref, state, payload, op, actor):
 
 
 def withdraw(db, target, reason, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in group review.")
     reason = reason.strip()
     if not HEX.fullmatch(op) or not 1 <= len(reason) <= 500:
         raise ValueError("Withdrawal reason and operation required.")
@@ -144,13 +158,132 @@ def report(db):
     return result
 
 
+def active_groups(db):
+    return db.execute("""SELECT g.* FROM finance_receipt_statement_groups g
+        WHERE g.state='linked' AND NOT EXISTS(SELECT 1 FROM finance_receipt_statement_groups n
+        WHERE n.transaction_id=g.transaction_id AND n.id>g.id) ORDER BY g.id DESC""").fetchall()
+
+
+def group_ids(row):
+    return [a["id"] for a in json.loads(row["payload"])["data"]["allocations"]]
+
+
+def group_conflict(db, allocations, ref):
+    selected = set(allocations)
+    return any(g["transaction_id"] == ref or selected.intersection(group_ids(g))
+               for g in active_groups(db))
+
+
+def parse_group(raw):
+    ids = raw.split()
+    if not 2 <= len(ids) <= 10 or len(set(ids)) != len(ids) or not all(HEX.fullmatch(i) for i in ids):
+        raise ValueError("Choose two to ten distinct allocation IDs.")
+    return sorted(ids)
+
+
+def group_context(db, allocations, ref, reason):
+    ids = parse_group(" ".join(allocations))
+    if not HEX.fullmatch(ref):
+        raise ValueError("Exact transaction ID required.")
+    record = native(db, ref)
+    if not record or record["amount"] <= 0:
+        raise ValueError("Active positive transaction required.")
+    contexts = [context(db, aid, ref, reason, group_total=record["amount"]) for aid in ids]
+    rows = [item["allocation"] for item in contexts]
+    if (len({a["customer_id"] for a in rows}) != 1
+            or len({a["invoice_id"] for a in rows}) != len(rows)
+            or sum(a["amount_pence"] for a in rows) != record["amount"]):
+        raise ValueError("Use distinct invoices for the same customer and allocate the exact full amount.")
+    first = contexts[0]
+    return dict(allocations=rows,record=first["record"],batch=first["batch"],
+                source=first["source"],comparison_id=first["comparison_id"],reason=first["reason"])
+
+
+def group_preview(db, allocations, ref, reason):
+    data = group_context(db, allocations, ref, reason)
+    ids = [a["id"] for a in data["allocations"]]
+    if group_conflict(db, ids, ref) or any(
+            l["allocation"] in ids or l["transaction_id"] == ref for l in active_links(db)):
+        raise ValueError("A selected allocation or movement is already linked; withdraw first.")
+    # Include the latest relevant single and grouped events, even after withdrawal,
+    # so an old approval cannot be reused after an intervening evidence review.
+    marks = [g["id"] for g in db.execute(
+        "SELECT * FROM finance_receipt_statement_groups ORDER BY id")
+        if g["transaction_id"] == ref or
+        (g["state"] == "linked" and set(ids).intersection(group_ids(g)))]
+    single = [l["id"] for l in db.execute(
+        "SELECT * FROM finance_receipt_statement_links ORDER BY id")
+        if l["transaction_id"] == ref or l["allocation"] in ids]
+    # Withdrawal can occur on a different transaction sharing a selected allocation.
+    # A global group event watermark is conservative and prevents all stale previews.
+    watermark = db.execute("SELECT MAX(id) FROM finance_receipt_statement_groups").fetchone()[0]
+    return dict(data=data,approval=digest([data,marks,single,watermark]))
+
+
+def group_append(db, ref, state, payload, op, actor):
+    db.execute("""INSERT INTO finance_receipt_statement_groups
+        (transaction_id,state,payload,operation,actor,created_at)
+        VALUES(?,?,?,?,?,?)""",(ref,state,json.dumps(payload,sort_keys=True),op,actor,
+                                datetime.now(timezone.utc).isoformat()))
+
+
+def group_save(db, allocations, ref, reason, approval, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in single review.")
+    if not HEX.fullmatch(op):
+        raise ValueError("Operation required.")
+    prior = db.execute("SELECT * FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone()
+    if prior:
+        old = json.loads(prior["payload"])
+        if (prior["state"] == "linked" and prior["actor"] == actor and prior["transaction_id"] == ref
+                and old["approval"] == approval and any(g["id"] == prior["id"] for g in active_groups(db))
+                and old["data"] == group_context(db,allocations,ref,reason)):
+            return
+        raise ValueError("Operation used or evidence changed.")
+    proposal = group_preview(db,allocations,ref,reason)
+    if not secrets.compare_digest(proposal["approval"],approval):
+        raise ValueError("Evidence changed; preview again.")
+    group_append(db,ref,"linked",proposal,op,actor)
+
+
+def group_withdraw(db, target, reason, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in single review.")
+    reason = reason.strip()
+    if not HEX.fullmatch(op) or not 1 <= len(reason) <= 500:
+        raise ValueError("Withdrawal reason and operation required.")
+    payload = dict(target=target,reason=reason)
+    prior = db.execute("SELECT * FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone()
+    if prior:
+        if prior["state"] == "withdrawn" and prior["actor"] == actor and json.loads(prior["payload"]) == payload:
+            return
+        raise ValueError("Operation already used.")
+    current = next((g for g in active_groups(db) if g["id"] == target),None)
+    if current is None:
+        raise ValueError("Group changed; reload.")
+    group_append(db,current["transaction_id"],"withdrawn",payload,op,actor)
+
+
+def group_report(db):
+    result = []
+    for g in active_groups(db):
+        saved = json.loads(g["payload"])["data"]
+        current = False
+        try:
+            current = group_context(db,group_ids(g),g["transaction_id"],saved["reason"]) == saved
+        except (ValueError,TypeError,KeyError):
+            pass
+        result.append(dict(row=dict(g),data=saved,current=current))
+    return result
+
+
 def register(bp):
     @bp.route(URL,methods=["GET","POST"])
     @required
     def receipt_statement_links():
         if not storage_ready():
             abort(503)
-        proposal = error = None
+        proposal = group_proposal = error = None
         status = 200
         try:
             with closing(connect()) as db, db:
@@ -167,6 +300,16 @@ def register(bp):
                     try:
                         if f.get("action") == "preview":
                             proposal = preview(db,f.get("allocation",""),f.get("transaction_id",""),f.get("reason",""))
+                        elif f.get("action") == "group_preview":
+                            group_proposal = group_preview(db,parse_group(f.get("allocations","")),
+                                                           f.get("transaction_id",""),f.get("reason",""))
+                        elif f.get("action") in ("group_save","group_withdraw") and f.get("confirm") == "yes":
+                            if f["action"] == "group_save":
+                                group_save(db,parse_group(f.get("allocations","")),f.get("transaction_id",""),
+                                           f.get("reason",""),f.get("approval",""),f.get("operation",""),actor)
+                            else:
+                                group_withdraw(db,int(f.get("target","")),f.get("reason",""),f.get("operation",""),actor)
+                            return "",303,{"Location":URL,"Cache-Control":"no-store"}
                         elif f.get("action") in ("save","withdraw") and f.get("confirm") == "yes":
                             if f["action"] == "save":
                                 save(db,f.get("allocation",""),f.get("transaction_id",""),f.get("reason",""),
@@ -180,6 +323,8 @@ def register(bp):
                         error = "Link not saved. Review the exact allocation, transaction, statement comparison and revisions."
                         status = 409
                 links = report(db)
+                groups = group_report(db)
+                group_history = [dict(g) for g in db.execute("SELECT * FROM finance_receipt_statement_groups ORDER BY id DESC LIMIT 100")]
                 history = [dict(l) for l in db.execute("SELECT * FROM finance_receipt_statement_links ORDER BY id DESC LIMIT 100")]
                 from hq_native_finance import ACTIVE_TRANSACTION_SQL
                 transactions = [dict(t) for t in db.execute("SELECT t.* FROM finance_transactions t WHERE "+
@@ -192,4 +337,5 @@ def register(bp):
             return "Persistent finance storage unavailable.",503,{"Cache-Control":"no-store"}
         return render_template("finance_receipt_statement_links.html",links=links,history=history,
             transactions=transactions,allocations=allocations,proposal=proposal,error=error,
+            groups=groups,group_history=group_history,group_proposal=group_proposal,
             csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
