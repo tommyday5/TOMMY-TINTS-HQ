@@ -130,8 +130,8 @@ def _create_fields(payload):
         if any(values[k] for k in ("make", "model", "model_year", "registration")):
             raise ValueError("Choose an existing vehicle or enter a new one, not both")
     else:
-        if not values["make"] or not values["model"]:
-            raise ValueError("Enter the new vehicle's make and model")
+        if not values["make"] or (not values["model"] and payload.get("model_unknown") != "yes"):
+            raise ValueError("Enter the new vehicle's make and model, or explicitly confirm the model is not recorded")
         year = values["model_year"]
         if year and (not year.isascii() or not year.isdecimal()
                      or len(year) != 4 or not 1950 <= int(year) <= date.today().year + 1):

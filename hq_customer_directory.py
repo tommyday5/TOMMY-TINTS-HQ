@@ -195,8 +195,8 @@ def _new_customer_fields(payload):
     fields["postcode"] = " ".join(fields["postcode"].upper().split())
     if not fields["name"]:
         raise ValueError("Enter a customer name")
-    if not fields["email"] and not fields["phone"]:
-        raise ValueError("Enter an email address or telephone number")
+    if not fields["email"] and not fields["phone"] and payload.get("contact_unknown") != "yes":
+        raise ValueError("Enter an email address or telephone number, or explicitly confirm contact details are not recorded")
     if fields["email"] and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", fields["email"]):
         raise ValueError("Enter a valid customer email")
     if fields["phone"] and not re.fullmatch(r"[+0-9 ()-]{7,40}", fields["phone"]):
@@ -255,6 +255,10 @@ def create_standalone_customer(payload, owner_identity):
             if any(re.sub(r"\D", "", row[0] or "") == digits for row in db.execute(
                     "SELECT phone FROM hq_customers WHERE phone <> ''")):
                 raise ValueError("Telephone number already exists in HQ. Select the existing customer.")
+        if not fields["email"] and not fields["phone"] and db.execute(
+                "SELECT 1 FROM hq_customers WHERE lower(trim(name))=lower(trim(?))",
+                (fields["name"],)).fetchone():
+            raise ValueError("That name already exists in HQ. Review the existing customer before creating an unidentified duplicate.")
         customer_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
         db.execute("""INSERT INTO hq_customers

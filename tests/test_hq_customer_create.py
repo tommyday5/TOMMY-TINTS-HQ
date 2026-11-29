@@ -149,6 +149,26 @@ class NativeStandaloneCustomerTests(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_customers").fetchone()[0], 2)
 
+    def test_explicit_unknown_contact_and_vehicle_model_remain_blank_and_replay_safe(self):
+        from hq_native_work import create_native_work, native_work_record
+        payload = {**self.payload, "email":"", "phone":"", "contact_unknown":"yes"}
+        with app.app_context():
+            cid = create_standalone_customer(payload,"synthetic-owner")
+            self.assertEqual(create_standalone_customer(payload,"synthetic-owner"),cid)
+            with self.assertRaisesRegex(ValueError,"name already exists"):
+                create_standalone_customer({**payload,"operation_id":uuid.uuid4().hex},"synthetic-owner")
+            work = {"operation_id":uuid.uuid4().hex,"customer_id":cid,"vehicle_id":"",
+                "kind":"job","make":"Kia","model":"","model_unknown":"yes",
+                "service":"Bodywork & Paint","customer_tier":"trade","notes":"Synthetic only"}
+            wid = create_native_work(work)
+            self.assertEqual(create_native_work(work),wid)
+            self.assertEqual(native_work_record(wid)["model"],"")
+            with self.assertRaises(ValueError):
+                create_native_work({**work,"operation_id":uuid.uuid4().hex,"model_unknown":""})
+        with connect() as db:
+            row=db.execute("SELECT email,phone FROM hq_customers WHERE id=?",(cid,)).fetchone()
+            self.assertEqual(tuple(row),("",""))
+
 
 if __name__ == "__main__":
     unittest.main()
