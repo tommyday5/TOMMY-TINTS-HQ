@@ -96,10 +96,13 @@ def preview(db, allocation, ref, reason):
         raise ValueError("Allocation or transaction already belongs to a receipt group; withdraw first.")
     prior = db.execute("SELECT MAX(id) FROM finance_receipt_statement_links WHERE allocation=? OR transaction_id=?",
                        (allocation,ref)).fetchone()[0]
-    return dict(data=data,approval=digest([data,prior]))
+    group_watermark = db.execute("SELECT MAX(id) FROM finance_receipt_statement_groups").fetchone()[0]
+    return dict(data=data,approval=digest([data,prior,group_watermark]))
 
 
 def save(db, allocation, ref, reason, approval, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in group review.")
     if not HEX.fullmatch(op):
         raise ValueError("Operation required.")
     prior = db.execute("SELECT * FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone()
@@ -125,6 +128,8 @@ def append(db, allocation, ref, state, payload, op, actor):
 
 
 def withdraw(db, target, reason, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in group review.")
     reason = reason.strip()
     if not HEX.fullmatch(op) or not 1 <= len(reason) <= 500:
         raise ValueError("Withdrawal reason and operation required.")
@@ -223,6 +228,8 @@ def group_append(db, ref, state, payload, op, actor):
 
 
 def group_save(db, allocations, ref, reason, approval, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in single review.")
     if not HEX.fullmatch(op):
         raise ValueError("Operation required.")
     prior = db.execute("SELECT * FROM finance_receipt_statement_groups WHERE operation=?",(op,)).fetchone()
@@ -240,6 +247,8 @@ def group_save(db, allocations, ref, reason, approval, op, actor):
 
 
 def group_withdraw(db, target, reason, op, actor):
+    if db.execute("SELECT 1 FROM finance_receipt_statement_links WHERE operation=?",(op,)).fetchone():
+        raise ValueError("Operation already used in single review.")
     reason = reason.strip()
     if not HEX.fullmatch(op) or not 1 <= len(reason) <= 500:
         raise ValueError("Withdrawal reason and operation required.")
