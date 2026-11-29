@@ -257,3 +257,6 @@ register_smart_pots(finance)
 
 from hq_statement_native import register as register_statement_native
 register_statement_native(finance)
+
+from hq_transaction_accounts import register as register_transaction_accounts
+register_transaction_accounts(finance)

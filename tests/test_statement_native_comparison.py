@@ -121,3 +121,93 @@ class StatementNativeTests(unittest.TestCase):
                 db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(self.ref,))
             self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,409)
             self.assertIn(b"Changed or withdrawn evidence",client.get(url).data)
+
+
+    def test_account_scope_blocks_wrong_account_and_stale_native_revision(self):
+        from hq_transaction_accounts import set_account, current
+        mapping = dict(transaction_id="id", amount_pence="amount", currency="currency", booked_at="date")
+        p = prepare("id,amount,currency,date\ntx-c,-2500,GBP,2026-11-01T10:00:00Z\n",
+                    mapping,"other-account","2026-11-01","2026-11-01",10000,7500)
+        m = p["manifest"]
+        self.db.execute("INSERT INTO finance_statement_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (p["stamp"],m["account"],m["start"],m["end"],m["opening"],m["closing"],
+                         m["source_digest"],json.dumps(m,sort_keys=True),"now","owner"))
+        self.db.executemany("INSERT INTO finance_statement_events VALUES(?,?,?,?)",
+            [(p["stamp"],e["evidence_id"],e["amount_pence"],e["occurred_at"]) for e in p["events"]])
+        original = preview(self.db,self.batch,self.source,self.ref)
+        set_account(self.db,self.ref,1,0,"other-account","Owner-reviewed evidence","1"*32,"owner")
+        set_account(self.db,self.ref,1,0,"other-account","Owner-reviewed evidence","1"*32,"owner")
+        self.assertEqual(current(self.db,self.ref)["revision"],1)
+        with self.assertRaises(ValueError):
+            preview(self.db,self.batch,self.source,self.ref)
+        rows,_ = report(self.db,_statement_review(self.db,self.batch))
+        self.assertEqual(rows[0]["candidates"],[])
+        candidate = preview(self.db,p["stamp"],"monzo:other-account:tx-c",self.ref)
+        self.assertEqual(candidate["data"]["native"]["account_assignment"]["account_ref"],"other-account")
+        with self.assertRaises(ValueError):
+            set_account(self.db,self.ref,1,0,"account","Old page","2"*32,"owner")
+        set_account(self.db,self.ref,1,1,"account","Corrected evidence","3"*32,"owner")
+        with self.assertRaises(ValueError):
+            save(self.db,self.batch,self.source,self.ref,original["approval"],"4"*32,"owner")
+        candidate = preview(self.db,self.batch,self.source,self.ref)
+        save(self.db,self.batch,self.source,self.ref,candidate["approval"],"5"*32,"owner")
+        self.db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(self.ref,))
+        with self.assertRaises(ValueError):
+            set_account(self.db,self.ref,1,1,"account","Corrected evidence","3"*32,"owner")
+        rows,_ = report(self.db,_statement_review(self.db,self.batch))
+        self.assertEqual(rows[0]["status"],"Changed or withdrawn evidence")
+        with self.assertRaises(ValueError):
+            preview(self.db,p["stamp"],"monzo:other-account:tx-c",self.ref)
+        set_account(self.db,self.ref,2,2,None,"Remove attribution","6"*32,"owner")
+        self.assertIsNone(current(self.db,self.ref)["account_ref"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM finance_transaction_accounts").fetchone()[0],3)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+
+    def test_account_assignment_http_and_reconciliation_isolation(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+        from customer_request_store import connect
+        from hq_statement_evidence import save as save_statement
+        from hq_transaction_accounts import current
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, patch.dict(os.environ,{
+            "HQ_DATA_DIR":folder,"HQ_SESSION_SECRET":"synthetic-account-secret",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            p=prepare("id,amount,currency,date\ntx-a,-2500,GBP,2026-11-01T10:00:00Z\n",
+                dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+                "account","2026-11-01","2026-11-01",10000,7500)
+            batch=save_statement(p,p["stamp"],"owner")
+            with connect() as db:
+                schema(db)
+                db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                           (self.ref,"2026-11-01","Synthetic fuel",-2500,"fuel",1,1))
+            client=app.test_client()
+            url="/hq/finance/transaction-accounts"
+            self.assertEqual(client.get(url).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="account-csrf")
+            self.assertIn(b"Synthetic fuel",client.get(url+"?transaction="+self.ref).data)
+            form=dict(csrf="account-csrf",transaction=self.ref,transaction_revision="1",revision="0",
+                      account="account",reason="Reviewed statement",operation="a"*32,action="assign",confirm="yes")
+            self.assertEqual(client.post(url,data=dict(form,csrf="bad")).status_code,403)
+            self.assertEqual(client.post(url,data=dict(form,confirm="")).status_code,409)
+            self.assertEqual(client.post(url,data=dict(form,account="invented")).status_code,409)
+            self.assertEqual(client.post(url,data=form).status_code,303)
+            self.assertEqual(client.post(url,data=form).status_code,303)
+            response=client.get(url+"?transaction="+self.ref)
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"Reported account: account",response.data)
+            self.assertIn("no-store",response.headers["Cache-Control"])
+            with connect() as db:
+                self.assertEqual(current(db,self.ref)["revision"],1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_native_links").fetchone()[0],0)
+            compare=client.post("/hq/finance/statement-evidence/"+batch+"/native",data=dict(
+                csrf="account-csrf",action="preview",source=self.source,native_id=self.ref))
+            self.assertEqual(compare.status_code,200)
+            self.assertIn(b"reported account account",compare.data)
