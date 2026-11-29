@@ -16,6 +16,7 @@ from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_statement_evidence import schema as statement_schema, _statement_review, digest
 from hq_work_progress import _actor_fingerprint
+from hq_transaction_accounts import tables as account_tables, current as account_current, scope_allows
 
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 BATCH = re.compile(r"[0-9a-f]{64}\Z")
@@ -25,6 +26,7 @@ def schema(db):
     from hq_native_finance import schema as native_schema
     native_schema(db)
     statement_schema(db)
+    account_tables(db)
     db.execute("""CREATE TABLE IF NOT EXISTS finance_statement_native_links(
         id INTEGER PRIMARY KEY, batch TEXT NOT NULL, source TEXT NOT NULL,
         native_id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('linked','withdrawn')),
@@ -50,7 +52,11 @@ def native(db, ref):
     row = db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref,)).fetchone()
     if not row or transaction_archived(db, ref):
         return None
-    return dict(row)
+    record = dict(row)
+    assignment = account_current(db,ref)
+    if assignment:
+        record['account_assignment'] = assignment
+    return record
 
 
 def uk_day(event):
@@ -60,6 +66,8 @@ def uk_day(event):
 def evidence(review, event, record):
     if not record or not event["amount_pence"] or record["amount"] != event["amount_pence"] or record["day"] != uk_day(event):
         raise ValueError("Choose an active native record with identical signed pence and UK date.")
+    if not scope_allows(record, record.get("account_assignment"), review["statement"]["account_ref"]):
+        raise ValueError("Account attribution differs or is stale; review the native transaction account.")
     return dict(batch=review["statement"]["id"], source=event["evidence_id"],
                 event=event, native=record)
 
@@ -148,7 +156,8 @@ def report(db, review):
             if len(rows)>50:
                 status = "Too many candidates; inspect native register"
             else:
-                candidates = [dict(r) for r in rows if r["id"] not in used]
+                candidates = [dict(r) for r in rows if r["id"] not in used and
+                              scope_allows(dict(r), account_current(db,r["id"]), review["statement"]["account_ref"])]
         result.append(dict(event=event,link=link,status=status,candidates=candidates))
     history = [dict(r, data=json.loads(r["evidence"])) for r in db.execute(
         "SELECT * FROM finance_statement_native_links WHERE batch=? ORDER BY id DESC LIMIT 100",(batch,))]
