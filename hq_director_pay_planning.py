@@ -67,7 +67,7 @@ def calculate(d, baseline):
                 retained90=retained, monthly_retained=floor(monthly_retained),
                 monthly_target=floor(monthly_target), monthly_gap=floor(max(0, monthly_target-monthly_retained)),
                 forecast=floor(forecast), forecast_headroom=floor(forecast_headroom),
-                sustainable=floor(sustainable), modelled_weekly=floor(potential / 100)*100,
+                sustainable=floor(sustainable), modelled_weekly=floor(Decimal(potential) / 100)*100,
                 verified_weekly=0, bank_verified=False)
 
 
