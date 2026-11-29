@@ -41,7 +41,9 @@ def main(argv=None):
         del password, key_pem
         # The helper authenticates the envelope and checks SQLite only in memory.
         # Do not print or write decrypted data, even on success.
-        decrypt_for_isolated_verification(envelope, key)
+        verified_sqlite = decrypt_for_isolated_verification(envelope, key)
+        sqlite_sha256 = hashlib.sha256(verified_sqlite).hexdigest()
+        del verified_sqlite
     except (OSError, ValueError, TypeError, UnsupportedAlgorithm, sqlite3.Error,
             EOFError, KeyboardInterrupt, getpass.GetPassWarning):
         print("NOT VERIFIED: check the encrypted backup, matching key, passphrase and local Python/SQLite support.",
@@ -49,6 +51,7 @@ def main(argv=None):
         return 1
     print("VERIFIED: encrypted HQ SQLite snapshot authenticated; integrity and foreign-key checks passed.")
     print("Encrypted file SHA-256: " + hashlib.sha256(envelope).hexdigest())
+    print("Verified SQLite SHA-256: " + sqlite_sha256)
     print("No plaintext file or restore was created. Retain the encrypted file and separate private key securely.")
     return 0
 
