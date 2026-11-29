@@ -188,3 +188,29 @@ class CostLibraryImportTests(unittest.TestCase):
         self.assertEqual(len(list_items()),1)
         self.assertEqual(c.post(url,data={**form,'action':'apply','stamp':reversal,'confirm':'yes'}).status_code,200)
         self.assertEqual(len(list_items()),0)
+
+
+    def test_real_synthetic_encrypted_backup_offline_verifier_reports_matching_bytes(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        from hq_recovery_export import export_snapshot
+        from verify_hq_recovery import main
+        key=rsa.generate_private_key(public_exponent=65537,key_size=3072)
+        public=key.public_key().public_bytes(serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        encrypted=export_snapshot(self.snapshot,public)
+        backup=self.root/'synthetic.tthq';backup.write_bytes(encrypted)
+        pem=self.root/'synthetic-private.pem'
+        pem.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,serialization.BestAvailableEncryption(b'synthetic-only')))
+        output=StringIO()
+        with patch('getpass.getpass',return_value='synthetic-only'),redirect_stdout(output):
+            self.assertEqual(main([str(backup),str(pem)]),0)
+        plaintext=self.proof()['plaintext_digest'];ciphertext=hashlib.sha256(encrypted).hexdigest()
+        self.assertIn('Verified SQLite SHA-256: '+plaintext,output.getvalue())
+        self.assertIn('Encrypted file SHA-256: '+ciphertext,output.getvalue())
+        m,_=import_rows(self.raw,self.raw,self.snapshot,self.operation,'owner',self.secret,
+                        plaintext_digest=plaintext,encrypted_digest=ciphertext)
+        self.assertEqual(m['recovery']['encrypted_sha256'],ciphertext)
