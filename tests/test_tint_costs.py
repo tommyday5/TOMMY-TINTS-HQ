@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import os
 import re
 import tempfile
@@ -27,14 +28,19 @@ class TintCostsTests(unittest.TestCase):
         ctx=app.app_context();ctx.push();self.addCleanup(ctx.pop)
         self.secret=app.secret_key
         with connect() as db:tables(db)
+        self.root=Path(tmp.name)
         self.snapshot=create_snapshot(uuid.uuid4().hex)
         row=['Synthetic tint service',1,'=ROUND(1.1*Settings!$F$21,2)',.75,1.2,1.15,1.2,1.3,'Synthetic note','Time based','Owner approval required','Customer note']
         raw=[[HEADERS,row],[[FILM_LABEL,10]]]
         effective=copy.deepcopy(raw);effective[0][1][2]=11
         self.reads=[raw,effective];self.op=uuid.uuid4().hex
 
+    def proof(self):
+        path=self.root/'private_recovery_snapshots'/(self.snapshot+'.sqlite3')
+        return dict(plaintext_digest=hashlib.sha256(path.read_bytes()).hexdigest(),encrypted_digest='a'*64)
+
     def adopt(self,reads=None,approval=None,op=None):
-        return import_recipes(reads or self.reads,self.snapshot,op or self.op,'owner',self.secret,approval)
+        return import_recipes(reads or self.reads,self.snapshot,op or self.op,'owner',self.secret,approval,**self.proof())
 
     def saved(self):
         _,stamp=self.adopt();self.adopt(approval=stamp)
@@ -130,7 +136,7 @@ class TintCostsTests(unittest.TestCase):
         with client.session_transaction() as s,auth_db() as db:
             s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
         self.assertEqual(client.post('/hq/cost-library/tint-settings',data={'action':'save'}).status_code,403)
-        form={'csrf':'test','action':'preview','operation':self.op,'snapshot':self.snapshot}
+        form={'csrf':'test','action':'preview','operation':self.op,'snapshot':self.snapshot,**self.proof(),'offline_confirm':'yes'}
         with patch('hq_tint_costs.source',return_value=self.reads):
             response=client.post('/hq/cost-library/tint-settings',data=form)
             self.assertEqual(response.status_code,200);self.assertIn('no-store',response.headers['Cache-Control'])
@@ -159,10 +165,25 @@ class TintCostsTests(unittest.TestCase):
             s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
         with patch('hq_tint_costs.source',side_effect=requests.RequestException('synthetic-secret')):
             result=client.post('/hq/cost-library/tint-settings',data={'csrf':'test','action':'preview',
-                'snapshot':self.snapshot,'operation':self.op})
+                'snapshot':self.snapshot,'operation':self.op,**self.proof(),'offline_confirm':'yes'})
         self.assertEqual(result.status_code,503);self.assertNotIn(b'synthetic-secret',result.data)
         self.assertEqual(list_items(),[])
         self.saved();form=self.setting_form()
         with self.assertRaisesRegex(ValueError,'changed'):save_settings(form,'another-owner',self.secret)
         save_settings(form,'owner',self.secret)
         with self.assertRaises(ValueError):save_settings(form,'another-owner',self.secret)
+
+    def test_recovery_gate_and_literal_reversal_isolation(self):
+        from hq_cost_library_import import reverse_batch
+        with self.assertRaisesRegex(ValueError,'SHA-256'):
+            import_recipes(self.reads,self.snapshot,self.op,'owner',self.secret)
+        with self.assertRaisesRegex(ValueError,'does not match'):
+            import_recipes(self.reads,self.snapshot,self.op,'owner',self.secret,plaintext_digest='b'*64,encrypted_digest='a'*64)
+        m,stamp=self.adopt()
+        self.assertEqual(m['recovery']['sqlite_sha256'],self.proof()['plaintext_digest'])
+        with self.assertRaisesRegex(ValueError,'changed'):
+            import_recipes(self.reads,self.snapshot,self.op,'owner',self.secret,stamp,plaintext_digest=self.proof()['plaintext_digest'],encrypted_digest='b'*64)
+        self.adopt(approval=stamp)
+        with self.assertRaisesRegex(ValueError,'separate linked-setting reversal'):
+            reverse_batch(self.op,'owner',self.secret)
+        self.assertEqual(len(list_items()),1)
