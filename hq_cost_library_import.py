@@ -206,12 +206,25 @@ def _has_table(db,name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(name,)).fetchone())
 
 
-def _reverse_manifest(db,batch):
+def _reverse_manifest(db,batch,*,tint=False):
     receipt=db.execute("SELECT * FROM hq_cost_library_imports WHERE operation_id=?",(batch,)).fetchone()
     if not receipt:raise LookupError('Import batch not found')
     original=json.loads(receipt['manifest'])
-    if original.get('kind')=='native_tint_recipes':
-        raise ValueError('Calculated tint recipes require a separate linked-setting reversal; use the tint settings workspace')
+    linked=original.get('kind')=='native_tint_recipes'
+    if linked != tint:
+        raise ValueError('Calculated tint recipes require a separate linked-setting reversal; select the matching batch type')
+    tint_state=None
+    if linked:
+        from hq_tint_costs import state
+        if not all(_has_table(db,t) for t in ('hq_tint_film_setting','hq_tint_recipes')):
+            raise ValueError('Tint recipe provenance incomplete')
+        tint_state=state(db)
+        setting=tint_state['setting']
+        if not setting or setting['revision']!=0 or setting['cost_pence']!=original['film']:
+            raise ValueError('Film settings changed; review individual services instead')
+        expected_recipes={item['row']:item for item in original['created']}
+        if len(tint_state['recipes'])!=len(expected_recipes):
+            raise ValueError('Linked recipe set changed; review individually instead')
     expected={item['row']:item['values'] for item in original['created']}
     rows=db.execute("""SELECT i.*,s.sheet_row FROM hq_cost_library_sources s
         JOIN hq_cost_library_items i ON i.id=s.item_id WHERE s.operation_id=? ORDER BY s.sheet_row""",(batch,)).fetchall()
@@ -229,11 +242,21 @@ def _reverse_manifest(db,batch):
         if _has_table(db,'hq_work_cost_estimate_events') and db.execute(
             "SELECT 1 FROM hq_work_cost_estimate_events WHERE instr(before_state,?)>0 OR instr(after_state,?)>0 LIMIT 1",(iid,iid)).fetchone():
             raise ValueError('An imported service has historical job planning evidence; review it individually instead')
+        if linked:
+            recipe=next((r for r in tint_state['recipes'] if r['item_id']==iid),None)
+            expected_recipe=expected_recipes[source_row]
+            if (not recipe or recipe['source_row']!=source_row
+                    or recipe['source_formula']!=expected_recipe['formula']
+                    or recipe['metres_hundredths']!=expected_recipe['metres']):
+                raise ValueError('Linked recipe changed; review individually instead')
         reviewed.append(dict(row=source_row,record=current))
-    return dict(batch=batch,source=receipt['source_digest'],rows=reviewed)
+    manifest=dict(batch=batch,source=receipt['source_digest'],rows=reviewed)
+    if linked:
+        manifest['retained_tint_state']=tint_state
+    return manifest
 
 
-def reverse_batch(batch,owner,secret,approval=None):
+def reverse_batch(batch,owner,secret,approval=None,*,tint=False):
     """Archive only still-untouched, unused records created by this exact batch.
     Original source, records, events, and every unrelated estimate remain intact.
     """
@@ -244,9 +267,10 @@ def reverse_batch(batch,owner,secret,approval=None):
         tables(db);db.execute('BEGIN IMMEDIATE')
         previous=db.execute("SELECT * FROM hq_cost_library_import_reversals WHERE batch_id=?",(batch,)).fetchone()
         if previous:
-            if approval and previous['actor']==actor and hmac.compare_digest(previous['stamp'],approval):return None
+            if (approval and previous['actor']==actor and hmac.compare_digest(previous['stamp'],approval)
+                    and ('retained_tint_state' in json.loads(previous['manifest']))==tint):return None
             raise ValueError('Batch already reversed; retained history is unchanged')
-        manifest=_reverse_manifest(db,batch);stamp=digest([manifest,actor],secret)
+        manifest=_reverse_manifest(db,batch,tint=tint);stamp=digest([manifest,actor],secret)
         if approval is None:return manifest,stamp
         if not hmac.compare_digest(stamp,approval):raise ValueError('Batch changed; prepare a fresh reversal review')
         now=_now()
@@ -273,8 +297,10 @@ def import_history():
             action=request.form.get('action','')
             if action not in ('preview','apply'):abort(400)
             if action=='apply' and request.form.get('confirm')!='yes':raise ValueError('Confirm the exact reviewed reversal')
+            kind=request.form.get('kind','literal')
+            if kind not in ('literal','tint'):abort(400)
             result=reverse_batch(request.form.get('batch',''),session.get('google_sub'),current_app.secret_key,
-                                 request.form.get('stamp','') if action=='apply' else None)
+                                 request.form.get('stamp','') if action=='apply' else None,tint=kind=='tint')
             if result:manifest,stamp=result
             else:notice='Batch reversed: untouched imported services archived; original records and provenance retained.'
     except (ValueError,LookupError) as exc:error=str(exc);status=409
