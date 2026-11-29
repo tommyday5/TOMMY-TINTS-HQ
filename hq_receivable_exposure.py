@@ -24,6 +24,7 @@ def exposure(db, today):
     ordinary = disputed = archived = invoiced = allocated = future = overdue = 0
     count = future_invoices = 0
     open_rows = []
+    open_count = 0
     for row in rows:
         issue = date.fromisoformat(row["issue_date"])
         due = date.fromisoformat(row["due_date"])
@@ -55,6 +56,8 @@ def exposure(db, today):
                     "days_31_60" if days<=60 else "days_61_90" if days<=90 else "days_91_plus")
             bands[band] += remaining
         if remaining:
+            open_count += 1
+        if remaining and len(open_rows)<100:
             open_rows.append(dict(id=row["id"],ref=row["invoice_ref"],customer=row["customer_name"],
                 due=row["due_date"],days=days,remaining=remaining,kind=kind))
     # Totals cover the complete ledger; the review queue is a bounded display.
@@ -62,5 +65,5 @@ def exposure(db, today):
                 allocated=allocated if count else None,ordinary=ordinary if count else None,
                 overdue=overdue if count else None,disputed=disputed if count else None,
                 archived=archived if count else None,bands=bands if count else None,
-                future=future,future_invoices=future_invoices,open_count=len(open_rows),
-                rows=open_rows[:100],bank_verified=False)
+                future=future,future_invoices=future_invoices,open_count=open_count,
+                rows=open_rows,bank_verified=False)
