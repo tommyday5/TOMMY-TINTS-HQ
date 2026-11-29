@@ -45,6 +45,8 @@ class StatementNativeTests(unittest.TestCase):
         self.db.execute("UPDATE finance_transactions SET revision=2,category='other' WHERE id=?",(self.ref,))
         rows,_=report(self.db,_statement_review(self.db,self.batch))
         self.assertEqual(rows[0]["status"],"Changed or withdrawn evidence")
+        with self.assertRaises(ValueError):
+            save(self.db,self.batch,self.source,self.ref,p["approval"],"1"*32,"owner")
         withdraw(self.db,self.batch,self.source,history[0]["id"],"Correction","2"*32,"owner")
         withdraw(self.db,self.batch,self.source,history[0]["id"],"Correction","2"*32,"owner")
         with self.assertRaises(ValueError):
@@ -70,3 +72,52 @@ class StatementNativeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preview(self.db,self.batch,self.source,self.ref)
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],0)
+
+
+    def test_http_owner_approval_and_persistence(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+        from customer_request_store import connect
+        from hq_statement_evidence import save as save_statement
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, patch.dict(os.environ,{
+            "HQ_DATA_DIR":folder,"HQ_SESSION_SECRET":"synthetic-native-statement-secret",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            p=prepare("id,amount,currency,date\ntx-a,-2500,GBP,2026-11-01T10:00:00Z\n",
+                dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+                "account","2026-11-01","2026-11-01",10000,7500)
+            batch=save_statement(p,p["stamp"],"owner")
+            with connect() as db:
+                schema(db)
+                db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                           (self.ref,"2026-11-01","Synthetic fuel",-2500,"fuel",1,1))
+            client=app.test_client()
+            url="/hq/finance/statement-evidence/"+batch+"/native"
+            self.assertEqual(client.get(url).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="native-csrf")
+            form=dict(csrf="native-csrf",action="preview",source=self.source,native_id=self.ref)
+            self.assertEqual(client.post(url,data=dict(form,csrf="bad")).status_code,403)
+            response=client.post(url,data=form)
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"Review exact comparison",response.data)
+            with connect() as db:
+                approval=preview(db,batch,self.source,self.ref)["approval"]
+            form.update(action="save",approval=approval,operation="a"*32)
+            self.assertEqual(client.post(url,data=form).status_code,409)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
+            response=client.get(url)
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"Owner-reviewed agreement",response.data)
+            self.assertIn("no-store",response.headers["Cache-Control"])
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_statement_native_links").fetchone()[0],1)
+                db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(self.ref,))
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,409)
+            self.assertIn(b"Changed or withdrawn evidence",client.get(url).data)
