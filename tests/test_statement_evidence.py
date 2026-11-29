@@ -159,6 +159,9 @@ class StatementEvidenceTests(unittest.TestCase):
         preview_response=self.client.post(url,data=form)
         self.assertEqual(preview_response.status_code,200)
         self.assertIn(b"Exact evidence agreement",preview_response.data)
+        self.assertIn(b"Documented gross receipts",preview_response.data)
+        self.assertIn(b"550p",preview_response.data)
+        self.assertIn(b"50p",preview_response.data)
         self.assertEqual(self.client.post(url,data=dict(form,source="synthetic-b")).status_code,409)
         with connect() as db:
             link_schema(db)
@@ -174,6 +177,25 @@ class StatementEvidenceTests(unittest.TestCase):
         fresh=self.client.get(url)
         self.assertIn(b"Retained evidence still agrees",fresh.data)
         self.assertIn(b"Not bank verified",fresh.data)
+        self.assertIn(b"Native deposit comparison required",fresh.data)
+        from hq_statement_native import preview as native_preview, save as native_save
+        from hq_transaction_accounts import set_account
+        ref="f"*32
+        with connect() as db:
+            db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                       (ref,"2026-11-01","Synthetic net payout",500,"settlement",1,1))
+            set_account(db,ref,1,0,"synthetic-account","Reviewed","1"*32,"owner")
+            source=p["events"][0]["evidence_id"]
+            comparison=native_preview(db,batch,source,ref)
+            native_save(db,batch,source,ref,comparison["approval"],"2"*32,"owner")
+        fresh=self.client.get(url)
+        self.assertIn(b"Current owner-reviewed net deposit agreement",fresh.data)
+        self.assertIn(b"Documented withheld processing fee",fresh.data)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT SUM(amount) FROM finance_transactions").fetchone()[0],500)
+            db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(ref,))
+        self.assertIn(b"Native comparison changed; review again",self.client.get(url).data)
         self.assertIn("no-store",fresh.headers["Cache-Control"])
         with connect() as db:
             link=db.execute("SELECT * FROM finance_statement_settlement_links").fetchone()
@@ -197,3 +219,18 @@ class StatementEvidenceTests(unittest.TestCase):
             fresh_stamp=link_preview(db,batch,"synthetic-a")["approval"]
         self.assertNotEqual(fresh_stamp,stamp)
         self.assertEqual(self.client.post(url,data=dict(good,operation="e"*32,stamp=fresh_stamp)).status_code,200)
+
+    def test_settlement_economics_and_signed_classification(self):
+        from hq_statement_evidence import settlement_amounts
+        from hq_native_finance import CATEGORIES, validate_explicit_direction
+        self.assertEqual(settlement_amounts(dict(gross=550,fee=50,net=500)),
+                         dict(gross=550,fee=50,net=500))
+        for bad in (dict(gross=550,fee=None,net=500),dict(gross=550,fee=49,net=500),
+                    dict(gross=500,fee=-1,net=501),dict(gross=500,fee=500,net=0)):
+            with self.assertRaises(ValueError):
+                settlement_amounts(bad)
+        for category, amount in (("settlement",500),("processor_fee",-50)):
+            self.assertIn(category,CATEGORIES)
+            validate_explicit_direction(category,amount)
+            with self.assertRaises(ValueError):
+                validate_explicit_direction(category,-amount)
