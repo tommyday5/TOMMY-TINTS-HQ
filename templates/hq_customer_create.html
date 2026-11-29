@@ -21,7 +21,8 @@ button{background:#d0142a;border:1px solid #fa3348;border-radius:8px;color:white
 <label for="name">Customer or business name *</label><input id="name" name="name" maxlength="160" required autocomplete="name" value="{{ values.get('name','') }}">
 <label for="email">Email address</label><input id="email" name="email" type="email" maxlength="254" autocomplete="email" value="{{ values.get('email','') }}">
 <label for="phone">Telephone number</label><input id="phone" name="phone" type="tel" maxlength="40" autocomplete="tel" value="{{ values.get('phone','') }}">
-<p>At least one contact method is required. Existing email and phone numbers cannot be silently merged. <a href="/hq/customers">Check existing customers first</a>.</p>
+<p>Enter a known contact method, or explicitly record it as unknown. Existing email and phone numbers cannot be silently merged. <a href="/hq/customers">Check existing customers first</a>.</p>
+<label><input type="checkbox" style="display:inline;width:auto" name="contact_unknown" value="yes" {% if values.get("contact_unknown") == "yes" %}checked{% endif %}> Contact details are not recorded; save blank rather than inventing them.</label>
 <label for="address">Address (optional)</label><input id="address" name="address" maxlength="240" autocomplete="street-address" value="{{ values.get('address','') }}">
 <label for="postcode">Postcode (optional)</label><input id="postcode" name="postcode" maxlength="12" autocomplete="postal-code" value="{{ values.get('postcode','') }}">
 <p>Retail, Trade and Maintenance pricing must still be verified per quote. Creating a customer does not automatically grant discounts, book work, send messages, or change historical J-series IDs.</p>
