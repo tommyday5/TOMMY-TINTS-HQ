@@ -187,3 +187,59 @@ class TintCostsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'separate linked-setting reversal'):
             reverse_batch(self.op,'owner',self.secret)
         self.assertEqual(len(list_items()),1)
+
+    def test_linked_batch_reversal_preserves_setting_and_source_history(self):
+        from hq_cost_library_import import reverse_batch
+        item=self.saved()
+        with connect() as db: before=state(db)
+        manifest,stamp=reverse_batch(self.op,'owner',self.secret,tint=True)
+        self.assertEqual(manifest['retained_tint_state'],before)
+        self.assertEqual(len(manifest['rows']),1)
+        with self.assertRaises(ValueError):
+            reverse_batch(self.op,'another-owner',self.secret,stamp,tint=True)
+        reverse_batch(self.op,'owner',self.secret,stamp,tint=True)
+        reverse_batch(self.op,'owner',self.secret,stamp,tint=True)
+        with self.assertRaises(ValueError):
+            reverse_batch(self.op,'owner',self.secret,stamp)
+        self.assertEqual(list_items(),[])
+        archived=get_item(item['id'])
+        self.assertEqual((archived['is_archived'],archived['revision'],archived['material_pence']),(1,1,1100))
+        self.assertTrue(archived['tint_linked'])
+        with connect() as db:
+            self.assertEqual(state(db)['setting'],before['setting'])
+            self.assertEqual(db.execute('SELECT count(*) FROM hq_cost_library_sources').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT count(*) FROM hq_cost_library_import_reversals').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT count(*) FROM hq_cost_library_events').fetchone()[0],2)
+
+    def test_linked_reversal_blocks_changed_settings_and_used_services(self):
+        from hq_cost_library_import import reverse_batch
+        from hq_core_records import create_test_job,read_work_record
+        from hq_work_cost_estimates import apply_estimate
+        item=self.saved();wid=create_test_job();work=read_work_record(wid)
+        _,stamp=reverse_batch(self.op,'owner',self.secret,tint=True)
+        apply_estimate(wid,'save',{'operation_id':uuid.uuid4().hex,'work_revision':str(work['revision']),
+            'expected_revision':'0','source_item_id':item['id'],'source_item_revision':'0',
+            'hours':'1','materials':'11','consumables':'0.75','note':'Synthetic'},'owner',self.secret)
+        with self.assertRaisesRegex(ValueError,'job planning'):
+            reverse_batch(self.op,'owner',self.secret,stamp,tint=True)
+        save_settings(self.setting_form('20'),'owner',self.secret)
+        with self.assertRaisesRegex(ValueError,'Film settings changed'):
+            reverse_batch(self.op,'owner',self.secret,tint=True)
+        self.assertEqual(len(list_items()),1)
+
+    def test_linked_reversal_owner_http_preview_confirmation_reload(self):
+        self.saved();client=app.test_client();url='/hq/cost-library/import-history'
+        self.assertEqual(client.get(url).status_code,302)
+        with client.session_transaction() as s,auth_db() as db:
+            s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+        self.assertIn(b'Preview linked tint reversal',client.get(url).data)
+        form={'csrf':'test','action':'preview','batch':self.op,'kind':'tint'}
+        self.assertEqual(client.post(url,data={**form,'csrf':'wrong'}).status_code,403)
+        preview=client.post(url,data=form)
+        self.assertEqual(preview.status_code,200)
+        stamp=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+        self.assertIn(b'not deleted',preview.data)
+        self.assertEqual(client.post(url,data={**form,'action':'apply','stamp':stamp}).status_code,409)
+        self.assertEqual(client.post(url,data={**form,'action':'apply','stamp':stamp,'confirm':'yes'}).status_code,200)
+        self.assertIn(b'Reversed',client.get(url).data)
+        self.assertEqual(list_items(),[])
