@@ -263,3 +263,6 @@ register_transaction_accounts(finance)
 
 from hq_transfer_pairs import register as register_transfer_pairs
 register_transfer_pairs(finance)
+
+from hq_receipt_statement_links import register as register_receipt_statement_links
+register_receipt_statement_links(finance)
