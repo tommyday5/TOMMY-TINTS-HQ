@@ -93,6 +93,34 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertIn(b"/hq/finance/receipt-allocations",page.data)
         self.assertIn("no-store",page.headers["Cache-Control"])
 
+    def test_creditor_case_save_report_and_no_cash_or_commitment_double_count(self):
+        from hq_creditor_cases import save_case
+        case_id="c"*32
+        details=dict(creditor="Synthetic liability",scope="business",status="disputed",
+            inclusion="unknown",claimed_balance="125.00",committed_monthly="",
+            proposed_monthly="10.00",review_date="2026-11-28")
+        save_case(case_id,"a"*32,0,details,"synthetic-owner")
+        self.add("d",-1000,"creditor_payment")
+        report=current_month_report(self.today)
+        self.assertEqual(report["cash_movement"]["outgoing"],1000)
+        self.assertIsNone(report["planned_month"])
+        self.assertEqual(report["creditors"]["groups"][0]["claimed_balance"]["known"],12500)
+        self.assertIsNone(report["creditors"]["groups"][0]["committed_monthly"]["known"])
+        self.assertEqual(self.client.get("/hq/finance/monthly-target").status_code,302)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get("/hq/finance/monthly-target")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Current creditor claims and monthly arrangements",page.data)
+        self.assertIn(b"125.00",page.data)
+        self.assertIn(("/hq/finance/creditors?case="+case_id).encode(),page.data)
+        self.assertEqual(page.headers["Cache-Control"],"no-store")
+        self.assertNotIn(b"Synthetic liability",app.test_client().get("/book").data)
+        save_case(case_id,"b"*32,1,{**details,"archived":"yes"},"synthetic-owner")
+        updated=current_month_report(self.today)
+        self.assertEqual(updated["creditors"]["groups"][0]["state"],"Archived — review")
+        self.assertEqual(updated["cash_movement"],report["cash_movement"])
+
     def test_owner_http_and_native_saved_target(self):
         url = "/hq/finance/monthly-target"
         self.assertEqual(self.client.get(url).status_code,302)
