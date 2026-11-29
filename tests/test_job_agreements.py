@@ -29,6 +29,9 @@ class JobAgreementTests(unittest.TestCase):
             with client.session_transaction() as sess, auth_db() as db:
                 sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
             self.assertIn(path.encode(),client.get("/hq/work/"+work+"/customer-document").data)
+            self.assertEqual(client.get(path).status_code,200)
+            self.assertEqual(client.get("/hq/work/not-a-canonical-id/agreements").status_code,404)
+            self.assertEqual(client.get("/hq/work/"+uuid.uuid4().hex+"/agreements").status_code,404)
             agreement=uuid.uuid4().hex
             op=uuid.uuid4().hex
             def post(revision, action="save", operation=None, url=path, **extra):
