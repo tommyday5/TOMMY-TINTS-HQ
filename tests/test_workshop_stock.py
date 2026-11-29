@@ -11,6 +11,7 @@ from hq_auth import issue_session
 from hq_auth_store import auth_db
 from hq_native_work import create_native_work
 from hq_core_records import read_work_record
+from hq_work_materials import material_ledger_snapshot, correct_work_material_cost, void_work_material
 
 
 class WorkshopStockTests(unittest.TestCase):
@@ -71,3 +72,52 @@ class WorkshopStockTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT purchase_pence FROM hq_workshop_stock_events WHERE operation=?",(purchase,)).fetchone()[0],2050)
             row=read_work_record(work)
             self.assertEqual((row["revision"],row["status"],row["price_pence"]),(0,"draft",None))
+
+
+    def test_combined_stock_cost_and_reversal(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client=app.test_client()
+            path="/hq/workshop-stock"
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            def post(url,action,revision,op=None,**extra):
+                return client.post(url,data=dict(csrf="test-csrf",confirm="yes",
+                    action=action,revision=str(revision),operation=op or uuid.uuid4().hex,**extra))
+            item=uuid.uuid4().hex
+            url=path+"/"+item
+            self.assertEqual(post(path,"create",0,item,label="Synthetic primer",unit="ml",
+                quantity="1000",reference="Count").status_code,303)
+            work=create_native_work(dict(operation_id=uuid.uuid4().hex,customer_name="Synthetic",
+                email="fixture@example.invalid",phone="",make="Ford",model="Focus",model_year="",
+                registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
+            # Explicitly seed an approved synthetic job, never a live record.
+            with connect() as db:
+                db.execute("UPDATE hq_work_records SET status='approved',price_pence=50000 WHERE id=?",(work,))
+            op=uuid.uuid4().hex
+            values=dict(quantity="100.125",reference="Measured use",cost_job=work+":0",confirm_cost="yes",actual_cost="4.25")
+            self.assertEqual(post(url,"usage",1,op,**values).status_code,303)
+            self.assertEqual(post(url,"usage",1,op,**values).status_code,303)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["revision"],snap["entry_count"],snap["actual_material_cost_pence"]),(1,1,425))
+            self.assertEqual(post(url,"usage",2,**values).status_code,409)
+            entry=snap["entries"][0]["entry_id"]
+            with self.assertRaises(ValueError):
+                void_work_material(work,entry,1,"test-owner")
+            replacement=correct_work_material_cost(work,entry,dict(operation_id=uuid.uuid4().hex,
+                reason="Correct invoice allocation",actual_cost_pounds="5.10"),1,"test-owner")
+            self.assertEqual(material_ledger_snapshot(work)["actual_material_cost_pence"],510)
+            self.assertEqual(post(url,"reverse",2,target=op,reference="Stale job",job_revision="1").status_code,409)
+            self.assertEqual(post(url,"reverse",2,target=op,reference="Wrong quantity",job_revision="2").status_code,303)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["revision"],snap["entry_count"],snap["actual_material_cost_pence"]),(3,0,None))
+            self.assertEqual(post(url,"usage",3,quantity="1",reference="Unknown cost",
+                cost_job=work+":3",confirm_cost="yes",actual_cost="").status_code,303)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["entry_count"],snap["unknown_cost_count"],snap["actual_material_cost_pence"]),(1,1,None))
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],999000)
+                self.assertIsNotNone(db.execute("SELECT voided_at FROM hq_work_material_entries WHERE entry_id=?",(replacement,)).fetchone()[0])
+            self.assertEqual(read_work_record(work)["price_pence"],50000)
