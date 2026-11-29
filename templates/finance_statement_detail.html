@@ -18,6 +18,7 @@
 <h2>Retained transactions ({{ review.events|length }})</h2>
 <p>Exact provider references, UTC timestamps and signed pence. No classification or invoice allocation is implied.</p>
 <ul>{% for e in review.events %}<li>{{ e.transaction_id }} · {{ e.occurred_at }} · {{ e.amount_pence }}p</li>{% else %}<li>No retained movements.</li>{% endfor %}</ul>
+<p><a href="/hq/finance/statement-evidence/{{ s.id }}/native">Compare statement movements to existing native transactions</a></p>
 <h2>Match retained statement to existing payout proposal</h2>
 <p>Compare an exact transaction reference, signed amount and UK transaction date with one retained Square or DNA payout proposal. Saving an evidence link does not authenticate the bank, record a receipt, allocate a payment or change any financial totals.</p>
 {% if not s.withdrawal_reason %}
