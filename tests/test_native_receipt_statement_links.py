@@ -344,3 +344,22 @@ class RefundReceiptTests(unittest.TestCase):
                 self.assertEqual(len(refunds.report(db)),1)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],3)
+
+    def test_original_receipt_withdrawal_invalidates_refund_and_stale_preview(self):
+        import hq_refund_receipt_links as refunds
+        db=sqlite3.connect(":memory:")
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        schema(db)
+        refund_fixture(db)
+        p=refunds.preview(db,TX,REFUND,"Reviewed")
+        db.execute("UPDATE finance_transactions SET category='expense' WHERE id=?",(REFUND,))
+        with self.assertRaises(ValueError):
+            refunds.save(db,TX,REFUND,"Reviewed",p["approval"],"a"*32,"owner")
+        db.execute("UPDATE finance_transactions SET category='customer_refund' WHERE id=?",(REFUND,))
+        p=refunds.preview(db,TX,REFUND,"Reviewed")
+        refunds.save(db,TX,REFUND,"Reviewed",p["approval"],"a"*32,"owner")
+        withdraw(db,report(db)[0]["row"]["id"],"Original evidence withdrawn","b"*32,"owner")
+        self.assertFalse(refunds.report(db)[0]["current"])
+        with self.assertRaises(ValueError):
+            refunds.save(db,TX,REFUND,"Reviewed",p["approval"],"a"*32,"owner")
