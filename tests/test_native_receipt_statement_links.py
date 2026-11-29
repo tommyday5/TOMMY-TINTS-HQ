@@ -241,3 +241,106 @@ class GroupedReceiptTests(unittest.TestCase):
                 self.assertEqual(len(group_report(db)),1)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0],2)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+
+
+REFUND="8"*32
+REFUND2="9"*32
+
+
+def refund_fixture(db, grouped=False):
+    from hq_receipt_statement_links import group_preview, group_save
+    if grouped:
+        grouped_fixture(db)
+        p=group_preview(db,[ALLOC,SECOND],TX,"Reviewed receipt")
+        group_save(db,[ALLOC,SECOND],TX,"Reviewed receipt",p["approval"],"3"*32,"owner")
+    else:
+        fixture(db)
+        p=preview(db,ALLOC,TX,"Reviewed receipt")
+        save(db,ALLOC,TX,"Reviewed receipt",p["approval"],"3"*32,"owner")
+    day="2026-11-02"
+    p=prepare("id,amount,currency,date\nrefund-one,-1000,GBP,2026-11-02T10:00:00Z\nrefund-two,-1600,GBP,2026-11-02T11:00:00Z\n",
+        dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+        "synthetic-account",day,day,12500,9900)
+    m=p["manifest"]
+    db.execute("INSERT INTO finance_statement_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (p["stamp"],m["account"],m["start"],m["end"],m["opening"],m["closing"],
+                m["source_digest"],json.dumps(m,sort_keys=True),"now","owner"))
+    db.executemany("INSERT INTO finance_statement_events VALUES(?,?,?,?)",
+        [(p["stamp"],e["evidence_id"],e["amount_pence"],e["occurred_at"]) for e in p["events"]])
+    for ref,amount,op,comp in ((REFUND,-1000,"4"*32,"5"*32),(REFUND2,-1600,"6"*32,"7"*32)):
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   (ref,day,"Synthetic refund",amount,"customer_refund",1,1))
+        set_account(db,ref,1,0,"synthetic-account","Reviewed",op,"owner")
+        source=next(e["evidence_id"] for e in p["events"] if e["amount_pence"]==amount)
+        c=compare(db,p["stamp"],source,ref)
+        save_comparison(db,p["stamp"],source,ref,c["approval"],comp,"owner")
+
+
+class RefundReceiptTests(unittest.TestCase):
+    def test_single_and_group_capacity_stale_and_no_cash_mutation(self):
+        import hq_refund_receipt_links as refunds
+        for grouped in (False,True):
+            with self.subTest(grouped=grouped):
+                db=sqlite3.connect(":memory:")
+                db.row_factory=sqlite3.Row
+                self.addCleanup(db.close)
+                schema(db)
+                refund_fixture(db,grouped)
+                tables=("finance_transactions","hq_receivable_allocations","hq_receivables")
+                before=[[dict(r) for r in db.execute("SELECT * FROM "+t)] for t in tables]
+                p=refunds.preview(db,TX,REFUND,"Reviewed refund")
+                self.assertEqual(p["data"]["receipt_mode"],"group" if grouped else "single")
+                refunds.save(db,TX,REFUND,"Reviewed refund",p["approval"],"a"*32,"owner")
+                refunds.save(db,TX,REFUND,"Reviewed refund",p["approval"],"a"*32,"owner")
+                self.assertTrue(refunds.report(db)[0]["current"])
+                with self.assertRaises(ValueError):
+                    refunds.preview(db,TX,REFUND,"Duplicate")
+                with self.assertRaises(ValueError):
+                    refunds.preview(db,TX,REFUND2,"Exceeds receipt")
+                self.assertEqual([[dict(r) for r in db.execute("SELECT * FROM "+t)] for t in tables],before)
+                db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(REFUND,))
+                self.assertFalse(refunds.report(db)[0]["current"])
+                with self.assertRaises(ValueError):
+                    refunds.save(db,TX,REFUND,"Reviewed refund",p["approval"],"a"*32,"owner")
+                with self.assertRaises(ValueError):
+                    refunds.preview(db,TX,REFUND2,"Stale link still reserves capacity")
+                refunds.withdraw(db,1,"Correction","b"*32,"owner")
+                refunds.withdraw(db,1,"Correction","b"*32,"owner")
+                self.assertEqual(refunds.report(db),[])
+                self.assertEqual(refunds.preview(db,TX,REFUND2,"Reviewed")["data"]["refund"]["amount"],-1600)
+
+    def test_owner_http_refund_confirmation_and_reload(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+        from customer_request_store import connect
+        import hq_refund_receipt_links as refunds
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, patch.dict(os.environ,{
+            "HQ_DATA_DIR":folder,"HQ_SESSION_SECRET":"synthetic-refund-secret",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            with connect() as db:
+                schema(db)
+                refund_fixture(db)
+                p=refunds.preview(db,TX,REFUND,"Reviewed")
+            client=app.test_client()
+            url="/hq/finance/receipt-statement-links"
+            self.assertEqual(client.get(url).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="refund-csrf")
+            f=dict(receipt_id=TX,refund_id=REFUND,reason="Reviewed",csrf="refund-csrf")
+            self.assertEqual(client.post(url,data=dict(f,action="refund_preview",csrf="bad")).status_code,403)
+            self.assertIn(b"Save refund evidence link",client.post(url,data=dict(f,action="refund_preview")).data)
+            f.update(action="refund_save",approval=p["approval"],operation="a"*32,confirm="yes")
+            self.assertEqual(client.post(url,data=dict(f,confirm="")).status_code,409)
+            self.assertEqual(client.post(url,data=f).status_code,303)
+            self.assertEqual(client.post(url,data=f).status_code,303)
+            self.assertIn(b"Current owner-reviewed refund link",client.get(url).data)
+            with connect() as db:
+                self.assertEqual(len(refunds.report(db)),1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],3)
