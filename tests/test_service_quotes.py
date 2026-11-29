@@ -345,6 +345,45 @@ class ServiceQuoteTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_lines").fetchone()[0], 0)
         self.assertEqual(linked_quote_lines(ident)["work_revision"], 1)
 
+    def test_customer_quote_response_revision_isolation_and_booking_handoff(self):
+        ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                               "retail", [SERVICE], "Synthetic quotation")
+        review_request(ident, 0, "quoted", "150.00", "First terms")
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        other_csrf = self.login_customer(self.other_client, self.customer_b)
+        self.login_owner()
+        url = "/customer/service-enquiries"
+        form = {"csrf": csrf, "request_id": ident, "revision": "1", "decision": "declined"}
+        self.assertIn(b"Decline reviewed quote", self.customer_client.get(url).data)
+        self.assertEqual(self.customer_client.post(url, data={**form, "csrf": "bad"}).status_code, 403)
+        self.assertEqual(self.other_client.post(url, data={**form, "csrf": other_csrf}).status_code, 404)
+        self.assertEqual(self.customer_client.post(url, data=form).status_code, 303)
+        self.assertEqual(self.customer_client.post(url, data=form).status_code, 303)
+        self.assertEqual(self.customer_client.post(url, data={**form, "decision": "accepted"}).status_code, 409)
+        self.assertIn(b"Customer response to reviewed quote: Declined", self.owner_client.get("/hq/service-enquiries").data)
+        with self.assertRaisesRegex(ValueError, "Customer declined"):
+            convert_approved_service_quote(ident, 1, "retail")
+        review_request(ident, 1, "quoted", "145.00", "Revised terms")
+        self.assertEqual(self.customer_client.post(url, data=form).status_code, 409)
+        accepted = {**form, "revision": "2", "decision": "accepted"}
+        self.assertEqual(self.customer_client.post(url, data=accepted).status_code, 303)
+        self.assertIn(b"Your response to this quote: Accepted", self.customer_client.get(url).data)
+        self.assertNotIn(ident.encode(), self.other_client.get(url).data)
+        self.assertIn(b"Customer response to reviewed quote: Accepted", self.owner_client.get("/hq/service-enquiries").data)
+        with connect() as db:
+            rows = db.execute("SELECT * FROM hq_service_quote_responses ORDER BY quote_revision").fetchall()
+            self.assertEqual([(r["quote_revision"], r["amount_pence"], r["decision"], r["public_note"]) for r in rows],
+                             [(1, 15000, "declined", "First terms"), (2, 14500, "accepted", "Revised terms")])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+        work_id = convert_approved_service_quote(ident, 2, "retail")
+        self.assertEqual(native_work_record(work_id)["status"], "ready_for_review")
+        self.assertEqual(self.customer_client.post(url, data=accepted).status_code, 303)
+        change_work_status(work_id, "approved", expected_revision=0)
+        self.assertIn(b"HQ work status: Approved", self.customer_client.get(url).data)
+        self.assertIn(work_id.encode(), self.customer_client.get("/customer/availability").data)
+        self.assertNotIn(work_id.encode(), self.other_client.get("/customer/availability").data)
+        self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
+
     def test_parallel_conversion_replays_one_work_record(self):
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
                                "retail", [SERVICE], "Synthetic enquiry")
