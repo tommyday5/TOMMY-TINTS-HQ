@@ -1,0 +1,203 @@
+"""Owner-reviewed comparison of retained statement movements to native records.
+
+No new cash events, payment allocations, bank authentication or changes to
+either source. An exact date/amount match is a candidate, never automatic.
+"""
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import re
+import secrets
+import sqlite3
+from zoneinfo import ZoneInfo
+
+from flask import abort, render_template, request, session
+from customer_request_store import connect, storage_ready
+from hq_auth import required
+from hq_statement_evidence import schema as statement_schema, _statement_review, digest
+from hq_work_progress import _actor_fingerprint
+
+HEX = re.compile(r"[0-9a-f]{32}\Z")
+BATCH = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def schema(db):
+    from hq_native_finance import schema as native_schema
+    native_schema(db)
+    statement_schema(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS finance_statement_native_links(
+        id INTEGER PRIMARY KEY, batch TEXT NOT NULL, source TEXT NOT NULL,
+        native_id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('linked','withdrawn')),
+        evidence TEXT NOT NULL, operation TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS statement_native_source ON finance_statement_native_links(source,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS statement_native_record ON finance_statement_native_links(native_id,id)")
+
+
+def latest(db, source):
+    return db.execute("SELECT * FROM finance_statement_native_links WHERE source=? ORDER BY id DESC LIMIT 1",
+                      (source,)).fetchone()
+
+
+def active(db):
+    return db.execute("""SELECT e.* FROM finance_statement_native_links e
+        WHERE e.state='linked' AND NOT EXISTS(SELECT 1 FROM finance_statement_native_links n
+        WHERE n.source=e.source AND n.id>e.id)""").fetchall()
+
+
+def native(db, ref):
+    from hq_native_finance import transaction_archived
+    row = db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref,)).fetchone()
+    if not row or transaction_archived(db, ref):
+        return None
+    return dict(row)
+
+
+def uk_day(event):
+    return datetime.fromisoformat(event["occurred_at"]).astimezone(ZoneInfo("Europe/London")).date().isoformat()
+
+
+def evidence(review, event, record):
+    if not record or not event["amount_pence"] or record["amount"] != event["amount_pence"] or record["day"] != uk_day(event):
+        raise ValueError("Choose an active native record with identical signed pence and UK date.")
+    return dict(batch=review["statement"]["id"], source=event["evidence_id"],
+                event=event, native=record)
+
+
+def preview(db, batch, source, ref):
+    review = _statement_review(db, batch)
+    if not review or review["statement"]["withdrawal_reason"] is not None:
+        raise ValueError("Active retained statement required.")
+    event = next((e for e in review["events"] if e["evidence_id"] == source), None)
+    if event is None or not HEX.fullmatch(ref):
+        raise ValueError("Select exact source and native record.")
+    data = evidence(review, event, native(db, ref))
+    previous = latest(db, source)
+    if previous and previous["state"] == "linked":
+        raise ValueError("Withdraw previous comparison first.")
+    if any(row["native_id"] == ref for row in active(db)):
+        raise ValueError("Native record is already linked to a statement movement.")
+    return dict(data=data, approval=digest([data, previous["id"] if previous else None]))
+
+
+def save(db, batch, source, ref, approval, op, actor):
+    prior = db.execute("SELECT * FROM finance_statement_native_links WHERE operation=?", (op,)).fetchone()
+    if prior:
+        current = latest(db, source)
+        if (current and current["id"] == prior["id"] and prior["state"] == "linked"
+                and prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source
+                and prior["native_id"] == ref and json.loads(prior["evidence"])["approval"] == approval):
+            return
+        raise ValueError("Operation already used or superseded.")
+    proposal = preview(db,batch,source,ref)
+    if not secrets.compare_digest(proposal["approval"],approval):
+        raise ValueError("Evidence changed; review again.")
+    db.execute("""INSERT INTO finance_statement_native_links
+        (batch,source,native_id,state,evidence,operation,actor,created_at)
+        VALUES(?,?,?,'linked',?,?,?,?)""",
+        (batch,source,ref,json.dumps(proposal,sort_keys=True),op,actor,datetime.now(timezone.utc).isoformat()))
+
+
+def withdraw(db, batch, source, target, reason, op, actor):
+    reason = reason.strip()
+    if not 1 <= len(reason) <= 500:
+        raise ValueError("Provide a reason.")
+    prior = db.execute("SELECT * FROM finance_statement_native_links WHERE operation=?", (op,)).fetchone()
+    data = dict(target=target,reason=reason)
+    if prior:
+        if prior["state"] == "withdrawn" and prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source and json.loads(prior["evidence"]) == data:
+            return
+        raise ValueError("Operation already used.")
+    current = latest(db,source)
+    if not current or current["id"] != target or current["batch"] != batch or current["state"] != "linked":
+        raise ValueError("Comparison changed; reload.")
+    db.execute("""INSERT INTO finance_statement_native_links
+        (batch,source,native_id,state,evidence,operation,actor,created_at)
+        VALUES(?,?,?,'withdrawn',?,?,?,?)""",
+        (batch,source,current["native_id"],json.dumps(data,sort_keys=True),op,actor,datetime.now(timezone.utc).isoformat()))
+
+
+def report(db, review):
+    from hq_native_finance import ACTIVE_TRANSACTION_SQL
+    batch = review["statement"]["id"]
+    links = {r["source"]:dict(r) for r in active(db)}
+    used = {r["native_id"] for r in links.values()}
+    result = []
+    for event in review["events"]:
+        link = links.get(event["evidence_id"])
+        status = "Unmatched"
+        candidates = []
+        if link:
+            status = "Changed or withdrawn evidence"
+            try:
+                saved = json.loads(link["evidence"])["data"]
+                if (review["statement"]["withdrawal_reason"] is None and
+                    evidence(review,event,native(db,link["native_id"])) == saved):
+                    status = "Owner-reviewed agreement"
+            except (ValueError,TypeError,KeyError):
+                pass
+        elif review["statement"]["withdrawal_reason"] is None and event["amount_pence"]:
+            rows = db.execute("SELECT t.* FROM finance_transactions t WHERE "+ACTIVE_TRANSACTION_SQL+
+                              " AND t.day=? AND t.amount=? ORDER BY t.id LIMIT 51",
+                              (uk_day(event),event["amount_pence"])).fetchall()
+            if len(rows)>50:
+                status = "Too many candidates; inspect native register"
+            else:
+                candidates = [dict(r) for r in rows if r["id"] not in used]
+        result.append(dict(event=event,link=link,status=status,candidates=candidates))
+    history = [dict(r, data=json.loads(r["evidence"])) for r in db.execute(
+        "SELECT * FROM finance_statement_native_links WHERE batch=? ORDER BY id DESC LIMIT 100",(batch,))]
+    return result,history
+
+
+def register(bp):
+    @bp.route("/hq/finance/statement-evidence/<batch>/native", methods=["GET","POST"])
+    @required
+    def statement_native_review(batch):
+        if not BATCH.fullmatch(batch):
+            abort(404)
+        if not storage_ready():
+            abort(503)
+        proposal = error = None
+        status = 200
+        try:
+            with closing(connect()) as db, db:
+                schema(db)
+                db.commit()
+                db.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
+                if request.method == "POST":
+                    request.max_content_length = 4096
+                    csrf,actor=session.get("csrf"),session.get("google_sub")
+                    if not csrf or not actor or not secrets.compare_digest(request.form.get("csrf",""),csrf):
+                        abort(403)
+                    actor=_actor_fingerprint(actor)
+                    action=request.form.get("action")
+                    source=request.form.get("source","")
+                    try:
+                        if action=="preview":
+                            proposal=preview(db,batch,source,request.form.get("native_id",""))
+                        elif action in ("save","withdraw"):
+                            op=request.form.get("operation","")
+                            if not HEX.fullmatch(op) or request.form.get("confirm")!="yes":
+                                raise ValueError("Explicit confirmation required.")
+                            if action=="save":
+                                save(db,batch,source,request.form.get("native_id",""),request.form.get("approval",""),op,actor)
+                            else:
+                                withdraw(db,batch,source,int(request.form.get("target","")),request.form.get("reason",""),op,actor)
+                            return "",303,{"Location":f"/hq/finance/statement-evidence/{batch}/native","Cache-Control":"no-store"}
+                        else:
+                            raise ValueError("Unknown action.")
+                    except (ValueError,TypeError,KeyError,OverflowError):
+                        error="Comparison not saved. Review exact date, signed amount, source, revision and previous links."
+                        status=409
+                review=_statement_review(db,batch)
+                if review is None:
+                    abort(404)
+                rows,history=report(db,review)
+        except (ValueError,TypeError,KeyError,OverflowError):
+            return "Retained statement evidence is inconsistent.",409,{"Cache-Control":"no-store"}
+        except (sqlite3.Error,OSError):
+            return "Persistent evidence unavailable.",503,{"Cache-Control":"no-store"}
+        return render_template("finance_statement_native.html",batch=batch,review=review,
+            rows=rows,history=history,proposal=proposal,error=error,
+            csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
