@@ -18,6 +18,7 @@ from hq_transaction_accounts import accounts
 from hq_finance_splits import active as split_active, tables as split_tables
 from hq_receivable_payments import tables as allocation_tables
 from hq_work_progress import _actor_fingerprint
+import hq_refund_receipt_links as refunds
 
 URL = "/hq/finance/receipt-statement-links"
 
@@ -26,6 +27,7 @@ def schema(db):
     comparison_schema(db)
     split_tables(db)
     allocation_tables(db)
+    refunds.schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS finance_receipt_statement_links(
         id INTEGER PRIMARY KEY, allocation TEXT NOT NULL, transaction_id TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('linked','withdrawn')),
@@ -283,7 +285,7 @@ def register(bp):
     def receipt_statement_links():
         if not storage_ready():
             abort(503)
-        proposal = group_proposal = error = None
+        proposal = group_proposal = refund_proposal = error = None
         status = 200
         try:
             with closing(connect()) as db, db:
@@ -300,6 +302,15 @@ def register(bp):
                     try:
                         if f.get("action") == "preview":
                             proposal = preview(db,f.get("allocation",""),f.get("transaction_id",""),f.get("reason",""))
+                        elif f.get("action") == "refund_preview":
+                            refund_proposal = refunds.preview(db,f.get("receipt_id",""),f.get("refund_id",""),f.get("reason",""))
+                        elif f.get("action") in ("refund_save","refund_withdraw") and f.get("confirm") == "yes":
+                            if f["action"] == "refund_save":
+                                refunds.save(db,f.get("receipt_id",""),f.get("refund_id",""),f.get("reason",""),
+                                             f.get("approval",""),f.get("operation",""),actor)
+                            else:
+                                refunds.withdraw(db,int(f.get("target","")),f.get("reason",""),f.get("operation",""),actor)
+                            return "",303,{"Location":URL,"Cache-Control":"no-store"}
                         elif f.get("action") == "group_preview":
                             group_proposal = group_preview(db,parse_group(f.get("allocations","")),
                                                            f.get("transaction_id",""),f.get("reason",""))
@@ -324,11 +335,15 @@ def register(bp):
                         status = 409
                 links = report(db)
                 groups = group_report(db)
+                refund_links = refunds.report(db)
+                refund_history = [dict(l) for l in db.execute("SELECT * FROM finance_refund_receipt_links ORDER BY id DESC LIMIT 100")]
                 group_history = [dict(g) for g in db.execute("SELECT * FROM finance_receipt_statement_groups ORDER BY id DESC LIMIT 100")]
                 history = [dict(l) for l in db.execute("SELECT * FROM finance_receipt_statement_links ORDER BY id DESC LIMIT 100")]
                 from hq_native_finance import ACTIVE_TRANSACTION_SQL
                 transactions = [dict(t) for t in db.execute("SELECT t.* FROM finance_transactions t WHERE "+
                     ACTIVE_TRANSACTION_SQL+" AND t.category='customer_income' AND t.reviewed=1 AND t.amount>0 ORDER BY day DESC,id LIMIT 200")]
+                refund_transactions = [dict(t) for t in db.execute("SELECT t.* FROM finance_transactions t WHERE "+
+                    ACTIVE_TRANSACTION_SQL+" AND t.category='customer_refund' AND t.reviewed=1 AND t.amount<0 ORDER BY day DESC,id LIMIT 200")]
                 allocations = [dict(a) for a in db.execute("""SELECT a.id,a.received_on,a.amount_pence,r.invoice_ref
                     FROM hq_receivable_allocations a JOIN hq_receivables r ON r.id=a.invoice_id
                     WHERE a.status='reported' AND a.method='bank_reported' AND r.status='issued' AND r.archived=0
@@ -338,4 +353,5 @@ def register(bp):
         return render_template("finance_receipt_statement_links.html",links=links,history=history,
             transactions=transactions,allocations=allocations,proposal=proposal,error=error,
             groups=groups,group_history=group_history,group_proposal=group_proposal,
+            refund_links=refund_links,refund_history=refund_history,refund_transactions=refund_transactions,refund_proposal=refund_proposal,
             csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
