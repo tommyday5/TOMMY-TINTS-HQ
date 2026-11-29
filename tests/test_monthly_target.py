@@ -88,6 +88,9 @@ class MonthlyTargetTests(unittest.TestCase):
         page=self.client.get("/hq/finance/monthly-target")
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Recorded cash movement and processor evidence",page.data)
+        self.assertIn(b"Current native customer receivables",page.data)
+        self.assertIsNone(report["receivables"]["ordinary"])
+        self.assertIn(b"/hq/finance/receipt-allocations",page.data)
         self.assertIn("no-store",page.headers["Cache-Control"])
 
     def test_owner_http_and_native_saved_target(self):

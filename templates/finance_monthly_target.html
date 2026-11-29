@@ -23,6 +23,22 @@
 <article><h3>Separately debited reviewed processor fees</h3><p class="value">{{ money(report.settlements.separately_debited) }}</p><small>Already included in recorded cash out; withheld fees are not extra cash debits.</small></article></div>
 {% if report.settlements.unresolved %}<p role="alert">Some settlement evidence is missing or changed. Matched figures are incomplete.</p><ul>{% for ref in report.settlements.unresolved %}<li><a href="/hq/finance/transactions/{{ ref }}/classify">Review native transaction {{ ref }}</a></li>{% endfor %}</ul>{% endif %}
 <p><a href="/hq/finance/statement-evidence">Review retained statement and payout evidence</a>. Settlement gross is not added to the direct customer target calculation; overlap and sales-date allocations have not been reconciled.</p>
+<h2>Current native customer receivables</h2>
+<p>Current issued and disputed invoices dated through today, less active owner-reported allocations dated through today. This is not month-to-date sales, historical as-of accounting, verified receipts or bank balance. No invoice is assumed paid from job completion. Archived and disputed open balances require separate review; do not add any of these amounts to cash.</p>
+<div class="grid"><article><h3>Recorded invoice face amounts</h3><p class="value">{{ money(report.receivables.invoiced) }}</p></article>
+<article><h3>Reported allocations through today</h3><p class="value">{{ money(report.receivables.allocated) }}</p></article>
+<article><h3>Ordinary issued outstanding</h3><p class="value">{{ money(report.receivables.ordinary) }}</p></article>
+<article><h3>Of which overdue</h3><p class="value">{{ money(report.receivables.overdue) }}</p></article>
+<article><h3>Disputed outstanding (not archived)</h3><p class="value">{{ money(report.receivables.disputed) }}</p></article>
+<article><h3>Archived open balances (including disputes)</h3><p class="value">{{ money(report.receivables.archived) }}</p></article></div>
+{% if report.receivables.bands is not none %}
+<h3>Ordinary issued outstanding by age</h3>
+<div class="grid">{% for key,label in [('not_due','Not overdue'),('days_1_30','1–30 days'),('days_31_60','31–60 days'),('days_61_90','61–90 days'),('days_91_plus','91+ days')] %}<article><h4>{{ label }}</h4><p class="value">{{ money(report.receivables.bands[key]) }}</p></article>{% endfor %}</div>
+{% endif %}
+{% if report.receivables.future or report.receivables.future_invoices %}<p role="alert">Future-dated invoice records excluded: {{ report.receivables.future_invoices }}; future-dated reported allocations on included invoices excluded from payments: {{ money(report.receivables.future) }}. Review dates before relying on exposure.</p>{% endif %}
+<p>{{ report.receivables.open_count }} open invoices across the full included ledger; showing up to 100 earliest due. Drafts and void invoices are excluded. No automatic debt recovery or credit note.</p>
+{% if report.receivables.rows %}<ul>{% for row in report.receivables.rows %}<li>{{ row.ref }} · {{ row.customer }} · {{ row.kind }} · due {{ row.due }} · {{ row.days }} days overdue · {{ money(row.remaining) }}</li>{% endfor %}</ul>{% endif %}
+<p><a href="/hq/finance/receivables">Edit native invoices</a> · <a href="/hq/finance/receipt-allocations">Find invoice and review reported payments</a> · <a href="/hq/finance/receipt-statement-links">Review receipt and refund evidence</a></p>
 <h2>Recorded commitments</h2><div class="grid"><article><h3>Planned bills due this month</h3><p class="value">{{ money(report.planned_month) }}</p></article><article><h3>Earlier overdue planned bills</h3><p class="value">{{ money(report.overdue) }}</p></article><article><h3>Owner-marked paid bills due this month</h3><p class="value">{{ money(report.reported_paid) }}</p><small>Not bank verified; based on due month, not payment month.</small></article></div>
 <p>No matching records are shown as unavailable. Cancelled and archived bills are excluded. These totals are not automatically deducted from the income target, which may already include expenses.</p><p><a href="/hq/finance/monthly-commitments">Manage recurring commitments</a> · <a href="/hq/finance/command">Edit individual commitments</a></p>
 {% endif %}</main></body></html>
