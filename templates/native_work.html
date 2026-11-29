@@ -77,6 +77,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 <div class="grid">
 <div><label for="make">Make</label><input id="make" name="make" maxlength="60" value="{{ values.get('make','') }}"></div>
 <div><label for="model">Model</label><input id="model" name="model" maxlength="60" value="{{ values.get('model','') }}"></div>
+<label><input type="checkbox" name="model_unknown" value="yes" {% if values.get("model_unknown") == "yes" %}checked{% endif %}> Vehicle model is not recorded; keep it blank.</label>
 <div><label for="modelYear">Year (optional)</label><input id="modelYear" name="model_year" inputmode="numeric" maxlength="4" value="{{ values.get('model_year','') }}"></div>
 <div><label for="registration">Registration (optional)</label><input id="registration" name="registration" maxlength="20" value="{{ values.get('registration','') }}"></div>
 </div></fieldset>
