@@ -240,3 +240,7 @@ register_monthly_target(finance)
 # Owner-supplied statement evidence; never canonical cash or verified receipts.
 from hq_statement_evidence import register as register_statement_evidence
 register_statement_evidence(finance)
+
+# Owner-only staff affordability planning against retained native baseline.
+from hq_staff_affordability import register as register_staff_affordability
+register_staff_affordability(finance)
