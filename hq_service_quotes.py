@@ -83,6 +83,16 @@ def _db():
         decision TEXT NOT NULL CHECK(decision IN ('accepted','declined')),
         created_at TEXT NOT NULL, PRIMARY KEY(request_id,quote_revision)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_native_quote_publications (
+        work_id TEXT NOT NULL REFERENCES hq_work_records(id),
+        work_revision INTEGER NOT NULL,
+        customer_id TEXT NOT NULL REFERENCES hq_customers(id),
+        vehicle_id TEXT NOT NULL REFERENCES hq_vehicles(id),
+        price_pence INTEGER NOT NULL, deposit_pence INTEGER NOT NULL,
+        public_note TEXT NOT NULL, published_at TEXT NOT NULL,
+        decision TEXT CHECK(decision IN ('accepted','declined')),
+        response_at TEXT, PRIMARY KEY(work_id,work_revision)
+    )""")
     return db
 
 
@@ -293,6 +303,98 @@ def respond_to_service_quote(customer_id, ident, revision, decision):
         db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
                    (uuid.uuid4().hex, ident, revision, "customer_" + decision,
                     customer_id, now))
+
+
+def _linked_native_quote(db, ident):
+    return db.execute("""SELECT w.id AS work_id,w.revision,w.kind,w.status,
+        w.price_pence,w.deposit_pence,q.customer_id,q.vehicle_id
+        FROM hq_service_quote_work_links l
+        JOIN hq_service_quote_requests q ON q.id=l.request_id
+        JOIN hq_work_records w ON w.id=l.work_id
+          AND w.customer_id=q.customer_id AND w.vehicle_id=q.vehicle_id
+        JOIN hq_vehicles v ON v.id=q.vehicle_id AND v.customer_id=q.customer_id
+        LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+        WHERE l.request_id=? AND COALESCE(a.is_archived,0)=0""", (ident,)).fetchone()
+
+
+def publish_native_quote(ident, revision, public_note, actor="owner"):
+    """Explicitly publish current native draft terms, never private work notes."""
+    _id(ident, "service request")
+    if type(revision) is not int or not 0 <= revision <= 100000000:
+        raise ValueError("Invalid work revision")
+    if not isinstance(public_note, str) or not 1 <= len(public_note.strip()) <= 400:
+        raise ValueError("Enter customer-visible scope and terms (maximum 400 characters)")
+    note = public_note.strip()
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _linked_native_quote(db, ident)
+        if not row:
+            raise LookupError("Linked native quote not found")
+        if row["kind"] != "quote" or row["status"] != "ready_for_review":
+            raise ValueError("Only a ready-for-review native quote can be published")
+        if row["revision"] != revision:
+            raise ValueError("Native quote changed; reload before publishing")
+        if row["price_pence"] is None or not 0 < row["price_pence"] <= 100000000 or not 0 <= row["deposit_pence"] <= row["price_pence"]:
+            raise ValueError("Set valid native price and planned deposit first")
+        existing = db.execute("""SELECT public_note FROM hq_native_quote_publications
+            WHERE work_id=? AND work_revision=?""", (row["work_id"], revision)).fetchone()
+        if existing:
+            if existing["public_note"] == note:
+                return
+            raise ValueError("This revision is already published; revise the native draft before publishing changed terms")
+        now = _now()
+        db.execute("""INSERT INTO hq_native_quote_publications
+            (work_id,work_revision,customer_id,vehicle_id,price_pence,deposit_pence,public_note,published_at)
+            VALUES (?,?,?,?,?,?,?,?)""", (row["work_id"], revision,row["customer_id"],row["vehicle_id"],
+            row["price_pence"],row["deposit_pence"],note,now))
+        db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
+                   (uuid.uuid4().hex,ident,revision,"native_quote_published",str(actor)[:100],now))
+
+
+def respond_to_native_quote(customer_id, ident, revision, decision):
+    _id(customer_id, "customer")
+    _id(ident, "service request")
+    if type(revision) is not int or not 0 <= revision <= 100000000 or decision not in ("accepted","declined"):
+        raise ValueError("Invalid quote response")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = _linked_native_quote(db, ident)
+        if not row or row["customer_id"] != customer_id:
+            raise LookupError("Linked native quote not found")
+        pub = db.execute("""SELECT * FROM hq_native_quote_publications
+            WHERE work_id=? AND work_revision=? AND customer_id=? AND vehicle_id=?""",
+            (row["work_id"],revision,customer_id,row["vehicle_id"])).fetchone()
+        if not pub:
+            raise LookupError("Published native quote not found")
+        if row["revision"] != revision or row["kind"] != "quote" or row["status"] != "ready_for_review" or (row["price_pence"],row["deposit_pence"]) != (pub["price_pence"],pub["deposit_pence"]):
+            raise ValueError("Native quote changed; reload and review newly published terms")
+        if pub["decision"]:
+            if pub["decision"] == decision:
+                return
+            raise ValueError("Response already saved; ask Tommy Tints to revise the quote")
+        now = _now()
+        db.execute("""UPDATE hq_native_quote_publications SET decision=?,response_at=?
+            WHERE work_id=? AND work_revision=? AND decision IS NULL""",
+            (decision,now,row["work_id"],revision))
+        db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
+                   (uuid.uuid4().hex,ident,revision,"native_quote_"+decision,customer_id,now))
+
+
+def _publication_view(db, ident):
+    row = _linked_native_quote(db, ident)
+    if not row:
+        return None, None
+    pub = db.execute("""SELECT work_revision,price_pence,deposit_pence,public_note,published_at,decision,response_at
+        FROM hq_native_quote_publications WHERE work_id=? AND customer_id=? AND vehicle_id=?
+        ORDER BY work_revision DESC LIMIT 1""",
+        (row["work_id"],row["customer_id"],row["vehicle_id"])).fetchone()
+    current = None
+    if pub:
+        current = dict(pub)
+        current["current"] = (row["kind"] == "quote" and row["status"] == "ready_for_review"
+            and row["revision"] == pub["work_revision"]
+            and (row["price_pence"],row["deposit_pence"]) == (pub["price_pence"],pub["deposit_pence"]))
+    return row, current
 
 
 def convert_approved_service_quote(ident, revision, confirmed_tier, actor="owner"):
@@ -516,7 +618,7 @@ def customer_requests(customer_id):
             LEFT JOIN hq_work_records w ON w.id=l.work_id
             LEFT JOIN hq_service_quote_responses r ON r.request_id=q.id
                 AND r.quote_revision=q.revision AND r.customer_id=q.customer_id
-            WHERE q.customer_id=? ORDER BY q.created_at DESC,q.id DESC LIMIT 100""",
+            WHERE q.customer_id=? AND v.customer_id=q.customer_id ORDER BY q.created_at DESC,q.id DESC LIMIT 100""",
             (customer_id,)).fetchall()
         result = []
         for raw in rows:
@@ -535,6 +637,7 @@ def customer_requests(customer_id):
                         and sum(x["amount_pence"] for x in items)
                         == item["linked_price_pence"] == item["approved_total_pence"]):
                     item["approved_lines"] = items
+            _, item["native_publication"] = _publication_view(db, item["id"])
             result.append(item)
         return result
 
@@ -555,8 +658,17 @@ def owner_requests():
             LEFT JOIN hq_service_quote_responses r ON r.request_id=q.id
                 AND r.quote_revision=q.revision AND r.customer_id=q.customer_id
             ORDER BY q.created_at DESC,q.id DESC LIMIT 100""").fetchall()
-        return [{**dict(r), "services": json.loads(r["services_json"]),
-                 "owner_prices": json.loads(r["owner_prices_json"])} for r in rows]
+        result = []
+        for r in rows:
+            item = {**dict(r), "services": json.loads(r["services_json"]),
+                    "owner_prices": json.loads(r["owner_prices_json"])}
+            native, item["native_publication"] = _publication_view(db, item["id"])
+            item["publish_revision"] = (native["revision"] if native and native["kind"] == "quote"
+                and native["status"] == "ready_for_review" else None)
+            item["publish_price"] = native["price_pence"] if native else None
+            item["publish_deposit"] = native["deposit_pence"] if native else None
+            result.append(item)
+        return result
 
 
 def _csrf(name):
@@ -647,8 +759,8 @@ def customer_index():
         if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", revision):
             abort(400)
         try:
-            respond_to_service_quote(ident, request.form.get("request_id"), int(revision),
-                                     request.form.get("decision"))
+            responder = respond_to_native_quote if request.form.get("action") == "native_response" else respond_to_service_quote
+            responder(ident, request.form.get("request_id"), int(revision), request.form.get("decision"))
             return redirect("/customer/service-enquiries?responded=1", code=303)
         except LookupError:
             abort(404)
@@ -676,11 +788,15 @@ def owner_index():
         if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", revision):
             abort(400)
         try:
-            review_request(request.form.get("request_id"), int(revision),
-                           request.form.get("status"),
-                           request.form.get("approved_pounds", ""),
-                           request.form.get("public_note", ""),
-                           session.get("google_sub", "owner"))
+            if request.form.get("action") == "publish_native":
+                publish_native_quote(request.form.get("request_id"), int(revision),
+                                     request.form.get("public_note", ""), session.get("google_sub", "owner"))
+            else:
+                review_request(request.form.get("request_id"), int(revision),
+                               request.form.get("status"),
+                               request.form.get("approved_pounds", ""),
+                               request.form.get("public_note", ""),
+                               session.get("google_sub", "owner"))
             return redirect("/hq/service-enquiries?saved=1", code=303)
         except (ValueError, LookupError) as exc:
             error = str(exc)
