@@ -326,3 +326,6 @@ def _post(action,item_id="",record=None):
         current_app.logger.exception("HQ cost library save unavailable")
         abort(503)
     return redirect(url_for(".edit_item",item_id=saved,saved="1"),code=303)
+
+# Owner-only source adoption into this same editable native catalogue.
+import hq_cost_library_import  # noqa: E402,F401
