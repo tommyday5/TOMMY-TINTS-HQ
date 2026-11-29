@@ -248,3 +248,7 @@ register_staff_affordability(finance)
 # Owner-only premises affordability against retained native planning baseline.
 from hq_premises_affordability import register as register_premises_affordability
 register_premises_affordability(finance)
+
+# Private director pay planning; never executes a payment.
+from hq_director_pay_planning import register as register_director_pay
+register_director_pay(finance)
