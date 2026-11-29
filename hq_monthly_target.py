@@ -72,6 +72,8 @@ def current_month_report(today):
     from hq_finance_splits import tables, classification_period
     from hq_statement_native import schema as comparison_schema
     from hq_statement_evidence import link_schema
+    from hq_receivable_payments import tables as receivable_tables
+    from hq_receivable_exposure import exposure
     start = today.replace(day=1).isoformat()
     end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
     days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
@@ -80,6 +82,7 @@ def current_month_report(today):
         tables(db)
         comparison_schema(db)
         link_schema(db)
+        receivable_tables(db)
         db.commit()
         db.execute("BEGIN")
         plan = db.execute("SELECT target,revision FROM finance_plan WHERE id=1").fetchone()
@@ -88,6 +91,7 @@ def current_month_report(today):
             raise ValueError("Invalid planning target.")
         ledger = classification_period(db, start, today.isoformat())
         settlements = settlement_period(db, ledger)
+        receivables = exposure(db, today)
         bills = db.execute("SELECT amount,due,status,archived FROM finance_bills WHERE due<=?",
                            (end,)).fetchall()
     incoming = refunds = pending = ambiguous = included = 0
@@ -144,7 +148,7 @@ def current_month_report(today):
                 cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
-                settlements=settlements, bank_verified=False)
+                settlements=settlements, receivables=receivables, bank_verified=False)
 
 
 def register(bp):
