@@ -254,3 +254,6 @@ from hq_director_pay_planning import register as register_director_pay
 register_director_pay(finance)
 from hq_smart_pots import register as register_smart_pots
 register_smart_pots(finance)
+
+from hq_statement_native import register as register_statement_native
+register_statement_native(finance)
