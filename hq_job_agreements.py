@@ -11,7 +11,7 @@ from hq_auth import required
 from hq_core_records import _schema
 from hq_work_progress import _actor_fingerprint
 
-ID = re.compile(r"[0-9a-f]{32}\\Z")
+ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
 def tables(db):
