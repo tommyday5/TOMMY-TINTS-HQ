@@ -76,6 +76,11 @@ def current_month_report(today):
     from hq_receivable_exposure import exposure
     from hq_creditor_cases import _tables as creditor_tables
     from hq_creditor_exposure import exposure as creditor_exposure
+    from hq_core_records import _schema as work_schema
+    from hq_work_time import _tables as time_tables
+    from hq_work_materials import _tables as material_tables
+    from hq_work_expenses import _tables as expense_tables
+    from hq_job_contribution import exposure as job_contribution
     start = today.replace(day=1).isoformat()
     end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
     days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
@@ -86,6 +91,10 @@ def current_month_report(today):
         link_schema(db)
         receivable_tables(db)
         creditor_tables(db)
+        work_schema(db)
+        time_tables(db)
+        material_tables(db)
+        expense_tables(db)
         db.commit()
         db.execute("BEGIN")
         plan = db.execute("SELECT target,revision FROM finance_plan WHERE id=1").fetchone()
@@ -96,6 +105,7 @@ def current_month_report(today):
         settlements = settlement_period(db, ledger)
         receivables = exposure(db, today)
         creditors = creditor_exposure(db, today)
+        jobs = job_contribution(db)
         bills = db.execute("SELECT amount,due,status,archived FROM finance_bills WHERE due<=?",
                            (end,)).fetchall()
     incoming = refunds = pending = ambiguous = included = 0
@@ -152,7 +162,7 @@ def current_month_report(today):
                 cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
-                settlements=settlements, receivables=receivables, creditors=creditors, bank_verified=False)
+                settlements=settlements, receivables=receivables, creditors=creditors, jobs=jobs, bank_verified=False)
 
 
 def register(bp):
