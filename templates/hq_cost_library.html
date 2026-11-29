@@ -19,10 +19,10 @@ th,td{padding:12px 9px;border-bottom:1px solid #3c414a;text-align:left}
 @media(max-width:620px){.grid{grid-template-columns:1fr}}
 </style></head><body><main>
 <nav><a href="/">HQ Dashboard</a> · <a href="/hq/customers">Customers</a> · <a href="/hq/work/new">Jobs &amp; Quotes</a> · <a href="/hq/services">Service Tariffs</a></nav>
-<h1>Native HQ Cost Library</h1><p><a href="/hq/cost-library/import">Import existing spreadsheet Cost Library</a></p>
+<h1>Native HQ Cost Library</h1><p><a href="/hq/cost-library/import">Import existing spreadsheet Cost Library</a> · <a href="/hq/cost-library/tint-settings">Tint film cost and allowances</a></p>
 <p><a href="/hq/workshop-stock">Workshop material stock and purchases</a></p>
 <p>Editable workshop service cost <strong>assumptions</strong> stored in persistent HQ SQLite. This is not a record of actual materials or hours used on a job, and editing it does not automatically change existing quotes or live Retail, Trade, Maintenance and Insurance prices.</p>
-<p>The historical Google Sheets Cost Library remains read-only. No historical entries are automatically imported, linked or overwritten. This new catalogue is separately owned until reconciliation is approved.</p>
+<p>The historical Google Sheets Cost Library remains read-only. Source records are adopted only through the checked import preview. Native edits stay in HQ; the workbook remains unchanged. Verify calculator and tariff parity separately.</p>
 {% if items is not none %}
 <div class="panel">
 <a class="button" href="{{ url_for('cost_library.new_item') }}">+ Create service cost assumption</a>
@@ -57,7 +57,7 @@ th,td{padding:12px 9px;border-bottom:1px solid #3c414a;text-align:left}
 <div class="grid">
 <div><label for="service_name">Service name *</label><input id="service_name" name="service_name" required maxlength="120" value="{{ values.get('service_name','') }}"></div>
 <div><label for="default_hours">Baseline labour hours *</label><input id="default_hours" name="default_hours" required type="number" step="0.01" min="0" max="200" value="{{ values.get('default_hours','') }}"></div>
-<div><label for="material_cost">Estimated material cost (£) *</label><input id="material_cost" name="material_cost" required type="number" step="0.01" min="0" max="1000000" value="{{ values.get('material_cost','') }}"></div>
+{% if record and record.tint_linked %}<p id="film-help">Material allowance is calculated from <a href="/hq/cost-library/tint-settings">native film cost and metres</a>. Edit those inputs there.</p>{% endif %}<div><label for="material_cost">Estimated material cost (£) *</label><input id="material_cost" name="material_cost" {% if record and record.tint_linked %}readonly aria-describedby="film-help"{% endif %} required type="number" step="0.01" min="0" max="1000000" value="{{ values.get('material_cost','') }}"></div>
 <div><label for="consumables_cost">Estimated consumables (£) *</label><input id="consumables_cost" name="consumables_cost" required type="number" step="0.01" min="0" max="1000000" value="{{ values.get('consumables_cost','') }}"></div>
 {% for tier in ['retail','trade','maintenance','insurance'] %}
 <div><label for="{{ tier }}_multiplier">{{ tier|title }} multiplier *</label>

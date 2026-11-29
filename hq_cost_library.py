@@ -165,7 +165,10 @@ def get_item(item_id):
         row = db.execute("SELECT * FROM hq_cost_library_items WHERE id=?",(item_id,)).fetchone()
         if row is None:
             raise LookupError("Cost library item not found")
-        return dict(row)
+        result=dict(row)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_tint_recipes'").fetchone():
+            result['tint_linked']=bool(db.execute('SELECT 1 FROM hq_tint_recipes WHERE item_id=?',(item_id,)).fetchone())
+        return result
 
 
 def apply_change(*, action, item_id="", expected_revision=None, operation_id, fields, owner, secret):
@@ -218,6 +221,10 @@ def apply_change(*, action, item_id="", expected_revision=None, operation_id, fi
             before = dict(previous)
             if before["revision"] != expected_revision:
                 raise ValueError("Cost item was changed. Reload before editing")
+            if action == "save" and values["material_pence"] != before["material_pence"]:
+                linked = db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_tint_recipes'").fetchone()
+                if linked and db.execute('SELECT 1 FROM hq_tint_recipes WHERE item_id=?',(item_id,)).fetchone():
+                    raise ValueError("This material allowance is calculated from native tint film settings. Edit film cost or metres there")
             if action == "save" and before["is_archived"]:
                 raise ValueError("Restore an archived item before editing")
             if action == "archive" and before["is_archived"]:
@@ -329,3 +336,4 @@ def _post(action,item_id="",record=None):
 
 # Owner-only source adoption into this same editable native catalogue.
 import hq_cost_library_import  # noqa: E402,F401
+import hq_tint_costs  # noqa: E402,F401
