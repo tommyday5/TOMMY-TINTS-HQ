@@ -19,7 +19,7 @@ from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_cost_library import cost_library, _fields, _number, _now, _actor, _id
 from hq_cost_library_import import (WORKBOOK, HEADERS, FORM_FIELDS, digest, directory,
-                                    tables as import_tables)
+                                    tables as import_tables, recovery_evidence, BATCH_LIMIT)
 from hq_private_recovery import _paths, _existing, _restore_check, MAX_SECONDS
 
 FORMULA = re.compile(r'=ROUND\(((?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?)\*Settings!\$F\$21,2\)\Z')
@@ -121,13 +121,16 @@ def parse_source(reads):
     return film,results
 
 
-def prepare(db,reads,snapshot,secret):
+def prepare(db,reads,snapshot,secret,plaintext_digest,encrypted_digest):
     _id(snapshot); film,recipes=parse_source(reads); before=state(db); current=directory(db)
     if before['setting'] or before['recipes']:
         raise ValueError('Tint settings already imported; edit the native settings instead')
     _,folder=_paths()
     if not any(s['id']==snapshot for s in _existing(folder)):raise ValueError('Recovery snapshot missing')
     path=folder/(snapshot+'.sqlite3');_restore_check(path,time.monotonic()+MAX_SECONDS)
+    recovery=recovery_evidence(path,plaintext_digest,encrypted_digest)
+    if len(recipes)>BATCH_LIMIT:
+        raise ValueError('Tint recipe set exceeds the bounded import limit; review mapping before importing')
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as saved:
         saved.row_factory=sqlite3.Row
         if directory(saved)!=current:raise ValueError('Recovery snapshot is out of date')
@@ -136,10 +139,10 @@ def prepare(db,reads,snapshot,secret):
     if {r['values']['service_key'] for r in recipes}&{r['service_key'] for r in current}:
         raise ValueError('A tint service already exists in HQ; reconcile it before importing')
     return {'kind':'native_tint_recipes','snapshot':snapshot,'source':digest(reads,secret),
-            'before':digest([before,current],secret),'film':film,'created':recipes}
+            'before':digest([before,current],secret),'film':film,'created':recipes,'recovery':recovery}
 
 
-def import_recipes(reads,snapshot,operation,owner,secret,approval=None):
+def import_recipes(reads,snapshot,operation,owner,secret,approval=None,*,plaintext_digest=None,encrypted_digest=None):
     if not storage_ready():raise ValueError('Persistent storage required')
     _id(operation);actor=_actor(secret,owner)
     with closing(connect()) as db,db:
@@ -149,7 +152,7 @@ def import_recipes(reads,snapshot,operation,owner,secret,approval=None):
             if (approval and hmac.compare_digest(prior['stamp'],approval) and prior['actor']==actor
                     and prior['snapshot_id']==snapshot and json.loads(prior['manifest']).get('kind')=='native_tint_recipes'):return
             raise ValueError('Import operation already used')
-        m=prepare(db,reads,snapshot,secret);stamp=digest([m,operation,actor],secret)
+        m=prepare(db,reads,snapshot,secret,plaintext_digest,encrypted_digest);stamp=digest([m,operation,actor],secret)
         if approval is None:return m,stamp
         if not hmac.compare_digest(approval,stamp):raise ValueError('Source or HQ changed; prepare a new preview')
         now=_now()
@@ -197,7 +200,7 @@ def save_settings(form,owner,secret):
 @cost_library.route('/hq/cost-library/tint-settings',methods=['GET','POST'])
 @required
 def tint_settings():
-    error=manifest=stamp=None;status=200;operation=uuid.uuid4().hex;snapshot='';notice=None
+    error=manifest=stamp=None;status=200;operation=uuid.uuid4().hex;snapshot='';notice=None;plaintext_digest=encrypted_digest=''
     try:
         with connect() as db:tables(db)
         if request.method=='POST':
@@ -209,9 +212,13 @@ def tint_settings():
                 return redirect('/hq/cost-library/tint-settings?saved=1',303)
             if action not in ('preview','apply'):abort(400)
             snapshot=request.form.get('snapshot','')
+            plaintext_digest=request.form.get('plaintext_digest','').strip().lower()
+            encrypted_digest=request.form.get('encrypted_digest','').strip().lower()
+            if request.form.get('offline_confirm')!='yes':raise ValueError('Confirm independent encrypted backup retention and offline verification first')
             if action=='apply' and request.form.get('confirm')!='yes':raise ValueError('Confirm the exact reviewed film import')
             result=import_recipes(source(),snapshot,operation,session.get('google_sub'),current_app.secret_key,
-                request.form.get('stamp','') if action=='apply' else None)
+                request.form.get('stamp','') if action=='apply' else None,
+                plaintext_digest=plaintext_digest,encrypted_digest=encrypted_digest)
             if result:manifest,stamp=result
             else:notice='Tint recipes imported into HQ. Future estimates use the native film settings.'
     except ValueError as exc:error=str(exc);status=409
@@ -221,4 +228,5 @@ def tint_settings():
     _,folder=_paths()
     return render_template('hq_tint_costs.html',current=current,error=error,notice=notice,
         manifest=manifest,stamp=stamp,operation=operation,snapshot=snapshot,snapshots=_existing(folder),
+        plaintext_digest=plaintext_digest,encrypted_digest=encrypted_digest,
         csrf=session.get('csrf',''),settings_stamp=digest([current,_actor(current_app.secret_key,session.get('google_sub'))],current_app.secret_key)),status
