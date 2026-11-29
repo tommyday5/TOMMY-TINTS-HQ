@@ -28,40 +28,45 @@ def cost_overview_snapshot(work_id):
         _material_tables(db)
         _expense_tables(db)
         db.execute("BEGIN")
-        work = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.service,
-            w.price_pence,w.deposit_pence,w.source_request_id,
-            c.name AS customer_name,v.make,v.model,v.registration
-            FROM hq_work_records w
-            JOIN hq_customers c ON c.id=w.customer_id
-            JOIN hq_vehicles v ON v.id=w.vehicle_id
-            WHERE w.id=?""", (work_id,)).fetchone()
-        if work is None:
-            raise LookupError("HQ work not found")
-        time = db.execute("""SELECT COUNT(*) AS entries,
-            COALESCE(SUM(minutes),0) AS minutes,
-            COALESCE(SUM(CASE WHEN hourly_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
-            SUM(CASE WHEN hourly_cost_pence IS NOT NULL
-                THEN (minutes * hourly_cost_pence + 30)/60 END) AS known_pence
-            FROM hq_work_time_entries WHERE work_id=? AND voided_at IS NULL""",
-            (work_id,)).fetchone()
-        materials = db.execute("""SELECT COUNT(*) AS entries,
-            COALESCE(SUM(CASE WHEN actual_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
-            SUM(actual_cost_pence) AS known_pence
-            FROM hq_work_material_entries WHERE work_id=? AND voided_at IS NULL""",
-            (work_id,)).fetchone()
-        expenses = db.execute("""SELECT COUNT(*) AS entries,
-            COALESCE(SUM(CASE WHEN allocated_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
-            SUM(allocated_cost_pence) AS known_pence
-            FROM hq_work_expense_entries WHERE work_id=? AND voided_at IS NULL""",
-            (work_id,)).fetchone()
+        return cost_overview_in_snapshot(db, work_id)
 
-        plan = None
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_native_workshop_plans'").fetchone():
-            plan = db.execute("""SELECT planned_minutes,planned_material_pence,planned_sale_rate_pence
-                FROM hq_native_workshop_plans WHERE work_id=?""", (work_id,)).fetchone()
 
-        from hq_historical_actual_costs import baseline_snapshot
-        baseline = baseline_snapshot(db, work_id)
+def cost_overview_in_snapshot(db, work_id):
+    """Read the same costing calculation inside the caller's read snapshot."""
+    work = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.service,
+        w.price_pence,w.deposit_pence,w.source_request_id,
+        c.name AS customer_name,v.make,v.model,v.registration
+        FROM hq_work_records w
+        JOIN hq_customers c ON c.id=w.customer_id
+        JOIN hq_vehicles v ON v.id=w.vehicle_id
+        WHERE w.id=?""", (work_id,)).fetchone()
+    if work is None:
+        raise LookupError("HQ work not found")
+    time = db.execute("""SELECT COUNT(*) AS entries,
+        COALESCE(SUM(minutes),0) AS minutes,
+        COALESCE(SUM(CASE WHEN hourly_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
+        SUM(CASE WHEN hourly_cost_pence IS NOT NULL
+            THEN (minutes * hourly_cost_pence + 30)/60 END) AS known_pence
+        FROM hq_work_time_entries WHERE work_id=? AND voided_at IS NULL""",
+        (work_id,)).fetchone()
+    materials = db.execute("""SELECT COUNT(*) AS entries,
+        COALESCE(SUM(CASE WHEN actual_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
+        SUM(actual_cost_pence) AS known_pence
+        FROM hq_work_material_entries WHERE work_id=? AND voided_at IS NULL""",
+        (work_id,)).fetchone()
+    expenses = db.execute("""SELECT COUNT(*) AS entries,
+        COALESCE(SUM(CASE WHEN allocated_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
+        SUM(allocated_cost_pence) AS known_pence
+        FROM hq_work_expense_entries WHERE work_id=? AND voided_at IS NULL""",
+        (work_id,)).fetchone()
+
+    plan = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_native_workshop_plans'").fetchone():
+        plan = db.execute("""SELECT planned_minutes,planned_material_pence,planned_sale_rate_pence
+            FROM hq_native_workshop_plans WHERE work_id=?""", (work_id,)).fetchone()
+
+    from hq_historical_actual_costs import baseline_snapshot
+    baseline = baseline_snapshot(db, work_id)
 
     labour_count, material_count = time["entries"], materials["entries"]
     expense_count = expenses["entries"]

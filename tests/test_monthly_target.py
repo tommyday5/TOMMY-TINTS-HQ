@@ -121,6 +121,57 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(updated["creditors"]["groups"][0]["state"],"Archived — review")
         self.assertEqual(updated["cash_movement"],report["cash_movement"])
 
+    def test_completed_job_contribution_uses_current_costs_not_cash(self):
+        # Initialise the same canonical schemas used by the report.
+        self.assertEqual(current_month_report(self.today)["jobs"]["count"],0)
+        with connect() as db:
+            db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                       ("c",None,"Synthetic customer","","","2026-11-01"))
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       ("v","c","Synthetic","Car","","","2026-11-01"))
+            for n,status,kind,price in [(1,"completed","job",50000),
+                (2,"completed","job",10000),(3,"in_progress","job",90000),
+                (4,"completed","quote",100000),(5,"completed","job",10000)]:
+                job=f"{n:032x}"
+                db.execute("""INSERT INTO hq_work_records
+                    (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                     preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (job,"HQ-"+job,"c","v",kind,"Synthetic job","","","",status,price,0,0,"2026-11-01"))
+                if n in (1,5):
+                    db.execute("INSERT INTO hq_work_time_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("t"+job,job,"to"+job,"f",60,"prep","",20000,"a","now",None,None))
+                    db.execute("INSERT INTO hq_work_material_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("m"+job,job,"mo"+job,"f","Paint",1000,"ml",5000,"","a","now",None,None))
+                    db.execute("INSERT INTO hq_work_expense_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("e"+job,job,"eo"+job,"f","overhead","Synthetic allocation",0,"","a","now",None,None))
+            db.execute("INSERT INTO hq_work_archive_state VALUES(?,?,?,?)",
+                       (f"{5:032x}",1,"now",None))
+        report=current_month_report(self.today)
+        jobs=report["jobs"]
+        self.assertEqual(jobs["count"],3)
+        self.assertEqual(jobs["groups"]["Active"],dict(count=2,comparable=1,missing=1,
+            price=50000,costs=25000,difference=25000))
+        self.assertEqual(jobs["groups"]["Archived"]["difference"],-15000)
+        self.assertIsNone(jobs["final_profit"])
+        self.assertFalse(jobs["reconciled"])
+        self.assertIsNone(report["cash_movement"]["net"])
+        self.assertEqual(self.client.get("/hq/finance/monthly-target").status_code,302)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get("/hq/finance/monthly-target")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Current completed-job contribution review",page.data)
+        self.assertIn(("/hq/work/"+f"{1:032x}"+"/costs").encode(),page.data)
+        self.assertNotIn(b"Current completed-job contribution review",app.test_client().get("/book").data)
+        with connect() as db:
+            db.execute("UPDATE hq_work_material_entries SET actual_cost_pence=NULL WHERE work_id=?",
+                       (f"{1:032x}",))
+        changed=current_month_report(self.today)["jobs"]["groups"]["Active"]
+        self.assertEqual(changed["comparable"],0)
+        self.assertEqual(changed["missing"],2)
+        self.assertIsNone(changed["difference"])
+
     def test_owner_http_and_native_saved_target(self):
         url = "/hq/finance/monthly-target"
         self.assertEqual(self.client.get(url).status_code,302)
