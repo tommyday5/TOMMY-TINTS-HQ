@@ -169,10 +169,11 @@ def material_ledger_snapshot(work_id, history_offset=0):
         entries = [dict(x) for x in db.execute("""SELECT e.entry_id,e.material_name,e.quantity_milli,
             e.unit,e.actual_cost_pence,e.source_note,e.created_at,e.voided_at,
             c.original_entry_id AS corrected_from,c.reason AS correction_reason,
-            x.replacement_entry_id AS replaced_by
+            x.replacement_entry_id AS replaced_by, l.stock_operation
             FROM hq_work_material_entries e
             LEFT JOIN hq_work_material_cost_corrections c ON c.replacement_entry_id=e.entry_id
             LEFT JOIN hq_work_material_cost_corrections x ON x.original_entry_id=e.entry_id
+            LEFT JOIN hq_workshop_stock_material_links l ON l.entry_id=e.entry_id
             WHERE e.work_id=? ORDER BY e.created_at DESC,e.entry_id DESC LIMIT 100 OFFSET ?""", (work_id, history_offset))]
     for entry in entries:
         entry["cost_operation"] = uuid.uuid5(uuid.NAMESPACE_OID,
