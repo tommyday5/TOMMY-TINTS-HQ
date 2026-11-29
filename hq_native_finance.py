@@ -244,3 +244,7 @@ register_statement_evidence(finance)
 # Owner-only staff affordability planning against retained native baseline.
 from hq_staff_affordability import register as register_staff_affordability
 register_staff_affordability(finance)
+
+# Owner-only premises affordability against retained native planning baseline.
+from hq_premises_affordability import register as register_premises_affordability
+register_premises_affordability(finance)
