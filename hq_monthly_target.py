@@ -10,15 +10,76 @@ from customer_request_store import connect, storage_ready
 from hq_auth import required
 
 
+def settlement_period(db, ledger):
+    """Report current retained settlement evidence separately from direct receipts.
+
+    A native settlement movement is counted once. Gross and withheld fees are
+    explanatory evidence, not additional bank movements or verified revenue.
+    """
+    from hq_statement_evidence import (
+        _statement_review, link_preview, latest_link, settlement_native_context)
+    from hq_statement_native import active as active_comparisons, uk_day
+    entries = [e for e in ledger["entries"]
+               if any(l["category"] == "settlement" for l in e["lines"])]
+    comparisons = {}
+    for row in active_comparisons(db):
+        comparisons.setdefault(row["native_id"], []).append(row)
+    reviews = {}
+    gross = fees = net = matched = 0
+    unresolved = []
+    for entry in entries:
+        try:
+            rows = comparisons.get(entry["id"], [])
+            if entry["split"] or not entry["reviewed"] or len(rows) != 1:
+                raise ValueError("Current unsplit reviewed settlement comparison required.")
+            row = rows[0]
+            batch = row["batch"]
+            if batch not in reviews:
+                reviews[batch] = _statement_review(db, batch)
+            review = reviews[batch]
+            if not review or review["statement"]["withdrawal_reason"] is not None:
+                raise ValueError("Active statement required.")
+            event = next((e for e in review["events"] if e["evidence_id"] == row["source"]), None)
+            if not event or uk_day(event) != entry["day"]:
+                raise ValueError("Statement movement or date changed.")
+            source = event["transaction_id"]
+            link = latest_link(db, source)
+            if not link or link["state"] != "linked" or link["batch_id"] != batch:
+                raise ValueError("Current payout evidence required.")
+            preview = link_preview(db, batch, source, review)
+            amounts = preview["amounts"]
+            context = settlement_native_context(db, review, source, amounts)
+            if (preview["stamp"] != link["manifest"] or not context["current"]
+                    or context["native_id"] != entry["id"] or amounts["net"] != entry["amount"]):
+                raise ValueError("Settlement evidence changed.")
+        except (ValueError, TypeError, KeyError, OverflowError):
+            unresolved.append(entry["id"])
+            continue
+        gross += amounts["gross"]
+        fees += amounts["fee"]
+        net += amounts["net"]
+        matched += 1
+    separately_debited = [l["pence"] for e in ledger["entries"] if e["reviewed"] or e["split"]
+                          for l in e["lines"] if l["category"] == "processor_fee" and l["pence"] < 0]
+    return dict(count=len(entries), matched=matched, unresolved=unresolved,
+                gross=gross if matched else None, withheld=fees if matched else None,
+                net=net if matched else None,
+                separately_debited=-sum(separately_debited) if separately_debited else None)
+
+
 def current_month_report(today):
     from hq_native_finance import schema
     from hq_finance_splits import tables, classification_period
+    from hq_statement_native import schema as comparison_schema
+    from hq_statement_evidence import link_schema
     start = today.replace(day=1).isoformat()
     end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
     days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
     with closing(connect()) as db, db:
         schema(db)
         tables(db)
+        comparison_schema(db)
+        link_schema(db)
         db.commit()
         db.execute("BEGIN")
         plan = db.execute("SELECT target,revision FROM finance_plan WHERE id=1").fetchone()
@@ -26,6 +87,7 @@ def current_month_report(today):
         if target is not None and (type(target) is not int or target < 0):
             raise ValueError("Invalid planning target.")
         ledger = classification_period(db, start, today.isoformat())
+        settlements = settlement_period(db, ledger)
         bills = db.execute("SELECT amount,due,status,archived FROM finance_bills WHERE due<=?",
                            (end,)).fetchall()
     incoming = refunds = pending = ambiguous = included = 0
@@ -79,7 +141,10 @@ def current_month_report(today):
                 planned_month=planned_month if month_count else None,
                 overdue=overdue if overdue_count else None,
                 reported_paid=reported_paid if paid_count else None,
-                bank_verified=False)
+                cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
+                                   outgoing=ledger["outgoing"] if ledger["entries"] else None,
+                                   net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
+                settlements=settlements, bank_verified=False)
 
 
 def register(bp):

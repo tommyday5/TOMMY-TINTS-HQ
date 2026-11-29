@@ -70,6 +70,26 @@ class MonthlyTargetTests(unittest.TestCase):
         self.add("2",1000,"unclassified",1)
         self.assertEqual(current_month_report(self.today)["ambiguous"],1)
 
+    def test_cash_movement_separates_unmatched_settlements_and_debited_fees(self):
+        self.assertIsNone(current_month_report(self.today)["cash_movement"]["net"])
+        self.add("a",10000,"customer_income")
+        self.add("b",5000,"settlement")
+        self.add("c",-250,"processor_fee")
+        self.add("d",2000,"director_funding")
+        self.add("e",-2000,"internal_transfer")
+        report=current_month_report(self.today)
+        self.assertEqual(report["cash_movement"],dict(incoming=17000,outgoing=2250,net=14750))
+        self.assertEqual(report["settlements"],dict(count=1,matched=0,unresolved=["b"*32],
+            gross=None,withheld=None,net=None,separately_debited=250))
+        self.assertEqual(report["net"],10000)
+        self.assertIsNone(report["gap"])
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get("/hq/finance/monthly-target")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Recorded cash movement and processor evidence",page.data)
+        self.assertIn("no-store",page.headers["Cache-Control"])
+
     def test_owner_http_and_native_saved_target(self):
         url = "/hq/finance/monthly-target"
         self.assertEqual(self.client.get(url).status_code,302)
