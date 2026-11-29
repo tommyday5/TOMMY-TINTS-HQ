@@ -27,6 +27,8 @@
 {% if preview %}
 <article><h3>Exact evidence agreement</h3><p>{{ preview.evidence.proposal_kind }} · proposal {{ preview.evidence.proposal_id }} · {{ preview.evidence.reference }}</p>
 <p>Account {{ preview.evidence.account }} · {{ preview.evidence.source }} · {{ preview.evidence.occurred_at }} · {{ preview.evidence.amount_pence }}p</p>
+<dl><dt>Documented gross receipts</dt><dd>{{ preview.amounts.gross }}p</dd><dt>Documented withheld processing fee</dt><dd>{{ preview.amounts.fee }}p</dd><dt>Net bank deposit</dt><dd>{{ preview.amounts.net }}p</dd></dl>
+<p>Only the net deposit is a bank movement. A withheld fee is not another bank debit.</p>
 <p>Manifest <code>{{ preview.stamp }}</code></p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ preview.evidence.source }}"><input type="hidden" name="stamp" value="{{ preview.approval }}"><input type="hidden" name="operation" value="{{ preview.operation }}"><label><input type="checkbox" name="confirm" value="yes" required> I approve linking this exact account transaction and proposal as retained evidence only.</label><button name="action" value="save_link">Save evidence link</button></form></article>
 {% endif %}
@@ -35,6 +37,12 @@
 {% for link in links %}<article><p>{{ link.source_id }} · {{ link.state }} · {{ link.created_at }}</p>
 {% if link.state == 'linked' %}<p>{{ link.data.proposal_kind }} · proposal {{ link.data.proposal_id }} · {{ link.data.amount_pence }}p · {{ link.data.reference }}</p>{% else %}<p>Withdrawal reason: {{ link.data.reason }}</p>{% endif %}
 {% if link.active %}<p>{{ 'Retained evidence still agrees' if link.current_agreement else 'Evidence changed or withdrawn; review required' }}. Not bank verified.</p>
+{% if link.current_agreement and link.amounts %}
+<dl><dt>Documented gross receipts</dt><dd>{{ link.amounts.gross }}p</dd><dt>Documented withheld processing fee</dt><dd>{{ link.amounts.fee }}p</dd><dt>Net bank deposit</dt><dd>{{ link.amounts.net }}p</dd></dl>
+<p>{{ link.native_context.status }}. {% if link.native_context.native_id %}Native record <code>{{ link.native_context.native_id }}</code>.{% endif %}</p>
+<p><a href="/hq/finance/command">Edit native transaction classification</a> · <a href="/hq/finance/transaction-accounts">Review account attribution</a> · <a href="/hq/finance/statement-evidence/{{ s.id }}/native">Review or renew exact native comparison</a></p>
+<p>Classify the positive net payout as settlement, not gross customer income. Do not enter a separate debit for a fee withheld from the payout. This evidence does not post gross revenue, expenses, allocations or verified receipts.</p>
+{% endif %}
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ link.source_id }}"><input type="hidden" name="target" value="{{ link.id }}"><input type="hidden" name="operation" value="{{ link.operation }}"><label>Withdrawal reason<input name="reason" maxlength="500" required></label><label><input type="checkbox" name="confirm" value="yes" required> Withdraw link, retain evidence and history</label><button name="action" value="withdraw_link">Withdraw link</button></form>{% endif %}
 </article>{% else %}<p>No saved links.</p>{% endfor %}
 {% endif %}
