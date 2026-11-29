@@ -485,5 +485,74 @@ class CustomerPortalTests(unittest.TestCase):
         self.assertEqual(document_snapshot(self.work_id)["revision"], 7)
 
 
+    def test_job_agreement_explicit_publication_customer_decision_and_stale_revision(self):
+        self.login_owner()
+        self.approve(self.work_id)
+        other_work = self.create_work("Other Person", "other@example.invalid", "ZZ20 BBB")
+        self.approve(other_work)
+        other_customer = native_work_record(other_work)["customer_id"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET kind='job' WHERE id=?", (self.work_id,))
+        root = f"/hq/work/{self.work_id}/agreements"
+        path = f"/hq/work/{self.work_id}/agreement-publications"
+        aid, pid = uuid.uuid4().hex, uuid.uuid4().hex
+        def draft(rev, terms):
+            return self.owner.post(root, data=dict(csrf="portal-test-csrf",confirm="yes",
+                agreement=aid,operation=uuid.uuid4().hex,revision=str(rev),action="save",
+                title="Paint terms",terms=terms,status="draft"))
+        self.assertEqual(draft(0,"Reviewed fixture terms").status_code,303)
+        code,_=self.invite()
+        self.assertEqual(self.customer_signin(code).status_code,303)
+        self.assertNotIn(b"Reviewed fixture terms",self.customer.get("/customer/agreements").data)
+        self.assertEqual(self.customer.get(path).status_code,302)
+        self.assertIn(b"Reviewed fixture terms",self.owner.get(path).data)
+        pub=dict(csrf="portal-test-csrf",confirm="yes",action="publish",publication=pid,agreement=aid,revision="1")
+        self.assertEqual(self.owner.post(path,data=dict(pub,csrf="bad")).status_code,403)
+        self.assertEqual(self.owner.post(path,data=dict(pub,confirm="")).status_code,400)
+        self.assertEqual(self.owner.post(path,data=pub).status_code,303)
+        self.assertEqual(self.owner.post(path,data=pub).status_code,303)
+        page=self.customer.get("/customer/agreements")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Reviewed fixture terms",page.data)
+        self.assertIn("no-store",page.headers["Cache-Control"])
+        self.assertNotIn(b"PRIVATE ACTUAL MATERIAL COST",page.data)
+        self.assertIn(b"/customer/agreements",self.customer.get("/customer/account").data)
+        with self.customer.session_transaction() as sess:
+            csrf=sess["customer_portal_csrf"]
+        decision=dict(csrf=csrf,confirm="yes",publication=pid,operation=uuid.uuid4().hex,decision="accepted")
+        # Another invited customer cannot read or respond to the publication.
+        other=app.test_client()
+        other_code,_=self.invite(other_customer)
+        other.get("/customer/login")
+        with other.session_transaction() as sess:
+            login_csrf=sess["customer_portal_login_csrf"]
+        self.assertEqual(other.post("/customer/login",data=dict(csrf=login_csrf,code=other_code)).status_code,303)
+        with other.session_transaction() as sess:
+            other_csrf=sess["customer_portal_csrf"]
+        self.assertNotIn(b"Reviewed fixture terms",other.get("/customer/agreements").data)
+        self.assertEqual(other.post("/customer/agreements",data=dict(decision,csrf=other_csrf)).status_code,404)
+        self.assertEqual(self.customer.post("/customer/agreements",data=dict(decision,csrf="bad")).status_code,403)
+        self.assertEqual(self.customer.post("/customer/agreements",data=decision).status_code,303)
+        self.assertEqual(self.customer.post("/customer/agreements",data=decision).status_code,303)
+        self.assertEqual(self.customer.post("/customer/agreements",data=dict(decision,operation=uuid.uuid4().hex,decision="declined")).status_code,409)
+        self.assertIn(b"accepted",self.owner.get(path).data)
+        self.assertEqual(draft(1,"Revised fixture terms").status_code,303)
+        self.assertNotIn(b"Reviewed fixture terms",self.customer.get("/customer/agreements").data)
+        self.assertEqual(self.customer.post("/customer/agreements",data=decision).status_code,404)
+        second=dict(pub,publication=uuid.uuid4().hex,revision="2")
+        self.assertEqual(self.owner.post(path,data=second).status_code,409)
+        self.assertEqual(self.owner.post(path,data=dict(csrf="portal-test-csrf",confirm="yes",action="withdraw",publication=pid)).status_code,303)
+        self.assertEqual(self.owner.post(path,data=second).status_code,303)
+        self.assertIn(b"Revised fixture terms",self.customer.get("/customer/agreements").data)
+        decline=dict(decision,publication=second["publication"],operation=uuid.uuid4().hex,decision="declined")
+        self.assertEqual(self.customer.post("/customer/agreements",data=decline).status_code,303)
+        with connect() as db:
+            rows=db.execute("SELECT agreement_revision,decision,withdrawn_at FROM hq_agreement_publications ORDER BY agreement_revision").fetchall()
+            self.assertEqual([(r[0],r[1],bool(r[2])) for r in rows],[(1,"accepted",True),(2,"declined",False)])
+            self.assertEqual(tuple(db.execute("SELECT status,price_pence FROM hq_work_records WHERE id=?",(self.work_id,)).fetchone()),("approved",35000))
+        self.assertEqual(self.owner.post(f"/hq/customers/{self.customer_id}/portal-access",data=dict(csrf="portal-test-csrf",action="revoke")).status_code,200)
+        self.assertEqual(self.customer.get("/customer/agreements").status_code,302)
+
+
 if __name__ == "__main__":
     unittest.main()

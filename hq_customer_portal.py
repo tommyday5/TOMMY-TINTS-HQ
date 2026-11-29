@@ -401,3 +401,8 @@ def customer_logout():
                        (_now(), _digest(sid)))
     session.clear()
     return redirect(url_for(".customer_login"), code=303)
+
+
+# Register scoped agreement routes on the portal's no-store blueprint.
+from hq_agreement_publications import register as register_agreement_publications
+register_agreement_publications(customer_portal)
