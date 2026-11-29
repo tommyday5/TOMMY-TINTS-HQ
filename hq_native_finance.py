@@ -252,3 +252,5 @@ register_premises_affordability(finance)
 # Private director pay planning; never executes a payment.
 from hq_director_pay_planning import register as register_director_pay
 register_director_pay(finance)
+from hq_smart_pots import register as register_smart_pots
+register_smart_pots(finance)
