@@ -126,7 +126,8 @@ def import_rows(raw, effective, snapshot_id, operation, owner, secret, approval=
         tables(db);db.execute('BEGIN IMMEDIATE')
         prior=db.execute('SELECT * FROM hq_cost_library_imports WHERE operation_id=?',(operation,)).fetchone()
         if prior:
-            if approval and hmac.compare_digest(prior['stamp'],approval) and prior['actor']==actor and prior['snapshot_id']==snapshot_id:
+            if (approval and hmac.compare_digest(prior['stamp'],approval) and prior['actor']==actor
+                    and prior['snapshot_id']==snapshot_id and json.loads(prior['manifest']).get('kind')!='native_tint_recipes'):
                 return None
             raise ValueError('Import operation already used with different approval')
         m=prepare(db,raw,effective,snapshot_id,secret);stamp=digest([m,operation,actor],secret)

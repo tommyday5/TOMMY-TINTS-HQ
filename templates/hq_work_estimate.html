@@ -19,7 +19,7 @@ table{border-collapse:collapse;width:100%;min-width:520px}td,th{text-align:left;
 <nav><a href="/hq/work/{{ work.id }}/edit">← Native job card</a> · <a href="/hq/cost-library">HQ Cost Library</a> · <a href="/hq/customers">Customers</a></nav>
 <h1>Draft cost estimate</h1>
 <p><strong>{{ work.customer_name }}</strong> · {{ work.service }} · {{ work.kind|title }} · {{ work.status|replace('_',' ') }} · work revision {{ work.revision }}</p>
-<p class="warn"><strong>Planning only.</strong> This snapshot is not actual hours/material usage, a customer selling price, an invoice, payment or bank receipt. It never updates quotation pricing, customer Bookings or Google Sheets. The historical Cost Library has not been imported.</p>
+<p class="warn"><strong>Planning only.</strong> This snapshot is not actual hours/material usage, a customer selling price, an invoice, payment or bank receipt. It never updates quotation pricing, customer Bookings or Google Sheets. Select from the editable native Cost Library; source adoption and remaining formula dependencies are reviewed separately.</p>
 {% if request.args.get('saved') == '1' %}<p role="status">Estimate saved to the existing HQ database. Reload to confirm persistence.</p>{% endif %}
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 {% if existing %}<section class="panel">
