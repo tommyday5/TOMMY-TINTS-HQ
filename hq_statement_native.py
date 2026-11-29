@@ -87,6 +87,11 @@ def save(db, batch, source, ref, approval, op, actor):
         if (current and current["id"] == prior["id"] and prior["state"] == "linked"
                 and prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source
                 and prior["native_id"] == ref and json.loads(prior["evidence"])["approval"] == approval):
+            review = _statement_review(db, batch)
+            event = next((e for e in review["events"] if e["evidence_id"] == source), None) if review else None
+            if (review is None or review["statement"]["withdrawal_reason"] is not None
+                    or event is None or evidence(review, event, native(db, ref)) != json.loads(prior["evidence"])["data"]):
+                raise ValueError("Previously approved evidence changed; withdraw and review again.")
             return
         raise ValueError("Operation already used or superseded.")
     proposal = preview(db,batch,source,ref)
