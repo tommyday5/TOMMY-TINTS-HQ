@@ -34,7 +34,7 @@ class ExposureTests(unittest.TestCase):
         self.allocation(101,a,2500)
         self.allocation(102,a,1000,status="reversed")
         self.allocation(103,a,500,day="2026-12-01")
-        for n,due in enumerate(["2026-10-30","2026-10-29","2026-09-29","2026-09-28","2026-08-31","2026-08-30"],2):
+        for n,due in enumerate(["2026-10-30","2026-10-29","2026-09-30","2026-09-29","2026-08-31","2026-08-30"],2):
             self.invoice(n,due)
         self.invoice(8,"2026-10-01",status="disputed")
         self.invoice(9,"2026-10-01",archived=1)
