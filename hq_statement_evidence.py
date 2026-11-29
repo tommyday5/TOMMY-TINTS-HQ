@@ -227,6 +227,15 @@ def latest_link(db, source):
         WHERE source_id=? ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
 
 
+def settlement_amounts(data):
+    """Exact documented economics; withheld fees are not separate bank debits."""
+    gross, fee, net = (data.get(k) for k in ("gross", "fee", "net"))
+    if (any(type(x) is not int for x in (gross, fee, net))
+            or not 0 <= fee < gross or net != gross - fee):
+        raise ValueError("Documented gross less fee must equal positive net.")
+    return dict(gross=gross, fee=fee, net=net)
+
+
 def link_preview(db, batch, source, review=None):
     review = review if review is not None else _statement_review(db, batch)
     if not review or review["statement"]["withdrawal_reason"] is not None:
@@ -264,9 +273,10 @@ def link_preview(db, batch, source, review=None):
                     occurred_at=event["occurred_at"], amount_pence=event["amount_pence"],
                     proposal_kind=kind, proposal_id=row["id"], proposal_manifest=row["manifest"],
                     reference=data.get("reference"))
+    amounts = settlement_amounts(data)
     stamp = digest(evidence)
     previous = latest_link(db, source)
-    return dict(evidence=evidence, stamp=stamp,
+    return dict(evidence=evidence, stamp=stamp, amounts=amounts,
                 approval=digest([stamp, previous["id"] if previous else None]))
 
 
@@ -315,6 +325,36 @@ def withdraw_link(db, batch, source, target, reason, operation, actor):
          datetime.now(timezone.utc).isoformat()))
 
 
+def settlement_native_context(db, review, source, amounts):
+    """Join two existing explicit approvals; do not post another cash movement."""
+    from hq_statement_native import latest, native, evidence
+    from hq_finance_splits import active as split_active
+    event = next((e for e in review["events"] if e["transaction_id"] == source), None)
+    if event is None or review["statement"]["withdrawal_reason"] is not None:
+        return dict(status="Statement unavailable", current=False)
+    row = latest(db, event["evidence_id"])
+    if not row or row["state"] != "linked":
+        return dict(status="Native deposit comparison required", current=False)
+    record = native(db, row["native_id"])
+    result = dict(native_id=row["native_id"], current=False)
+    try:
+        if (row["batch"] != review["statement"]["id"]
+                or evidence(review,event,record) != json.loads(row["evidence"])["data"]):
+            raise ValueError("Native comparison changed.")
+        assignment = record.get("account_assignment") or {}
+        if (assignment.get("account_ref") != event["account_ref"]
+                or assignment.get("transaction_revision") != record["revision"]):
+            return dict(result, status="Current explicit account attribution required")
+        if (not record["reviewed"] or record["category"] != "settlement"
+                or split_active(db,record["id"])):
+            return dict(result, status="Review native deposit as settlement, not gross customer income")
+        if record["amount"] != amounts["net"]:
+            raise ValueError("Net deposit changed.")
+    except (ValueError,TypeError,KeyError,OverflowError):
+        return dict(result,status="Native comparison changed; review again")
+    return dict(result,status="Current owner-reviewed net deposit agreement",current=True)
+
+
 def link_history(db, batch, review):
     # Preserve access to every current link, even after many historical edits.
     rows = db.execute("""SELECT e.*, NOT EXISTS
@@ -335,7 +375,11 @@ def link_history(db, batch, review):
         item["current_agreement"] = False
         if item["active"]:
             try:
-                item["current_agreement"] = link_preview(db,batch,item["source_id"],review)["stamp"] == item["manifest"]
+                current = link_preview(db,batch,item["source_id"],review)
+                item["current_agreement"] = current["stamp"] == item["manifest"]
+                if item["current_agreement"]:
+                    item["amounts"] = current["amounts"]
+                    item["native_context"] = settlement_native_context(db,review,item["source_id"],current["amounts"])
             except (ValueError,TypeError,KeyError,OverflowError):
                 pass
         item["operation"] = secrets.token_hex(16)
@@ -360,6 +404,10 @@ def register(bp):
             with closing(connect()) as db, db:
                 schema(db)
                 link_schema(db)
+                from hq_statement_native import schema as native_schema
+                from hq_finance_splits import tables as split_tables
+                native_schema(db)
+                split_tables(db)
                 db.commit()
                 db.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
                 if request.method == "POST":

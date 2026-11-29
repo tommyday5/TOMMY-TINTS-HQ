@@ -10,7 +10,8 @@ finance=Blueprint('native_finance',__name__)
 CATEGORIES=('unclassified','customer_income','materials','fuel','insurance','rent_utilities','equipment','subscriptions','vehicle','director_drawings','director_repayment','internal_transfer','loan','creditor_payment','other')
 # Explicit new categories only: legacy ambiguous classifications are never reinterpreted.
 EXPLICIT_DIRECTIONS={'director_funding':1,'external_funding':1,'loan_repayment':-1,
-                     'non_trading_refund':1,'customer_refund':-1,'director_loan_repayment':-1}
+                     'non_trading_refund':1,'customer_refund':-1,'director_loan_repayment':-1,
+                     'settlement':1,'processor_fee':-1}
 CATEGORIES += tuple(EXPLICIT_DIRECTIONS)
 
 def validate_explicit_direction(category, amount):
