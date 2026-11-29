@@ -76,6 +76,13 @@ def _db():
         amount_pence INTEGER CHECK(amount_pence BETWEEN 1 AND 100000000),
         PRIMARY KEY(work_id,position), UNIQUE(work_id,service)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_service_quote_responses (
+        request_id TEXT NOT NULL REFERENCES hq_service_quote_requests(id),
+        quote_revision INTEGER NOT NULL, customer_id TEXT NOT NULL REFERENCES hq_customers(id),
+        amount_pence INTEGER NOT NULL, public_note TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK(decision IN ('accepted','declined')),
+        created_at TEXT NOT NULL, PRIMARY KEY(request_id,quote_revision)
+    )""")
     return db
 
 
@@ -249,6 +256,45 @@ def review_request(ident, revision, status, approved_pounds, public_note, actor=
 
 
 
+def respond_to_service_quote(customer_id, ident, revision, decision):
+    """Record the customer's response to exactly one reviewed enquiry revision.
+    This is not a job approval, booking or payment.
+    """
+    _id(customer_id, "customer")
+    _id(ident, "service request")
+    if type(revision) is not int or not 0 <= revision <= 100000000:
+        raise ValueError("Invalid quote revision")
+    if decision not in ("accepted", "declined"):
+        raise ValueError("Choose accept or decline")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT * FROM hq_service_quote_requests
+            WHERE id=? AND customer_id=?""", (ident, customer_id)).fetchone()
+        if not row:
+            raise LookupError("Service request not found")
+        if row["revision"] != revision or row["status"] != "quoted" or row["approved_total_pence"] is None:
+            raise ValueError("Quote changed; reload and review the current price")
+        if not db.execute("SELECT 1 FROM hq_vehicles WHERE id=? AND customer_id=?",
+                          (row["vehicle_id"], customer_id)).fetchone():
+            raise ValueError("Vehicle ownership has changed; contact Tommy Tints")
+        existing = db.execute("""SELECT decision FROM hq_service_quote_responses
+            WHERE request_id=? AND quote_revision=?""", (ident, revision)).fetchone()
+        if existing:
+            if existing["decision"] == decision:
+                return  # Exact replay.
+            raise ValueError("Response already saved; contact Tommy Tints to request a new quote")
+        if db.execute("SELECT 1 FROM hq_service_quote_work_links WHERE request_id=?",
+                      (ident,)).fetchone():
+            raise ValueError("A native quote already exists; contact Tommy Tints to review its current terms")
+        now = _now()
+        db.execute("""INSERT INTO hq_service_quote_responses VALUES (?,?,?,?,?,?,?)""",
+                   (ident, revision, customer_id, row["approved_total_pence"],
+                    row["public_note"], decision, now))
+        db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
+                   (uuid.uuid4().hex, ident, revision, "customer_" + decision,
+                    customer_id, now))
+
+
 def convert_approved_service_quote(ident, revision, confirmed_tier, actor="owner"):
     """Explicit owner action; canonical IDs, no J number, booking or payment."""
     _id(ident, "service request")
@@ -276,6 +322,10 @@ def convert_approved_service_quote(ident, revision, confirmed_tier, actor="owner
             raise ValueError("Save an owner-reviewed quoted price before creating an HQ quote")
         if not 1 <= row["approved_total_pence"] <= 100000000:
             raise ValueError("Invalid owner-approved price")
+        response = db.execute("""SELECT decision FROM hq_service_quote_responses
+            WHERE request_id=? AND quote_revision=?""", (ident, revision)).fetchone()
+        if response and response["decision"] == "declined":
+            raise ValueError("Customer declined this quote revision; review new terms before conversion")
         services = json.loads(row["services_json"])
         if (not isinstance(services, list) or not 1 <= len(services) <= 5
                 or any(not isinstance(item, str) or item not in SERVICES for item in services)
@@ -454,7 +504,9 @@ def customer_requests(customer_id):
     _id(customer_id, "customer")
     with _db() as db:
         rows = db.execute("""SELECT q.id,q.requested_tier,q.services_json,q.status,
-            q.approved_total_pence,q.public_note,q.created_at,v.make,v.model,v.registration,
+            q.approved_total_pence,q.public_note,q.created_at,q.revision,v.make,v.model,v.registration,
+            r.decision AS customer_decision,r.created_at AS response_at,
+            l.work_id IS NOT NULL AS already_linked,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
                 THEN w.status ELSE NULL END AS linked_status,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
@@ -462,6 +514,8 @@ def customer_requests(customer_id):
             FROM hq_service_quote_requests q JOIN hq_vehicles v ON v.id=q.vehicle_id
             LEFT JOIN hq_service_quote_work_links l ON l.request_id=q.id
             LEFT JOIN hq_work_records w ON w.id=l.work_id
+            LEFT JOIN hq_service_quote_responses r ON r.request_id=q.id
+                AND r.quote_revision=q.revision AND r.customer_id=q.customer_id
             WHERE q.customer_id=? ORDER BY q.created_at DESC,q.id DESC LIMIT 100""",
             (customer_id,)).fetchall()
         result = []
@@ -489,12 +543,17 @@ def owner_requests():
     with _db() as db:
         rows = db.execute("""SELECT q.*,c.name AS customer_name,
             v.make,v.model,v.registration,l.work_id AS linked_work_id,
-            l.customer_tier AS confirmed_tier,w.status AS linked_work_status
+            l.customer_tier AS confirmed_tier,w.status AS linked_work_status,
+            r.decision AS customer_decision,r.created_at AS response_at,
+            (SELECT count(*) FROM hq_service_quote_responses h
+                WHERE h.request_id=q.id AND h.quote_revision<>q.revision) AS prior_response_count
             FROM hq_service_quote_requests q
             JOIN hq_customers c ON c.id=q.customer_id
             JOIN hq_vehicles v ON v.id=q.vehicle_id
             LEFT JOIN hq_service_quote_work_links l ON l.request_id=q.id
             LEFT JOIN hq_work_records w ON w.id=l.work_id
+            LEFT JOIN hq_service_quote_responses r ON r.request_id=q.id
+                AND r.quote_revision=q.revision AND r.customer_id=q.customer_id
             ORDER BY q.created_at DESC,q.id DESC LIMIT 100""").fetchall()
         return [{**dict(r), "services": json.loads(r["services_json"]),
                  "owner_prices": json.loads(r["owner_prices_json"])} for r in rows]
@@ -576,14 +635,32 @@ def customer_catalogue():
         abort(503)
 
 
-@service_quotes.get("/customer/service-enquiries")
+@service_quotes.route("/customer/service-enquiries", methods=["GET", "POST"])
 def customer_index():
     ident = active_customer()
     if not ident:
         return redirect("/customer/login")
+    error = None
+    if request.method == "POST":
+        _csrf("customer_portal_csrf")
+        revision = request.form.get("revision", "")
+        if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", revision):
+            abort(400)
+        try:
+            respond_to_service_quote(ident, request.form.get("request_id"), int(revision),
+                                     request.form.get("decision"))
+            return redirect("/customer/service-enquiries?responded=1", code=303)
+        except LookupError:
+            abort(404)
+        except ValueError as exc:
+            error = str(exc)
+        except (sqlite3.Error, OSError, RuntimeError):
+            current_app.logger.exception("Customer quote response unavailable")
+            abort(503)
     try:
         return render_template("customer_service_enquiries.html",
-                               enquiries=customer_requests(ident))
+                               enquiries=customer_requests(ident),
+                               csrf=session.get("customer_portal_csrf"), error=error), (409 if error else 200)
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.exception("Customer service requests unavailable")
         abort(503)

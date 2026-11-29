@@ -3,12 +3,21 @@
 <h1>My service quote enquiries</h1>
 <p>Private requests for your verified HQ customer account only. Owner-reviewed quotes are not confirmed jobs, bookings, invoices or payments.</p>
 {% if request.args.get('saved') %}<p role="status">Request saved. Tommy Tints must review it before confirming any price or booking.</p>{% endif %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if request.args.get('responded') %}<p role="status">Quote response saved. No job, appointment or payment has been confirmed.</p>{% endif %}
 {% for e in enquiries %}<article>
 <h2>{{ e.status|title }} · {{ e.created_at[:10] }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration or 'Registration not recorded' }}</p>
 <p>Reference <code>{{ e.id }}</code> · {{ e.requested_tier|title }} requested (not verified)</p>
 <ul>{% for s in e.services %}<li>{{ s }}</li>{% endfor %}</ul>
 {% if e.status == 'quoted' and e.approved_total_pence is not none %}
 <p><strong>Owner-reviewed quote: £{{ '%.2f'|format(e.approved_total_pence/100) }}</strong></p><p>{{ e.public_note }}</p>
+{% if e.customer_decision %}
+<p><strong>Your response to this quote: {{ e.customer_decision|title }}</strong> · {{ e.response_at[:10] }}. Applies only to the reviewed amount and note above, not any later changes.</p>
+{% elif not e.already_linked %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ e.revision }}">
+<p>Accept to tell Tommy Tints you wish to proceed at this reviewed price, or decline if you do not. The owner must separately confirm the work and any appointment. No payment is taken.</p>
+<button name="decision" value="accepted" type="submit">Accept reviewed quote</button> <button name="decision" value="declined" type="submit">Decline reviewed quote</button></form>
+{% else %}<p>No online response recorded for this enquiry. Contact Tommy Tints to review the current native quote.</p>{% endif %}
 {% else %}<p>Price requires owner review. No payment has been taken.</p>{% endif %}
 {% if e.approved_lines %}
 <p><a href="/customer/service-enquiries/{{ e.id }}/quote.pdf">Download approved quote PDF</a> · Private, for your verified account only.</p>
