@@ -10,7 +10,7 @@
 <p>Reference <code>{{ e.id }}</code> · {{ e.requested_tier|title }} requested (not verified)</p>
 <ul>{% for s in e.services %}<li>{{ s }}</li>{% endfor %}</ul>
 {% if e.status == 'quoted' and e.approved_total_pence is not none %}
-<p><strong>Owner-reviewed quote: £{{ '%.2f'|format(e.approved_total_pence/100) }}</strong></p><p>{{ e.public_note }}</p>
+<p><strong>{% if e.native_publication %}Original enquiry quote (historical): £{% else %}Owner-reviewed quote: £{% endif %}{{ '%.2f'|format(e.approved_total_pence/100) }}</strong></p><p>{{ e.public_note }}</p>
 {% if e.customer_decision %}
 <p><strong>Your response to this quote: {{ e.customer_decision|title }}</strong> · {{ e.response_at[:10] }}. Applies only to the reviewed amount and note above, not any later changes.</p>
 {% elif not e.already_linked %}
