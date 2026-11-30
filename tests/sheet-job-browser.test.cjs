@@ -129,3 +129,44 @@ test('missing fields, formula errors and unsafe native identities do not produce
   }
   assert.deepEqual(rowDetails({...sheetRow(37), worksheet:{reference_only:true}}).figures, {});
 });
+
+test('trade history finds spelling variants and totals only eligible reviewed rows', () => {
+  const doc = mockSheetDocument();
+  const get = id => doc.getElementById(id);
+  const row = (n, customer, status, price, duplicate = false) => ({
+    ...sheetRow(n, customer), status, worksheet: {quoted_price_pence: price}, duplicate_reference: duplicate
+  });
+  const rows = [
+    row(5, 'Trade Motor', 'Awaiting Payment', 18000),
+    row(6, 'Alex — Trade Motors', 'Awaiting Payment', 35000),
+    row(7, 'TRADE MOTOR', 'Paid', 11000),
+    row(8, 'Trade Motors', 'Declined', 42000),
+    row(9, 'Trade Motors', 'Booked', 22000),
+    row(10, 'Trade Motors', 'Awaiting Payment', null),
+    row(11, 'Trade Motors', 'Awaiting Payment', 99999, true),
+    row(12, 'Trade Motors', 'Completed', 5000),
+    row(13, 'Other Garage', 'Awaiting Payment', 20000)
+  ];
+  const search = get('sheetJobsSearch');
+  search.value = 'Trade Motors';
+  const ui = mount(doc);
+  ui.show(rows);
+  assert.equal(get('sheetJobsCount').textContent, '8 sheet jobs');
+  assert.match(get('sheetAwaitingPrices').textContent, /£530\.00.*2 priced.*Excluded 2/);
+  const boxes = [];
+  for (const detail of get('sheetJobsResults').children) {
+    detail.open = true;
+    detail.handlers.toggle();
+    boxes.push(...descendants(detail).filter(el => el.type === 'checkbox'));
+  }
+  assert.equal(boxes.length, 3);
+  for (const box of [boxes[0], boxes[2]]) {
+    box.checked = true;
+    box.handlers.change();
+  }
+  assert.equal(get('sheetSelectedPrices').textContent, 'Selected jobs: 2 · £230.00');
+  search.value = 'Other Garage';
+  search.handlers.input();
+  assert.equal(get('sheetSelectedPrices').textContent, 'Selected jobs: 0 · £0.00');
+  assert.match(get('sheetAwaitingPrices').textContent, /£200\.00/);
+});
