@@ -1282,3 +1282,7 @@ register_staff_allocation(native_work)
 # Private workshop physical material inventory, separate from job costing.
 from hq_workshop_stock import register as register_workshop_stock
 register_workshop_stock(native_work)
+
+# Private versioned worksheet-equivalent price resolution scenarios.
+from hq_price_resolution import register as register_price_resolution
+register_price_resolution(native_work)
