@@ -9,7 +9,9 @@
       const fields = [row.job_id, row.customer_label, row.vehicle_label, row.status, ...(row.services || [])]
         .map(value => String(value || '').toLowerCase());
       fields.push(String(row.vehicle_label || '').toLowerCase().replace(/\s+/g, ''));
-      return terms.every(term => fields.some(field => field.includes(term)));
+      const customerWords = String(row.customer_label || '').toLowerCase().split(/[^a-z0-9]+/);
+      return terms.every(term => fields.some(field => field.includes(term)) ||
+        (term === 'motors' && customerWords.includes('motor')));
     }).sort((left, right) => left.sheet_row - right.sheet_row);
   }
 
@@ -58,6 +60,15 @@
     let entries = [];
     let shown = 0;
     let onlyMatch = null;
+
+    const selectedRows = new Map();
+    const eligible = row => !row.duplicate_reference && Number.isSafeInteger(row.worksheet?.quoted_price_pence) &&
+      row.worksheet.quoted_price_pence >= 0 && /^(awaiting payment|completed)$/i.test((row.status || '').trim());
+    function showSelected() {
+      let total = 0;
+      for (const amount of selectedRows.values()) total += amount;
+      get('sheetSelectedPrices').textContent = 'Selected jobs: ' + selectedRows.size + ' · ' + money(total);
+    }
 
     function element(tag, content) {
       const el = doc.createElement(tag);
@@ -131,6 +142,20 @@
         body.className = 'sheet-job-body';
         if (row.worksheet && row.worksheet.job_date) body.append(element('p', 'Job date · ' + row.worksheet.job_date));
         if (row.duplicate_reference) body.append(element('p', 'This job number also appears on another worksheet row.'));
+        if (query.value.trim() && eligible(row)) {
+          const label = element('label', '');
+          label.className = 'sheet-total-choice';
+          const box = element('input', '');
+          box.type = 'checkbox';
+          box.checked = selectedRows.has(row.sheet_row);
+          box.addEventListener('change', () => {
+            if (box.checked) selectedRows.set(row.sheet_row, row.worksheet.quoted_price_pence);
+            else selectedRows.delete(row.sheet_row);
+            showSelected();
+          });
+          label.append(box, element('span', 'Include ' + money(row.worksheet.quoted_price_pence) + ' in selected total'));
+          body.append(label);
+        }
         jobFigures(body, row.worksheet);
         const actions = element('div', '');
         actions.className = 'sheet-job-actions';
@@ -179,6 +204,14 @@
 
     function refresh() {
       const rows = matchingRows(jobs, query.value);
+      get('sheetJobTotals').hidden = !rows.length || !query.value.trim();
+      const awaiting = rows.filter(row => (row.status || '').trim().toLowerCase() === 'awaiting payment');
+      const priced = awaiting.filter(eligible);
+      const sum = priced.reduce((total, row) => total + row.worksheet.quoted_price_pence, 0);
+      get('sheetAwaitingPrices').textContent = !awaiting.length ? 'No matching rows marked awaiting payment.' :
+        'Quoted on rows marked awaiting payment: ' + (priced.length ? money(sum) : 'unavailable') + ' (' + priced.length + ' priced).' +
+        (priced.length < awaiting.length ? ' Excluded ' + (awaiting.length - priced.length) + ' with a missing price or duplicate reference.' : '');
+      showSelected();
       onlyMatch = query.value.trim() && rows.length === 1 ? rows[0] : null;
       counter.textContent = rows.length ? rows.length + (rows.length === 1 ? ' sheet job' : ' sheet jobs') : 'No matching sheet jobs.';
       entries = view.value === 'customer' ? customerGroups(rows) : rows;
@@ -187,16 +220,18 @@
       appendPage();
     }
 
-    query.addEventListener('input', refresh);
+    query.addEventListener('input', () => { selectedRows.clear(); refresh(); });
     view.addEventListener('change', refresh);
     more.addEventListener('click', appendPage);
     return {
       show(data) {
+        selectedRows.clear();
         jobs = data;
         browser.hidden = false;
         refresh();
       },
       clear() {
+        selectedRows.clear();
         jobs = {};
         entries = [];
         results.replaceChildren();

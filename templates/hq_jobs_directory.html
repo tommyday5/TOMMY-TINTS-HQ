@@ -42,6 +42,9 @@
         </a>
         {% endif %}
       </div>
+      {% if selected and group_by == 'customer' and group_label %}
+      <p><a class="jobs-btn jobs-sheets" href="{{ url_for('home', page='jobs', source='sheets', sheet_q=group_label) }}">Find and total older jobs for {{ group_label }}</a></p>
+      {% endif %}
       {% if not selected %}
       <nav class="jobs-switch" aria-label="Group jobs by">
         {% for mode, caption in [('customer', 'By customer'), ('vehicle', 'By vehicle'), ('status', 'By status')] %}
