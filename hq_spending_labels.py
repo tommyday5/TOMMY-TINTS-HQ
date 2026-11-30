@@ -28,17 +28,25 @@ class PayeeRule:
     high_confidence: bool
 
 
+def _text_cells(row):
+    if not isinstance(row, list) or any(cell is not None and not isinstance(cell, str) for cell in row):
+        raise ValueError("Unexpected spending rule cell")
+    cells = [cell or "" for cell in row]
+    while cells and not cells[-1]:
+        cells.pop()
+    return cells
+
+
 def parse_rules(payload):
     """Read the titled table: alias, label, note, group, detail type, confidence."""
     if not isinstance(payload, dict) or payload.get("range") != RULE_RANGE:
         raise ValueError("Unexpected spending rule range")
     rows = payload.get("values")
-    if not isinstance(rows, list) or not rows or rows[0] != [TITLE] or len(rows) >= 251:
+    if not isinstance(rows, list) or not rows or _text_cells(rows[0]) != [TITLE] or len(rows) >= 251:
         raise ValueError("Spending rule layout or range needs review")
     rules = []
-    for row in rows[1:]:
-        if not isinstance(row, list) or not all(isinstance(cell, str) for cell in row):
-            raise ValueError("Unexpected spending rule cell")
+    for raw_row in rows[1:]:
+        row = _text_cells(raw_row)
         if len(row) > 6 or any(len(cell) > 500 for cell in row):
             raise ValueError("Unexpected spending rule layout")
         alias, label, note, group, detail_type, confidence = (row + [""] * 6)[:6]
