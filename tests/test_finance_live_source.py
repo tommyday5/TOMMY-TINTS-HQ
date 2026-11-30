@@ -25,9 +25,49 @@ class FinanceLiveTests(unittest.TestCase):
   from customer_request_store import connect
   from hq_finance_live_source import tables,get_source
   with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d),app.app_context():
-   stamp=datetime.now(timezone.utc).isoformat();data=dict(entries=[],jobs=[],finance={'metrics':[]},refreshed=stamp,latest='2026-11-30')
+   stamp=datetime.now(timezone.utc).isoformat();data=dict(entries=[],jobs=[],job_coverage_version=1,finance={'metrics':[]},refreshed=stamp,latest='2026-11-30')
    with connect() as db:
     tables(db);db.execute('INSERT INTO finance_live_source_snapshot VALUES(1,?,?)',(json.dumps(data),stamp))
    with patch.dict(app.extensions,hq_sheets_connection=lambda:None):
     self.assertIsNone(get_source()['error'])
     failed=get_source(force=True);self.assertIsNotNone(failed['error']);self.assertEqual(failed['latest'],'2026-11-30');self.assertEqual(failed['refreshed'],stamp)
+
+ def test_uk_text_dates_and_excluded_job_coverage(self):
+  from hq_finance_live_source import source_job_day
+  self.assertEqual(source_job_day('25/06/2026'),'2026-06-25')
+  self.assertEqual(source_job_day('2026-06-25'),'2026-06-25')
+  self.assertIsNone(source_job_day('26/062026'))
+  self.assertIsNone(source_job_day('31/02/2026'))
+  self.assertIsNone(source_job_day(float('nan')))
+  header=['Job ID','Date','Customer','Customer Type','Vehicle/Reg','Service 1']+['']*10+['Quoted Price','Status']
+  def row(ref,day,price,status='Completed'):
+   return [ref,day,'Synthetic','Trade','Car','Paint']+['']*10+[price,status]
+  with patch('hq_finance_live_source.requests.get') as get:
+   get.return_value.json.return_value={'values':[header,row('TEST-1','25/06/2026',120),row('TEST-2','26/062026',100),row('TEST-3','26/06/2026',''),row('TEST-4','27/05/2026',''),row('TEST-5','26/06/2026',50,'Quoted'),row('TEST-6','26/06/2026',0)]}
+   records=jobs('synthetic')
+  result=summarise(dict(jobs=records,job_coverage_version=1),'2026-06-01','2026-06-30')
+  self.assertTrue(result['job_coverage_known'])
+  self.assertEqual(result['job_included'],2)
+  self.assertEqual(result['job_undated'],1)
+  self.assertEqual(result['job_invalid_period'],1)
+  self.assertEqual(result['services'],[('Paint',12000)])
+  self.assertEqual(result['tiers'],[('Trade',12000)])
+  self.assertEqual([j['ref'] for j in result['job_excluded']],['TEST-2','TEST-3'])
+  self.assertFalse(summarise(dict(jobs=[]),'2026-06-01','2026-06-30')['job_coverage_known'])
+
+ def test_old_cache_requires_refresh_and_is_explicitly_unverified_on_failure(self):
+  import tempfile,os,json
+  from datetime import datetime,timezone
+  from app import app
+  from customer_request_store import connect
+  from hq_finance_live_source import tables,get_source
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d),app.app_context():
+   stamp=datetime.now(timezone.utc).isoformat()
+   data=dict(entries=[],jobs=[],finance={},refreshed=stamp,latest=None)
+   with connect() as db:
+    tables(db);db.execute('INSERT INTO finance_live_source_snapshot VALUES(1,?,?)',(json.dumps(data),stamp))
+   with patch.dict(app.extensions,hq_sheets_connection=lambda:None):
+    failed=get_source()
+    self.assertIsNotNone(failed['error'])
+    self.assertEqual(failed['refreshed'],stamp)
+    self.assertFalse(summarise(failed,'2026-06-01','2026-06-30')['job_coverage_known'])

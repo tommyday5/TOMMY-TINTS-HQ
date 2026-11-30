@@ -32,3 +32,44 @@ class MoneyVisualTests(unittest.TestCase):
    p=prepare(csv,mapping,'synthetic','2026-11-01','2026-11-30',1000,1400);batch=save(p,p['stamp'],'owner')
    r=report('2026-11-01','2026-11-30');self.assertEqual(r['bank_in'],500);self.assertEqual(r['bank_out'],100);self.assertEqual(r['income'],0);self.assertEqual(r['balances'][0]['balance'],1400)
    withdraw(batch,'synthetic','owner');r=report('2026-11-01','2026-11-30');self.assertFalse(r['coverage']);self.assertEqual(r['bank_in'],0)
+
+
+class ConnectedMoneyVisualTests(unittest.TestCase):
+    def test_feed_cards_and_categories_appear_once_and_zero_value_job_renders(self):
+        day = '2024-11-15'
+        entry = dict(day=day, kind='Bank transfer', name='Synthetic supplier')
+        source = dict(
+            refreshed=day, latest=day, error=None, job_coverage_version=1,
+            finance=dict(metrics=[dict(key='bank', source='Test workbook', pence=10320)],
+                         bank_data_date=day, stale=False, bank_status='Available'),
+            entries=[
+                dict(entry, category='Income', pence=10050),
+                dict(entry, category='Materials', pence=-10232),
+                dict(entry, name='Tommy Day', category='Transfers', pence=-2113),
+                dict(entry, kind='Pot transfer', category='Savings', pence=-3000),
+            ],
+            jobs=[dict(ref='TEST-ZERO', day=day, tier='Trade', service='Test repair', pence=0)],
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, HQ_DATA_DIR=directory, HQ_SESSION_SECRET='test',
+            GOOGLE_CLIENT_ID='test', GOOGLE_CLIENT_SECRET='test',
+            HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid',
+        ), app.app_context(), patch('hq_finance_live_source.get_source', return_value=source):
+            client = app.test_client()
+            with client.session_transaction() as session, auth_db() as db:
+                session.update(hq_sid=issue_session(db, 'owner'), csrf='test', google_sub='owner')
+            page = client.get('/hq/finance/visual?period=custom&start=2024-11-01&end=2024-11-30')
+
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        for amount in ('£103.20', '£100.50', '£123.45', '−£22.95', '£21.13'):
+            with self.subTest(amount=amount):
+                self.assertEqual(html.count(f'<div class="value">{amount}</div>'), 1)
+        self.assertEqual(html.count('<p>Materials · £102.32</p>'), 1)
+        self.assertEqual(html.count('<h3>Transfers labelled Tommy Day</h3>'), 1)
+        self.assertIn('1 source job included in this period', html)
+        self.assertIn('<p>Test repair · £0.00</p>', html)
+        self.assertIn('<p>Trade · £0.00</p>', html)
+        self.assertIn('class="fill gold" style="--width:0%"', html)
+        self.assertIn('href="/hq/finance/monzo-invoice-match"', html)
+        self.assertIn('href="/hq/finance/receipt-statement-links"', html)

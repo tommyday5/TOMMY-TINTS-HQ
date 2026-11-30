@@ -1,8 +1,93 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Money overview · Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"><style>main{max-width:1100px;margin:auto}.hero{background:radial-gradient(at top right,#79152755,transparent),#15161b;border:1px solid #795057}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}.value{font-size:32px;color:#ffe085;font-variant-numeric:tabular-nums}.muted{color:#beb8c1;font-size:14px}.bar{height:14px;border-radius:12px;background:#303039;margin:8px 0 18px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,#a51125,#ff344c);width:var(--width)}.gold{background:linear-gradient(90deg,#a87c17,#ffda55)}nav{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0}nav a{border:1px solid #59444b;padding:12px;border-radius:12px}label{display:inline-block;margin:8px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px 5px;border-bottom:1px solid #494047}p{line-height:1.6}summary{cursor:pointer;padding:14px}button{min-height:48px}input,select{max-width:100%}</style></head><body><main><header><img src="/static/company-logo-header.webp" alt="Tommy Tints"><a href="/">HQ</a></header><h1>Your money, clearly</h1><nav><a href="/hq/finance/command">Edit finances &amp; reconcile transactions</a><a href="/hq/finance/statement-evidence">Import / review bank statements</a><a href="/hq/finance/receivables">Customer balances</a><a href="/hq/finance/provider-receipt-month">Card payments &amp; fees</a></nav>
 <form><label>Period<select name="period"><option value="month" {% if mode=='month' %}selected{% endif %}>This calendar month</option>{% for n,label in [('30','Rolling 30 days'),('90','Rolling 90 days'),('180','Rolling 180 days'),('custom','Custom dates')] %}<option value="{{ n }}" {% if mode==n %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><label>From<input type="date" name="start" value="{{ start }}" max="{{ today }}"></label><label>To<input type="date" name="end" value="{{ end }}" max="{{ today }}"></label><button>Show period</button></form><p>{{ start }} to {{ end }} inclusive · private owner overview</p>
 {% macro money(n) %}£{{ '{:,.2f}'.format(n/100) }}{% endmacro %}
-<article class="hero"><h2>Connected Monzo spreadsheet</h2><form method="post"><input type="hidden" name="csrf" value="{{ session.get('csrf','') }}"><button>Refresh connected transactions &amp; balance</button></form>{% if source.error %}<p role="alert">{{ source.error }}</p>{% endif %}{% if source.refreshed %}<p>Last successful HQ refresh: {{ source.refreshed }} · latest source transaction: {{ source.latest }}</p><p>Read-only Monzo auto-export via the existing HQ workbook. No direct bank balance API. Refresh is cached for five minutes; dates and coverage remain visible.</p><h3>Selected-period bank movements · excluding pot transfers</h3><div class="cards"><article><h3>Money in</h3><div class="value">{{ money(live.incoming) }}</div></article><article><h3>Money out</h3><div class="value">{{ money(live.outgoing) }}</div></article><article><h3>Transfers labelled Tommy Day</h3><div class="value">{{ money(live.owner) }}</div><small>{{ live.owner_count }} outgoing entries; recipient label only, not confirmed salary/drawings.</small></article></div><p>{{ live.external }} non-pot movements · {{ live.pots }} pot movements excluded. Loans, other transfers and refunds may remain in money in/out; these are not trading revenue or profit.</p><h3>Source spending categories</h3>{% for cat,value in live.spending %}<p>{{ cat }} · {{ money(value) }}</p><div class="bar" role="img" aria-label="{{ cat }}: {{ money(value) }}"><div class="fill" style="--width:{{ 100*value/(live.spending[0][1] or 1) }}%"></div></div>{% else %}<p>No source outgoings in the selected period.</p>{% endfor %}<p class="muted">Categories are from Monzo or retained Sheets overrides, not an independent bank reconciliation. Each movement is counted once; no native transaction totals are added.</p><div class="cards">{% for m in source.finance.metrics if m.key=='bank' %}<article><h3>Spreadsheet rolled-forward balance</h3><div class="value">{{ money(m.pence) if m.pence is not none else 'Unknown' }}</div><p>{{ m.source }} · {{ source.finance.bank_data_date }} · {{ 'Stale / needs review' if source.finance.stale or source.error else source.finance.bank_status }}</p></article>{% endfor %}<article><h3>Feed money in</h3><div class="value">{{ money(live.incoming) }}</div><small>All non-pot inflows, not trading revenue</small></article><article><h3>Feed money out</h3><div class="value">{{ money(live.outgoing) }}</div><small>All non-pot outflows</small></article><article><h3>Transfers labelled Tommy Day</h3><div class="value">{{ money(live.owner) }}</div><small>{{ live.owner_count }} outgoing records. Review whether pay, reimbursement or loan repayment.</small></article></div><p>{{ live.external }} non-pot movements; {{ live.pots }} pot movements excluded from these totals. Does not include native/manual entries a second time.</p><h3>Where the money went · feed classifications</h3>{% set maxcost=live.spending[0][1] if live.spending else 1 %}{% for cat,value in live.spending %}<p>{{ cat }} · {{ money(value) }}</p><div class="bar" role="img" aria-label="{{ cat }} {{ money(value) }}"><div class="fill" style="--width:{{ 100*value/maxcost }}%"></div></div>{% else %}<p>No outgoing source rows in this period. Check coverage dates.</p>{% endfor %}<p>Categories are inherited from Monzo / saved Sheets overrides, not bank-verified accounting.</p><h3>Completed job value by service</h3><p>Existing Sheets Jobs values, filtered by the recorded job date and Paid/Completed status. Not bank receipts. A multi-service job is counted once under its primary service; no invented split.</p>{% set maxjob=live.services[0][1] if live.services else 1 %}{% for cat,value in live.services %}<p>{{ cat }} · {{ money(value) }}</p><div class="bar" role="img" aria-label="{{ cat }} {{ money(value) }}"><div class="fill gold" style="--width:{{ 100*value/maxjob }}%"></div></div>{% else %}<p>No completed source job values for this period.</p>{% endfor %}<p class="muted">Source job date and recorded Paid/Completed status, not receipt dates. Full job value is assigned once to its first service; multi-service prices are not invented or split. These source charts remain separate from native job records.</p><h3>Retail / Trade · completed job value</h3>{% for cat,value in live.tiers %}<p>{{ cat }} · {{ money(value) }}</p>{% endfor %}<a href="/hq/finance/monzo-classifications">Review source classifications</a>{% else %}<p>Source has not yet been read successfully by HQ. Your existing Sheets connection is required; no live figures are invented.</p>{% endif %}</article><article class="hero"><h2>Reported balance &amp; upcoming pressure</h2><div class="value">{{ money(native.plan.balance) if native.plan.balance is not none else 'Balance not recorded' }}</div><p>Owner-entered balance · {{ native.plan.balance_date or 'date unknown' }} · not live banking.</p><p>Next 30 days' recorded unpaid commitments: <strong>{{ money(native.forecast.planned_pence) if native.forecast.planned_pence is not none else 'Unknown' }}</strong></p><p>After these commitments: <strong>{{ money(native.forecast.estimate_pence) if native.forecast.estimate_pence is not none else 'Not determinable' }}</strong></p>{% if native.forecast.reason %}<p>{{ native.forecast.reason }}</p>{% endif %}<a href="/hq/finance/command">Update balance / bills</a><p>Balance snapshot date: {{ native.plan.balance_date or 'Not recorded' }}</p><h3>Due in the next 7 days / overdue</h3>{% for b in upcoming %}<p><strong>{{ b.name }}</strong> · {{ b.due }} · {{ money(b.remaining if b.remaining is not none else b.amount) }}</p>{% else %}<p>No planned bills recorded for this window. This does not prove there are no bills due.</p>{% endfor %}<p class="muted">Expected customer payments and pending card settlements are not added to available cash. Unrecorded bills remain excluded.</p></article>
+<article class="hero">
+  <h2>Connected Monzo spreadsheet</h2>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ session.get('csrf','') }}">
+    <button>Refresh connected transactions &amp; balance</button>
+  </form>
+  {% if source.error %}<p role="alert">{{ source.error }}</p>{% endif %}
+  {% if source.refreshed %}
+    <p>Last successful HQ refresh: {{ source.refreshed }} · latest source transaction: {{ source.latest or 'No transactions available' }}</p>
+    <p>HQ reads the Monzo auto-export in your workbook. HQ reuses each snapshot for up to five minutes. Select Refresh to request the latest worksheet data.</p>
+    {% for m in source.finance.metrics if m.key=='bank' %}
+      <article>
+        <h3>Spreadsheet rolled-forward balance</h3>
+        <div class="value">{{ money(m.pence) if m.pence is not none else 'Unknown' }}</div>
+        <p>Estimated from the workbook. Check it against the balance shown by your bank.</p>
+        <p>{{ m.source }} · {{ source.finance.bank_data_date }} · {{ 'Stale / needs review' if source.finance.stale or source.error else source.finance.bank_status }}</p>
+      </article>
+    {% endfor %}
+    <h3>Selected-period bank movements · excluding pot transfers</h3>
+    <div class="cards">
+      <article><h3>Money in</h3><div class="value">{{ money(live.incoming) }}</div></article>
+      <article><h3>Money out</h3><div class="value">{{ money(live.outgoing) }}</div></article>
+      <article>
+        <h3>Net cash movement</h3>
+        {% set net = live.incoming - live.outgoing %}
+        <div class="value">{{ '−' if net < 0 else '' }}{{ money(net|abs) }}</div>
+      </article>
+      <article>
+        <h3>Transfers labelled Tommy Day</h3>
+        <div class="value">{{ money(live.owner) }}</div>
+        <small>{{ live.owner_count }} outgoing entries with this recipient label. Review these before classifying them as pay, reimbursements or loan repayments.</small>
+      </article>
+    </div>
+    <p>{{ live.external }} non-pot movements · {{ live.pots }} pot movements excluded. Borrowing, transfers and refunds affect net cash movement. Profit depends on trading income and costs.</p>
+    <h3>Source spending categories</h3>
+    {% for cat,value in live.spending %}
+      <p>{{ cat }} · {{ money(value) }}</p>
+      <div class="bar" role="img" aria-label="{{ cat }}: {{ money(value) }}">
+        <div class="fill" style="--width:{{ 100*value/live.spending[0][1] }}%"></div>
+      </div>
+    {% else %}
+      <p>No source outgoings in the selected period.</p>
+    {% endfor %}
+    <p class="muted">Categories come from Monzo or saved Sheets overrides. Each outgoing movement appears in one category.</p>
+    <h3>Completed job value by service</h3>
+    <p>Jobs marked Paid or Completed are grouped by their recorded job date. The full quoted price counts once under the first service on the job. Revenue received is tracked separately through matched payments.</p>
+    {% if not live.job_coverage_known %}
+      <p role="alert">Older source snapshot: completed-job coverage is unknown. Refresh before relying on these charts.</p>
+    {% else %}
+      <p>{{ live.job_included }} source {{ 'job' if live.job_included == 1 else 'jobs' }} included in this period.
+        {% if live.job_undated or live.job_invalid_period %}
+          Partial coverage: {{ live.job_undated }} Paid/Completed source jobs have missing or invalid dates across the scanned source and cannot be assigned to any period. {{ live.job_invalid_period }} dated jobs in this period have missing or invalid prices.
+        {% endif %}
+      </p>
+      {% if live.job_excluded %}
+        <details>
+          <summary>Review excluded source job references (up to 25)</summary>
+          <ul>{% for j in live.job_excluded %}<li>{{ j.ref }} · {{ j.issue or 'Source evidence needs review' }}</li>{% endfor %}</ul>
+          <p>Review the excluded references against the historical source.</p>
+        </details>
+      {% endif %}
+    {% endif %}
+    {% for cat,value in live.services %}
+      <p>{{ cat }} · {{ money(value) }}</p>
+      <div class="bar" role="img" aria-label="{{ cat }} {{ money(value) }}">
+        <div class="fill gold" style="--width:{{ 100*value/live.services[0][1] if live.services[0][1] else 0 }}%"></div>
+      </div>
+    {% else %}
+      <p>No completed source job values for this period.</p>
+    {% endfor %}
+    <h3>Retail / Trade · completed job value</h3>
+    {% for cat,value in live.tiers %}<p>{{ cat }} · {{ money(value) }}</p>{% endfor %}
+    <a href="/hq/finance/monzo-classifications">Review source classifications</a>
+  {% else %}
+    <p>Source has not yet been read successfully by HQ. Check the existing Sheets connection.</p>
+  {% endif %}
+</article>
+<article class="hero"><h2>Reported balance &amp; upcoming pressure</h2><div class="value">{{ money(native.plan.balance) if native.plan.balance is not none else 'Balance not recorded' }}</div><p>Owner-entered balance · {{ native.plan.balance_date or 'date unknown' }} · not live banking.</p><p>Next 30 days' recorded unpaid commitments: <strong>{{ money(native.forecast.planned_pence) if native.forecast.planned_pence is not none else 'Unknown' }}</strong></p><p>After these commitments: <strong>{{ money(native.forecast.estimate_pence) if native.forecast.estimate_pence is not none else 'Not determinable' }}</strong></p>{% if native.forecast.reason %}<p>{{ native.forecast.reason }}</p>{% endif %}<a href="/hq/finance/command">Update balance / bills</a><p>Balance snapshot date: {{ native.plan.balance_date or 'Not recorded' }}</p><h3>Due in the next 7 days / overdue</h3>{% for b in upcoming %}<p><strong>{{ b.name }}</strong> · {{ b.due }} · {{ money(b.remaining if b.remaining is not none else b.amount) }}</p>{% else %}<p>No planned bills recorded for this window. This does not prove there are no bills due.</p>{% endfor %}<p class="muted">Expected customer payments and pending card settlements are not added to available cash. Unrecorded bills remain excluded.</p></article>
 <h2>What passed through the bank?</h2><p class="muted">Saved statement exports only, validated against their recorded balances. This is not a live bank feed. All movements include transfers and borrowing; money in is not automatically sales.</p><div class="cards"><article><h3>Statement money in</h3><div class="value">{{ money(data.bank_in) if data.coverage else 'No statement data' }}</div></article><article><h3>Statement money out</h3><div class="value">{{ money(data.bank_out) if data.coverage else 'No statement data' }}</div></article><article><h3>Net statement movement</h3><div class="value">{{ money(data.bank_in-data.bank_out) if data.coverage else 'Unknown' }}</div><small>Not profit or current balance</small></article></div><details><summary>Statement coverage &amp; balances</summary>{% for b in data.balances %}<p>Account {{ b.account }} · closing {{ money(b.balance) }} on {{ b.date }}</p>{% else %}<p>No active retained statements for this period. Import an export before relying on cash-flow totals.</p>{% endfor %}{% for a,s,e in data.coverage %}<p>{{ a }}: {{ s }}–{{ e }}</p>{% endfor %}<p>Coverage can have gaps. Multiple accounts and transfers can inflate total movements; these totals are not trading revenue.</p></details>
 <h2>How HQ entries are classified</h2><p class="muted">{{ data.count }} active native entries in this period; {{ data.pending }} require classification/review. These are owner-entered records, shown separately from statements to prevent double-counting.</p><div class="cards"><article><h3>Reviewed customer income</h3><div class="value">{{ money(data.income) if data.count else 'No native data' }}</div><small>Reported classification, not bank-verified revenue</small></article><article><h3>Taken personally</h3><div class="value">{{ money(data.drawings) if data.count else 'Unknown' }}</div><small>Reviewed director drawings only; repayments remain separate</small></article><article><h3>Introduced by you</h3><div class="value">{{ money(data.funding) if data.count else 'Unknown' }}</div><small>Director funding, excluded from customer income</small></article></div>
 <div class="cards"><article><h2>Where money went</h2>{% set largest=data.spending[0][1] if data.spending else 1 %}{% for category,pence in data.spending %}<p>{{ category.replace('_',' ')|title }} <strong>{{ money(pence) }}</strong></p><div class="bar" role="img" aria-label="{{ category }}: {{ money(pence) }}"><div class="fill" style="--width:{{ 100*pence/largest if largest else 0 }}%"></div></div>{% else %}<p>No reviewed outgoing classifications. Review transactions to build this chart.</p>{% endfor %}<a href="/hq/finance/classifications">Review classifications</a></article><article><h2>Monthly movement of HQ entries</h2><table><thead><tr><th>Month</th><th>In</th><th>Out</th></tr></thead><tbody>{% for month,v in data.months %}<tr><td>{{ month }}</td><td>{{ money(v.incoming) }}</td><td>{{ money(v.outgoing) }}</td></tr>{% else %}<tr><td colspan="3">No entries in this period.</td></tr>{% endfor %}</tbody></table><p class="muted">All native movements, including unreviewed entries, loans and transfers. Not revenue or profit.</p></article></div>
-<article><h2>Income by service · Retail versus Trade</h2><p>Not yet verified: payment-to-job reconciliation is required before cash received can be attributed safely to each service and customer tier. Job prices and completed work are not substituted for paid revenue.</p><a href="/hq/finance/receivables">Review customer invoices and receipts</a></article></main></body></html>
+<article>
+  <h2>Income by service · Retail versus Trade</h2>
+  <p>To verify cash received by service and customer tier, match customer payments to their invoices and check the receipts against statement evidence.</p>
+  <nav aria-label="Customer receipt reconciliation">
+    <a href="/hq/finance/receivables">Review customer invoices and receipts</a>
+    <a href="/hq/finance/monzo-invoice-match">Match Monzo payments to invoices</a>
+    <a href="/hq/finance/receipt-statement-links">Check receipts against bank statements</a>
+  </nav>
+</article></main></body></html>
