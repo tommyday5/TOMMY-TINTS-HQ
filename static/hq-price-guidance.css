@@ -1,0 +1,32 @@
+[data-price-verdict] {
+  margin-block: .55rem .8rem;
+  padding: .72rem .9rem;
+  color: #f2f3f6;
+  background: #161a20;
+  border: 1px solid #49515b;
+  border-left: .28rem solid #8c99a8;
+  border-radius: .55rem;
+  line-height: 1.4;
+}
+[data-price-verdict][data-price-state="below_minimum"] { border-left-color: #ff6269; }
+[data-price-verdict][data-price-state="below_recommended"],
+[data-price-verdict][data-price-state="above_premium"] { border-left-color: #f9be64; }
+[data-price-verdict][data-price-state="on_target"],
+[data-price-verdict][data-price-state="meets_minimum"] { border-left-color: #62ce97; }
+[data-price-verdict] strong { font-size: 1.05rem; }
+[data-price-verdict] p { margin: .16rem 0; }
+[data-price-verdict] dl { display: flex; flex-wrap: wrap; margin: .55rem 0 .25rem; }
+[data-price-verdict] dl div { margin-right: 1.15rem; }
+[data-price-verdict] dt { color: #bec8d3; font-size: .8rem; }
+[data-price-verdict] dd { margin: 0; font-weight: 700; }
+[data-price-verdict] small { display: block; margin-top: .25rem; color: #c5cbd4; }
+#quoteOverride[hidden] { display: none; }
+#quoteOverride:not([hidden]) { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
+#quoteUseJobFigures { width: 1.2rem; height: 1.2rem; }
+#calculator input:read-only { color: #adbac9; }
+.quick-estimate-values { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; }
+.quick-estimate-values dt { color: #bcc4cf; font-size: .85rem; }
+.quick-estimate-values dd { margin: .1rem 0 0; font-weight: 700; }
+.native-price-options summary { min-height: 44px; padding-block: .6rem; cursor: pointer; }
+.native-price-options select { display: block; width: 100%; min-height: 44px; color: inherit; background: #171a20; border: 1px solid #626a75; border-radius: .4rem; font: inherit; }
+.native-price-options [hidden] { display: none; }

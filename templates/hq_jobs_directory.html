@@ -63,7 +63,7 @@
       </form>
       <div class="jobs-results-heading">
         <h2>{{ total_jobs }} job{{ '' if total_jobs == 1 else 's' }} · {{ total_groups }} {{ group_by }} group{{ '' if total_groups == 1 else 's' }}</h2>
-        <a class="jobs-sheets" href="/?page=jobs&amp;source=sheets">Older Sheets jobs <span aria-hidden="true">→</span></a>
+        <a class="jobs-sheets" href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>
       </div>
       {% endif %}
       {% if q or status_filter %}
@@ -124,7 +124,7 @@
       </nav>
       {% endif %}
       <aside class="jobs-tools" aria-label="More job records">
-        {% if selected %}<a href="/?page=jobs&amp;source=sheets">Older Sheets jobs <span aria-hidden="true">→</span></a>{% endif %}
+        {% if selected %}<a href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>{% endif %}
         <a href="/?page=jobs">Detailed HQ job list <span aria-hidden="true">→</span></a>
       </aside>
     </main>

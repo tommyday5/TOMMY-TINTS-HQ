@@ -26,7 +26,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 <p><a href="/hq/residential-tinting">Residential property quote (no vehicle required)</a></p><h1>{% if new %}Create a native HQ quote or job{% else %}Edit HQ work {{ record.id[:10] }}{% endif %}</h1>{% if not new %}<p><a href="/hq/work/{{ record.id }}/price-room" target="_blank" rel="noopener">Price &amp; negotiation →</a></p>{% endif %}
 <p>Saved directly to the private HQ database. The Google Sheets workbook stays unchanged. A preferred date is <strong>not</strong> a confirmed booking; a planned deposit is <strong>not</strong> a payment.</p>
 {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-{% if not new and request.args.get("created") == "1" %}<div class="success" role="status">Native HQ record created and saved. Reload this page to verify persistence.</div>{% endif %}
+{% if not new and request.args.get("created") == "1" %}<div class="success" role="status">HQ record created and saved. <a href="{{ url_for('.review_native_draft', work_id=record.id) }}#price">Check and save the proposed price</a>.</div>{% endif %}
 {% if not new and request.args.get("saved") == "1" %}<div class="success" role="status">Draft details saved successfully.</div>{% endif %}
 {% if new %}
 <div class="panel">

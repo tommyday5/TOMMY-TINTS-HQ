@@ -5,6 +5,7 @@ from app import app
 from customer_request_store import connect
 from hq_native_finance import schema
 from hq_money_visual import period,report
+from hq_finance_live_source import JOB_COVERAGE_VERSION
 from hq_auth import issue_session
 from hq_auth_store import auth_db
 class MoneyVisualTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class ConnectedMoneyVisualTests(unittest.TestCase):
         day = '2024-11-15'
         entry = dict(day=day, kind='Bank transfer', name='Synthetic supplier')
         source = dict(
-            refreshed=day, latest=day, error=None, job_coverage_version=1,
+            refreshed=day, latest=day, error=None, job_coverage_version=JOB_COVERAGE_VERSION,
             finance=dict(metrics=[dict(key='bank', source='Test workbook', pence=10320)],
                          bank_data_date=day, stale=False, bank_status='Available'),
             entries=[

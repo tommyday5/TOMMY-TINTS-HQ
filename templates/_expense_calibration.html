@@ -1,0 +1,47 @@
+{% from '_spending_categories.html' import cash, uk_day %}
+<section id="expense-review" class="sr-expenses" aria-labelledby="sr-expenses-title">
+  <h2 id="sr-expenses-title">Expense breakdown</h2>
+  {% if expenses is none %}
+    <p>Expense classifications could not be loaded. Refresh Money to check the breakdown.</p>
+  {% elif not reader.coverage.observed_in_period %}
+    <p>No feed entries for these dates. The expense total is unknown.</p>
+  {% else %}
+    <p>{{ cash(expenses.total) }} paid out across {{ expenses.count }} non-pot payment{{ '' if expenses.count == 1 else 's' }}.</p>
+    <div class="sr-expense-totals">
+      {% for group in expenses.groups %}
+        <details class="sr-expense-group">
+          <summary><span>{{ group.label }}</span><strong>{{ cash(group.pence) }}</strong></summary>
+          {% if group.details %}
+            <dl>{% for label, pence in group.details %}<div><dt>{{ label }}</dt><dd>{{ cash(pence) }}</dd></div>{% endfor %}</dl>
+          {% else %}<p>No recorded payments in this group.</p>{% endif %}
+        </details>
+      {% endfor %}
+    </div>
+    <p class="sr-note">Possible costs come from bank categories and workbook rules. Confirm the business share of mixed purchases. Split payments count once in money out.</p>
+    {% if expenses.stale_count %}<p class="sr-notice">{{ expenses.stale_count }} earlier approval{{ '' if expenses.stale_count == 1 else 's' }} need{{ 's' if expenses.stale_count == 1 else '' }} a fresh check because the source or proposal changed.</p>{% endif %}
+    {% if expense_compact %}
+      <a class="sr-text-link" href="/hq/finance/spending-reader?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}#expense-review">Review expense categories{% if expenses.queue_count %} ({{ expenses.queue_count }}){% endif %}</a>
+    {% elif expenses.queue_count %}
+      <details class="sr-expense-queue" {% if expenses.page > 1 %}open{% endif %}>
+        <summary>Review expense categories ({{ expenses.queue_count }})</summary>
+        <ol>
+          {% for row in expenses.queue %}
+            <li>
+              <strong>{{ row.name }}</strong> · {{ cash(row.pence) }}<br>
+              <small>{{ uk_day(row.day) }} · {{ row.category }}</small>
+              <p>{{ row.purpose }} · {{ row.basis }}{% if row.unresolved_share is defined and row.unresolved_share is not none %} · {{ cash(row.unresolved_share) }} unresolved{% endif %}</p>
+              {% if row.ref %}<a class="sr-text-link" href="/hq/finance/monzo-classifications?ref={{ row.ref|urlencode }}">Review payment</a>{% endif %}
+            </li>
+          {% endfor %}
+        </ol>
+        {% if expenses.pages > 1 %}
+          <nav class="sr-pagination" aria-label="Expense review pages">
+            {% if expenses.page > 1 %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;expense_page={{ expenses.page - 1 }}#expense-review">Previous expenses</a>{% endif %}
+            <span>Page {{ expenses.page }} of {{ expenses.pages }}</span>
+            {% if expenses.page < expenses.pages %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;expense_page={{ expenses.page + 1 }}#expense-review">Next expenses</a>{% endif %}
+          </nav>
+        {% endif %}
+      </details>
+    {% endif %}
+  {% endif %}
+</section>

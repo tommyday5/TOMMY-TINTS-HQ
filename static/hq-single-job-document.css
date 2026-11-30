@@ -4,7 +4,7 @@ body { margin: 0; padding: 1rem; }
 main { max-width: 48rem; margin: auto; }
 .tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem; margin: 0 0 1rem; }
 .tools a, .tools button { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; color: #8c182b; }
-.tools .download, button { border: 0; border-radius: .5rem; background: #a71830; color: white; padding: .65rem 1rem; font: inherit; text-decoration: none; cursor: pointer; }
+.tools .download, .tools .print, button { border: 0; border-radius: .5rem; background: #a71830; color: white; padding: .65rem 1rem; font: inherit; text-decoration: none; cursor: pointer; }
 .file-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .tools .print { color: #581825; background: white; border: 1px solid #b9bec6; }
 article { background: white; border: 1px solid #d6dade; border-radius: .75rem; overflow: hidden; }

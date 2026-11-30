@@ -101,6 +101,7 @@ class CustomerBreakdownPricingTests(unittest.TestCase):
         write_log("cost-owner", work, log, expected_revision=0)
         url = "/customer-breakdown/" + work
         self.assertEqual(self.client.get(url + "?format=pdf").status_code, 409)
+        self.assertEqual(self.client.get(url + "?format=preview").status_code, 409)
         change_work_status(work, "ready_for_review", expected_revision=1)
         change_work_status(work, "approved", expected_revision=2)
         with connect() as db:
@@ -118,6 +119,15 @@ class CustomerBreakdownPricingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "application/pdf")
         self.assertIn("J9800", response.headers["Content-Disposition"])
+        self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+        preview = self.client.get(url + "?format=preview")
+        self.assertEqual(preview.mimetype, "application/pdf")
+        self.assertTrue(preview.headers["Content-Disposition"].startswith("inline;"))
+        self.assertIn("no-store", preview.headers["Cache-Control"])
+        self.assertEqual(preview.data, response.data)
+        part = self.client.get(url + "?format=preview", headers={"Range": "bytes=-256"})
+        self.assertEqual(part.status_code, 206)
+        self.assertEqual(part.data, preview.data[-256:])
         self.assertIn(b"/Subtype /Image", response.data)
         self.assertGreater(len(pages), 1)
         self.assertTrue(all("Work summary" in page and "/FormXob." in page for page in pages))

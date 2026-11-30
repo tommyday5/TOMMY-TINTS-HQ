@@ -6,6 +6,7 @@ from flask import abort, current_app, render_template, request, session
 from customer_request_store import connect
 from hq_auth import required
 from hq_native_work import native_work
+from hq_native_price_guidance import native_price_guidance
 from hq_work_cost_overview import cost_overview_snapshot
 
 FIELDS={'hours':'Expected TOTAL working hours (including work already done)', 'materials':'Expected TOTAL material cost (£)', 'other':'Other direct job costs (£)', 'monthly':'Monthly core commitments (£)', 'growth':'Additional monthly growth / buffer (£)', 'debt':'Additional monthly debt repayments (£)', 'drawings':'Additional owner pay requirement (£)', 'capacity':'Realistic monthly BILLABLE hours', 'rate':'Minimum customer labour return (£/hour)', 'offer':'Proposed customer price (£)'}
@@ -95,6 +96,7 @@ def job_price_room(work_id):
                 result=calculate(values)
         except ValueError as exc:error=str(exc)
         except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
-    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
+    guide = native_price_guidance(cost, session.get('google_sub'), result['floor'] if result else None)
+    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,guide=guide,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response

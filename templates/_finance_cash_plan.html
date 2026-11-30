@@ -1,0 +1,43 @@
+<section class="sheet-plan" id="cash-plan" aria-labelledby="cash-plan-heading">
+  <h2 id="cash-plan-heading">Workbook cash plan</h2>
+  {% if cash_plan.available %}
+    <p class="sheet-plan-source">Workbook read {{ cash_plan.read_at or 'at an unknown time' }} · Bank data through {{ cash_plan.bank_date or 'an unknown date' }}.</p>
+    {% if cash_plan.stale %}
+      <p class="sheet-plan-stale">These planning figures may be out of date. Check the workbook before using them.</p>
+    {% endif %}
+    <p class="muted">The workbook sets these planning windows. The date filter applies to transaction and job history.</p>
+    {% macro amount(label, key) %}
+      {% set n = cash_plan.amounts.get(key) %}
+      <div><dt>{{ label }}</dt><dd{% if n is none %} class="sheet-plan-unknown"{% endif %}>{{ ('−' if n < 0 else '') ~ money(n|abs) if n is not none else 'Unavailable' }}</dd></div>
+    {% endmacro %}
+    <div class="sheet-plan-groups">
+      <section>
+        <h3>Next 7 days</h3>
+        <dl>
+          {{ amount('Cash shortfall', 'gap') }}
+          {{ amount('Cash to collect per day', 'daily_gap') }}
+        </dl>
+      </section>
+      <section>
+        <h3>Next 30 days</h3>
+        <dl>
+          {{ amount('Expected receipts', 'receipts') }}
+          {{ amount('Core commitments', 'commitments') }}
+          {{ amount('Forecast closing cash', 'forecast') }}
+        </dl>
+      </section>
+      <section>
+        <h3>Sales targets and deposits</h3>
+        <dl>
+          {{ amount('Monthly revenue target', 'target') }}
+          {{ amount('Daily sales target', 'daily') }}
+          {{ amount('Deposits to collect', 'deposits') }}
+        </dl>
+      </section>
+    </div>
+    <a class="sheet-plan-link" href="/hq/finance/sheets">View workbook figures and source cells</a>
+  {% else %}
+    <p>Refresh the connected workbook to see its 7-day cash shortfall, 30-day forecast and sales targets.</p>
+    <a class="sheet-plan-link" href="/?page=integrations">Review Sheets connection</a>
+  {% endif %}
+</section>

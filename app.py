@@ -54,6 +54,9 @@ from hq_customer_portal import customer_portal
 from hq_customer_profile_requests import profile_requests
 from hq_appointment_requests import availability_requests
 from hq_job_directory import job_directory_return_url
+from hq_sheet_job_bridge import compare_sheet_job, enrich_sheet_jobs, sheet_comparison_candidate
+from hq_sheets_live import read_job_comparison_source
+from hq_work_cost_overview import cost_overview_snapshot
 from hq_native_work import native_work
 from hq_native_maintenance import native_maintenance
 from hq_maintenance_packages import maintenance_plans
@@ -113,15 +116,32 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 #jobCardFocus:not([hidden]) ~ #hqJobCards article{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0;overflow-wrap:anywhere}
 #jobCardFocus:not([hidden]) ~ #hqJobCards article>p{margin:0}
 .job-actuals{background:#10151d;border:1px solid #41454e;border-radius:10px;padding:14px;margin:.5rem 0}
+.sheet-compare-body{padding-bottom:.5rem;overflow-wrap:anywhere}.sheet-compare-body table{table-layout:fixed;width:100%}.sheet-compare-body td,.sheet-compare-body th{padding:.55rem .25rem}.sheet-compare-body a{display:inline-flex;align-items:center;min-height:44px}
 .job-actuals h4{font-size:1.05rem;margin:0 0 .5rem}.job-actuals dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));gap:.65rem;margin:.5rem 0}
 .job-actuals dt{font-size:.83rem;color:#b9c0c9}.job-actuals dd{margin:2px 0 0;font-size:1.05rem;font-weight:700}.job-overrun dd{color:#ffd36b}
 .job-actual-actions{display:flex;flex-wrap:wrap;gap:.25rem 1rem}.job-actual-actions a{display:inline-flex;align-items:center;min-height:44px}
 #jobCardFocus:not([hidden]) ~ #hqJobCards details{border-top:1px solid #40444d}
 #jobCardFocus:not([hidden]) ~ #hqJobCards summary{padding:.8rem 0;cursor:pointer;font-weight:650}
 #jobCardFocus:not([hidden]) ~ #hqJobCards details>.button,#jobCardFocus:not([hidden]) ~ #hqJobCards details>button{display:inline-block;margin:.25rem}
-</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><script src="/static/hq-job-actuals.js"></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
+</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><link rel="stylesheet" href="/static/sheet-job-browser.css"><script src="/static/hq-sheet-comparison.js"></script><script src="/static/hq-job-actuals.js"></script><link rel="stylesheet" href="/static/hq-price-guidance.css"><script src="/static/hq-price-guidance.js"></script><script src="/static/hq-quick-price.js"></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
 <section id="overview" class="page{% if pane != 'overview' %} hidden{% endif %}"><div class="dashboard-intro"><div><span class="eyebrow">BUSINESS COMMAND CENTRE</span><h2>Welcome to Tommy Tints HQ</h2><p><a href="/hq/integrations">Integration health</a></p><p>Everything you need to run the workshop, in one place.</p></div><button class="primary" data-go="calculator">＋ New Quote</button></div><div class="grid metric-grid"><a class="card metric hq-jobs-shortcut" href="/hq/jobs"><span class="metric-icon" aria-hidden="true">▤</span><small>Workshop</small><div class="value">Jobs</div><span class="metric-note">Browse by customer or vehicle</span></a><div class="card metric"><span class="metric-icon">▦</span><small>Bookings &amp; availability</small><div class="value">Calendar</div><span class="metric-note">Check appointment conflicts</span></div><div class="card metric"><span class="metric-icon">£</span><small>Job profitability</small><div class="value">Costing</div><span class="metric-note">Calculate before accepting work</span></div><div class="card metric"><span class="metric-icon">⌖</span><small>Maintenance routes</small><div class="value">Planner</div><span class="metric-note">Find customers due together</span></div></div><div class="dashboard-panels"><div class="card action-panel"><div class="panel-title"><h2>Quick actions</h2><span class="eyebrow">WORKSHOP TOOLS</span></div><div class="action-grid"><button class="primary" data-go="calculator">＋ Create Quote</button><a class="button" href="/hq/jobs">▤ View Jobs</a><button data-go="maintenance">▦ Calendar &amp; Routes</button><button data-go="materials">⚒ Job Costing</button><button data-go="timer">◷ Job Timer</button><button data-go="integrations">⚙ Connections</button></div></div><div class="card status-panel"><h2>HQ connection status</h2><div class="status-line"><span>Google Sheets</span><span class="status-pill">Connect to view live data</span></div><div class="status-line"><span>Google Calendar</span><span class="status-pill">Check in Maintenance</span></div><div class="status-line"><span>Square appointments</span><span class="status-pill muted-pill">Not yet integrated</span></div><p class="status-footnote">This dashboard deliberately does not show invented bookings, income or customer balances. Live KPI cards will be enabled after data sources are verified.</p></div></div></section>
-<section id="calculator" class="page{% if pane != 'calculator' %} hidden{% endif %}"><div class="card"><h2>Quick Quote · Internal estimator</h2><p>Select a live Cost Library service to prefill labour and materials. Estimates require your approval; prices are not automatically sent to customers.</p><label>Cost Library service</label><select id="service"><option value="">Manual estimate — no service selected</option></select><p id="serviceInfo" class="muted">Load HQ records to select a live service.</p><label>Customer type</label><select id="tier"><option value="retail">Retail — £85/hour</option><option value="trade">Trade — £70/hour</option></select><label>Work description (for your notes only)</label><input id="workDescription" maxlength="300" placeholder="e.g. Hyundai bonnet repair and repaint"><label>Labour hours</label><input id="hours" type="number" min="0" step=".1" value="2.1"><p id="rateDisplay" class="muted">Confirmed retail labour rate: £85/hour</p><label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" value="8.27"><label>Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" value="2.97"><label>Additional overhead allowance (£)</label><input id="overhead" type="number" min="0" step=".01" value="0"><label>Quoted price (£, optional)</label><input id="quoted" type="number" min="0" step=".01" value="150"><p><button class="primary" id="calculate">Calculate</button></p><div id="quoteResult" aria-live="polite"></div></div></section>
+<section id="calculator" class="page{% if pane != 'calculator' %} hidden{% endif %}"><div class="card">
+<h2>Quick Quote</h2>
+<label for="service">Cost Library service</label><select id="service"><option value="">Manual estimate</option></select>
+<p id="quoteSheetStatus" class="muted" {% if has_sheets_consent %}hidden{% endif %}><span>For worksheet price bands, </span><a href="/auth/sheets/connect">connect Google Sheets</a>.</p>
+<p id="serviceInfo" class="muted"></p>
+<label for="tier">Customer type</label><select id="tier"><option value="retail">Retail</option><option value="trade">Trade</option></select>
+<label for="workDescription">Work description</label><input id="workDescription" maxlength="300" placeholder="e.g. Bonnet repair and repaint">
+<label id="quoteOverride" hidden><input id="quoteUseJobFigures" type="checkbox"> Use my job figures</label>
+<label for="hours">Labour hours</label><input id="hours" type="number" min="0" step=".01" inputmode="decimal">
+<p id="rateDisplay" class="muted"></p>
+<label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">
+<label for="consumables">Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" inputmode="decimal">
+<label for="overhead">Additional overhead allowance (£, optional)</label><input id="overhead" type="number" min="0" step=".01" inputmode="decimal" placeholder="0">
+<label for="quoted">Proposed customer price (£)</label><input id="quoted" type="number" min="0" step=".01" inputmode="decimal" aria-describedby="quickPriceGuide">
+<div id="quickPriceGuide" data-price-guidance data-offer-id="quoted"><div data-price-verdict aria-live="polite" aria-atomic="true"></div></div>
+<button type="button" class="primary" id="calculate">Recalculate estimate</button>
+<div id="quoteResult"></div></div></section>
 <section id="materials" class="page{% if pane != 'materials' %} hidden{% endif %}"><div class="card"><h2>Materials & consumables · job costing</h2><p>Calculate actual material cost. Nothing is written to Sheets. Add each clearcoat component separately; basecoat can use the mixing system's actual price.</p><label>Job reference</label><select id="matJob"><option value="">Unassigned</option></select><p id="matJobHelp">Choose a linked job from an HQ job card, select a Sheets job or enter a manual reference.</p><label>Manual job reference (when not listed)</label><input id="matManualJob" placeholder="e.g. J0057"><button id="matUseManual">Use reference</button><p id="matHqPriceHint" role="status" class="muted">The internal HQ job card controls the recorded selling price; editing costing cannot change it.</p><label>Selling price (£)</label><input id="matSale" type="number" min="0" step=".01"><label>Active labour hours</label><input id="matLabour" type="number" min="0" step=".1"><label>Actual labour cost (£ per hour, not customer rate)</label><input id="matActualRate" type="number" min="0" step=".01" placeholder="Required for meaningful profit"><label>Allocated overhead for this job (£)</label><input id="matOverhead" type="number" min="0" step=".01" placeholder="Enter job overhead"><label>Other job costs (£)</label><input id="matOther" type="number" min="0" step=".01" placeholder="Transport, subcontractors, etc."><label>Material name</label><input id="matName" value="Clearcoat"><label>Cost method</label><select id="matMethod"><option value="clearcoat_kit">Clearcoat kit (clear + hardener)</option><option value="quantity">Quantity from purchased pack</option><option value="direct">Actual cost from mixing system</option><option value="filler_preset">Filler size estimate</option></select><label>Clearcoat volume in kit (ml)</label><input id="matClear" type="number" min="0" value="5000"><label>Hardener volume in kit (ml)</label><input id="matHardener" type="number" min="0" value="2500"><label>Purchase price (£)</label><input id="matPrice" type="number" min="0" step=".01" value="100"><label>Pack quantity (ml, g, discs, etc.)</label><input id="matPack" type="number" min=".01" step=".01" value="5000"><label>Quantity used (same units)</label><input id="matUsed" type="number" min="0" step=".01" value="300"><label>Actual direct cost (£)</label><input id="matDirect" type="number" min="0" step=".01" value="8.61"><label>Filler repair size</label><select id="matPreset"><option value="small">Small skim (30 g)</option><option value="medium">Medium (90 g)</option><option value="heavy">Heavy (200 g)</option></select><label>Waste allowance (%)</label><input id="matWaste" type="number" min="0" max="100" value="0"><p><button id="addMaterial">Add material to job</button></p><p id="matStatus" role="status"></p><div id="matLines"></div><h2 id="matTotal">Total material cost: £0.00</h2><p id="matProfit"></p><div id="matBreakdown"></div><hr><h3>Price negotiation</h3><p>Set a minimum sustainable margin. The slider never changes the agreed job price automatically.</p><label>Minimum sustainable margin (%)</label><input id="matMinMargin" type="number" min="0" max="99" step="1" placeholder="Set your policy"><label>Proposed customer price (£)</label><input id="matOffer" type="range" min="0" max="2000" step="5" value="0"><p id="matOfferLabel">Proposed price: £0.00</p><p id="matNegotiation" role="status"></p><h3>Quiet-period cashflow check</h3><p id="matQuiet">Cash-only acceptance is not a sustainable pricing recommendation. Costs and capacity must be verified first.</p><hr><h3>Customer-facing job breakdown</h3><p>Only the work description, work stages, job reference and agreed selling price are printed. Internal costs and margins are excluded. Save job to HQ after editing the description or stages, then print.</p><label>Customer-facing job description</label><input id="matDescription" maxlength="200" placeholder="e.g. Hyundai bonnet preparation and repaint"><label>Work completed (one stage per line)</label><textarea id="matStages" rows="5" placeholder="Preparation and masking&#10;Surface repair&#10;Primer and paint&#10;Clearcoat and finishing"></textarea><button id="matPrint">Open printable customer breakdown</button><button id="clearMaterials">Clear list</button> <button id="syncMaterials" class="primary">Save job to HQ</button><p id="syncStatus" role="status">Material lines are local until saved to HQ.</p></div></section>
 <section id="timer" class="page{% if pane != 'timer' %} hidden{% endif %}"><div class="card"><h2>Job timer</h2><p>Use this to measure actual active working time. Timer data is saved on this device only and is not synced across devices.</p><label>Existing HQ job</label><select id="jobSelect"><option value="">Manual timer — no job selected</option></select><label>Job reference (no customer details)</label><input id="jobRef" maxlength="40" placeholder="e.g. J0082"><label>Estimated active labour (hours)</label><input id="estimatedHours" type="number" min="0.1" max="500" step="0.25" value="4"><p class="muted">Alerts at 75%, 90% and 100% of estimated active time. Save your timer locally on this device; browser alerts require permission and may not fire if the page is closed.</p><div id="timeProgress" role="progressbar" aria-label="Time used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="height:12px;background:#263447;border-radius:8px;overflow:hidden"><div id="timeFill" style="height:100%;width:0%;background:#eab44c"></div></div><p id="timeRemaining" role="status"></p><div id="timerClock">00:00:00</div><div class="row"><button class="primary" id="start">Start / Resume</button><button id="pause">Pause</button><button id="reset">Reset</button><button id="copyTime">Copy time</button></div><p id="timerMessage" role="status"></p></div></section>
 <section id="jobs" class="page{% if pane != 'jobs' %} hidden{% endif %}"><div class="card" id="nativeJobCardPanel">
@@ -131,12 +151,10 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 <label for="jobCardFilter">Job status</label><select id="jobCardFilter"><option value="">All statuses</option><option value="draft">Draft</option><option value="ready_for_review">Ready for review</option><option value="approved">Approved</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>
 <div class="row"><button id="loadJobCards">Search / refresh jobs</button><button id="jobCardPrev" disabled>Previous 25</button><button id="jobCardNext" disabled>Next 25</button></div>
 </div><p id="jobCardPaymentSummary" role="status">Approved job amounts are not verified cash receipts.</p><p id="jobCardStatus" role="status"></p><div id="hqJobCards" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))"></div></div><div class="card" id="sheetJobCardPanel" tabindex="-1">
-<style>
-#sheetJobsResults{overflow-wrap:anywhere}#sheetJobsResults article,#sheetJobsResults details{padding:.55rem 0;border-top:1px solid #354051}#sheetJobsResults p{margin:.2rem 0}#sheetJobsResults summary,#sheetJobsResults article>a{display:list-item;padding:.7rem .25rem;cursor:pointer}#sheetJobsResults article>a{display:inline-block}#sheetJobsResults details article{margin-left:.6rem}
-</style>
+
 <h2>Older jobs in Google Sheets</h2><p>Browse read-only job records from rows 5–600 of the Jobs worksheet.</p>
 <button type="button" id="loadSheets">Load sheet jobs</button> <a href="/auth/sheets/connect">Connect Google Sheets</a>
-<p id="sheetsStatus" role="status"></p><div id="sheetsSummary"></div>
+<p id="sheetsStatus" role="status"></p>
 <div id="sheetJobsBrowser" hidden>
 <label for="sheetJobsSearch">Find a sheet job</label><input id="sheetJobsSearch" type="search" placeholder="Reference, customer, vehicle or service">
 <label for="sheetJobsView">Show records</label><select id="sheetJobsView"><option value="rows">In sheet order</option><option value="customer">By customer name on sheet</option></select>
@@ -202,11 +220,12 @@ const shellNavigation=hqShellNavigation(window,titles,(page,params,fromClick)=>{
  const historical=page==="jobs" && params.get("source")==="sheets" && !params.has("job_id");
  if(historical){
   $("nativeJobCardPanel").hidden=true;
+  $("sheetJobsSearch").value=(params.get("sheet_q") || "").slice(0,80);
   const panel=$("sheetJobCardPanel");
   panel.hidden=false;
   panel.focus();
   panel.scrollIntoView({block:"start"});
-  if(hasSheetsConsent)void loadSheetRecords(true);
+  if(hasSheetsConsent)void loadSheetHistory();
  }else{
   if(fromClick){$("heading").focus({preventScroll:true});window.scrollTo(0,0);}
   if(page==="jobs")void loadJobCards();
@@ -399,7 +418,7 @@ async function loadJobCards(){
      if(snapshot.customer_summary_ready){
       const preview=document.createElement("a");
       preview.href="/customer-breakdown/"+encodeURIComponent(job.id);
-      preview.target="_blank";preview.rel="noopener noreferrer";
+      preview.rel="noopener noreferrer";
       preview.textContent="Preview approved customer work summary";
       costDetail.append(preview);
       line(costDetail,"small","Private preview only; no customer message or booking is created.");
@@ -430,7 +449,8 @@ async function loadJobCards(){
     const related=document.createElement("a");
     related.href="/hq/jobs?group_by=customer&selected="+encodeURIComponent(job.customer_id);
     related.textContent="All jobs for "+job.name;
-    box.append(pricing,admin,related);
+    const sheetCompare=createSheetComparison(document,job);
+    box.append(sheetCompare,pricing,admin,related);
    }
    jobCards.append(box);
   }
@@ -597,14 +617,6 @@ $("loadMaintenance").addEventListener("click",async()=>{
 });
 function num(id){const raw=$(id).value.trim();if(!raw)return 0;const n=Number(raw);if(!Number.isFinite(n)||n<0)throw Error("Enter valid non-negative numbers.");return n}
 function money(n){return new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(n)}
-function updateRate(){const tier=$("tier").value;const rate=hqData?Number(hqData.rates[tier]):(tier==="trade"?70:85);$("rateDisplay").textContent=(hqData?"Live HQ":"Fallback")+" "+tier+" labour rate: £"+rate+"/hour";}
-$("tier").addEventListener("change",updateRate);
-$("service").addEventListener("change",()=>{
- const item=hqData?.services?.[$("service").value];if(!item)return;
- $("hours").value=Number(item.hours);$("quoteMaterials").value=Number(item.materials);
- $("consumables").value=Number(item.consumables);
- $("serviceInfo").textContent="Prefilled from live Cost Library. Pricing method: "+(item.pricing_method||"not specified")+". Multiplier (retail/trade): "+item.retail_multiplier+"/"+item.trade_multiplier+". Multipliers are NOT automatically applied by this basic cost estimator; review before approving.";
-});
 $("jobSelect").addEventListener("change",()=>{
  const key=$("jobSelect").value, job=hqData?.jobs?.[key];if(!job)return;
  if(startedAt!==null||seconds>0){$("timerMessage").textContent="Pause and reset the current timer before selecting another job.";return;}
@@ -613,16 +625,12 @@ $("jobSelect").addEventListener("change",()=>{
  $("timerMessage").textContent="Loaded "+key+" · "+job.status+" · "+job.services.join(", ")+(Number(job.estimated_hours)>0?"":" · No quoted hours available; enter manually.");
  saveTimer();render();
 });
-$("calculate").addEventListener("click",async()=>{
- try{
-  const payload={tier:$("tier").value,hours:num("hours"),materials:num("quoteMaterials"),consumables:num("consumables"),overhead:num("overhead"),quoted_price:num("quoted"),service:$("service").value};
-  const response=await fetch("/api/quote/estimate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),credentials:"same-origin"});
-  const data=await response.json();
-  if(!response.ok)throw Error(data.error||"Unable to calculate quote");
-  const gap=Number(data.difference_to_target);
-  $("quoteResult").innerHTML="<div class='grid'><div class='card'><small>Cost-based target (not a final quote)</small><div class='value'>"+money(Number(data.cost_based_target))+"</div></div><div class='card'><small>Labour allowance</small><div class='value'>"+money(Number(data.labour_allowance))+"</div></div><div class='card'><small>Difference to target</small><div class='value'>"+money(gap)+"</div></div></div><div class='notice'>Internal estimate only. Confirm work scope, material quantities, margin and customer approval before quoting.</div>";
- }catch(e){$("quoteResult").textContent=e.message;}
-});
+const quickPrice = HQQuickPrice.mount(document,HQPriceGuidance,async payload=>{
+ const response=await fetch("/api/quote/estimate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),credentials:"same-origin"});
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error||"Unable to calculate quote");
+ return data;
+},service=>hqData?.services?.[service],window);
 let seconds=0,startedAt=null,interval=null,alerted={};
 try{const saved=JSON.parse(localStorage.getItem(TIMER_STORAGE_KEY)||"null");if(saved&&Number.isFinite(saved.seconds)&&saved.seconds>=0&&saved.seconds<1e8){seconds=saved.seconds;if(typeof saved.ref==="string")$("jobRef").value=saved.ref.slice(0,40);if(Number.isFinite(saved.estimate)&&saved.estimate>0)$("estimatedHours").value=saved.estimate;if(saved.alerted&&typeof saved.alerted==="object")alerted=saved.alerted;}}catch(e){}
 function saveTimer(){try{localStorage.setItem(TIMER_STORAGE_KEY,JSON.stringify({seconds:elapsed(),ref:$("jobRef").value,estimate:Number($("estimatedHours").value),alerted}));}catch(e){}}
@@ -748,7 +756,7 @@ $("matSale").addEventListener("change",()=>{
 });
 $("matPrint").addEventListener("click",()=>{
  if(!currentMaterialJob){$("syncStatus").textContent="Select a job and save it to HQ before printing.";return;}
- window.open("/customer-breakdown/"+encodeURIComponent(currentMaterialJob),"_blank","noopener");
+ window.location.assign("/customer-breakdown/"+encodeURIComponent(currentMaterialJob));
 });
 $("addMaterial").addEventListener("click",async()=>{
  try{
@@ -766,20 +774,37 @@ $("addMaterial").addEventListener("click",async()=>{
 });
 $("clearMaterials").addEventListener("click",()=>{materialLines=[];showMaterials();$("matStatus").textContent="Cleared";});
 const sheetJobBrowser = SheetJobBrowser.mount(document);
-let sheetLoadSequence = 0;
-async function loadSheetRecords(showJobs = false){
- const sequence = ++sheetLoadSequence;
- $("sheetsStatus").textContent="Loading current HQ records…";
+let historySequence = 0;
+async function loadSheetHistory(){
+ const sequence=++historySequence;
+ $("sheetsStatus").textContent="Reading the Jobs worksheet…";
  try{
-  const url = showJobs ? "/api/hq/pricing?view=sheet_jobs" : "/api/hq/pricing";
-  const res=await fetch(url,{credentials:"same-origin"});
+  const response=await fetch("/api/hq/sheet-jobs",{credentials:"same-origin"});
+  const data=await response.json();
+  if(sequence!==historySequence)return;
+  if(!response.ok)throw Error(data.error||"Couldn’t read the Jobs worksheet.");
+  sheetJobBrowser.show(data.jobs);
+  $("sheetsStatus").textContent="Connected to the Jobs worksheet.";
+ }catch(error){
+  if(sequence!==historySequence)return;
+  sheetJobBrowser.clear();
+  $("sheetsStatus").textContent=error.message;
+ }
+}
+let sheetLoadSequence = 0;
+async function loadSheetRecords(){
+ const sequence = ++sheetLoadSequence;
+ try{
+  const res=await fetch("/api/hq/pricing",{credentials:"same-origin"});
   const data=await res.json();
   if(sequence !== sheetLoadSequence)return;
   if(!res.ok)throw Error(data.error||"Unable to read Google Sheets");
   const services=Object.keys(data.services||{}), jobs=Object.keys(data.jobs||{});
   hqData=data;
-  $("service").replaceChildren(new Option("Manual estimate — no service selected",""));
+  const previousQuoteService=$("service").value;
+  $("service").replaceChildren(new Option("Manual estimate",""));
   services.forEach(name=>$("service").add(new Option(name,name)));
+  if(services.includes(previousQuoteService))$("service").value=previousQuoteService;
   const timerJobSelect=$("jobSelect");
   if(timerJobSelect){
    timerJobSelect.replaceChildren(new Option("Manual timer — no job selected",""));
@@ -794,21 +819,18 @@ async function loadSheetRecords(showJobs = false){
    else if(selected){materialJobSelect.add(new Option(selected+" (manual)",selected));materialJobSelect.value=selected;}
   }
   $("matJobHelp").textContent=jobs.length+" existing job references loaded from Google Sheets.";
-  updateRate();
-  $("serviceInfo").textContent="Choose a live service to prefill hours and materials. Review any multipliers and pricing rules manually.";
-  $("sheetsStatus").textContent="Connected (read-only).";
-  $("sheetsSummary").textContent=showJobs ? "" : services.length+" Cost Library services and "+jobs.length+" sheet job records loaded. Retail £"+data.rates.retail+"/hr, trade £"+data.rates.trade+"/hr.";
-  if(showJobs)sheetJobBrowser.show(data.jobs || {});
+  $("quoteSheetStatus").hidden=services.length>0;
+  if(!services.length)$("quoteSheetStatus").querySelector("span").textContent="No services found in the linked Cost Library. Check the sheet or ";
+  quickPrice.refreshService();
  }catch(err){
   if(sequence !== sheetLoadSequence)return;
-  sheetJobBrowser.clear();
-  $("sheetsSummary").textContent="";
-  $("sheetsStatus").textContent=err.message+" — connect Google Sheets, then press Load sheet jobs.";
+  $("quoteSheetStatus").hidden=false;
+  $("quoteSheetStatus").querySelector("span").textContent="Couldn’t load Cost Library services. To retry, ";
   $("matJobHelp").textContent="Job list unavailable: "+err.message+". Reconnect Google Sheets on the Jobs page, or enter the exact job reference manually.";
  }
 }
-$("loadSheets").addEventListener("click",()=>loadSheetRecords(true));
-$("calculate").click();render();
+$("loadSheets").addEventListener("click", loadSheetHistory);
+render();
 loadMat();shellNavigation.restore();
 </script></body></html>"""
 @app.after_request
@@ -907,23 +929,42 @@ def quote_estimate():
     if not isinstance(data, dict):
         return jsonify(error="Invalid request"), 400
     try:
+        from hq_price_guidance import quick_quote_guidance
         service = data.get("service")
+        use_job_figures = data.get("use_job_figures", False)
+        if type(use_job_figures) is not bool:
+            return jsonify(error="Invalid job figure selection"), 400
+        if use_job_figures and (not service or any(
+                data.get(key) is None or isinstance(data[key], bool) or not str(data[key]).strip()
+                for key in ("hours", "materials", "consumables"))):
+            return jsonify(error="Choose a service and enter hours, materials and consumables for this job."), 400
         if service:
             entry = _google_connection("sheets")
             if not entry or entry[1] <= time.time():
                 return jsonify(error="Reconnect Google Sheets to quote from the live Cost Library"), 401
-            workbook = read_workbook_with_access_token(entry[0])
+            workbook = read_workbook_with_access_token(entry[0], include_price_guidance=True)
             item = workbook["services"].get(service)
             if item is None:
                 return jsonify(error="Selected service is not in the current Cost Library"), 400
-            data = {**data, "hours":item["hours"], "materials":item["materials"],
-                    "consumables":item["consumables"]}
-            result = calculate_quote(data, rates=workbook["rates"])
+            if not use_job_figures:
+                # The display-oriented service list turns blank cells into zero.
+                # Only confirmed worksheet inputs can support a cost estimate.
+                defaults = item["guidance_inputs"]
+                data = {**data, **{key: defaults.get(key) for key in ("hours", "materials", "consumables")}}
+            data.setdefault("overhead", 0)
+            guidance = quick_quote_guidance(data, {}, workbook=workbook)
+            tier = data.get("tier", "retail")
+            result = calculate_quote(data, rates={tier: guidance["hourly_rate"]}, allow_missing=True)
             result["source_service"] = service
             result["pricing_method"] = item["pricing_method"]
             result["multiplier_applied"] = False
+            result["pricing_guidance"] = guidance
             return jsonify(result)
-        return jsonify(calculate_quote(data))
+        result = calculate_quote(data)
+        result["pricing_guidance"] = quick_quote_guidance(data, result)
+        return jsonify(result)
+    except requests.RequestException:
+        return jsonify(error="Could not refresh the Cost Library price guide. Try again."), 502
     except (ValueError, TypeError) as exc:
         return jsonify(error=str(exc)), 400
 
@@ -1246,6 +1287,26 @@ def hq_finance_data():
                               "do not treat this as a verified read.")), 503
     return jsonify(result)
 
+@app.get("/api/hq/sheet-jobs")
+@required
+def hq_sheet_jobs():
+    """Read historical job figures independently of the pricing library."""
+    try:
+        entry = _google_connection("sheets")
+        if not entry or entry[1] <= time.time():
+            return jsonify(error="Connect Google Sheets to load the Jobs worksheet.",
+                           connect_url="/auth/sheets/connect"), 401
+        jobs, counts = read_job_comparison_source(entry[0])
+    except (requests.RequestException, ValueError, RuntimeError, KeyError, OSError):
+        return jsonify(error="Could not read the Jobs worksheet. Check the connection and try again."), 502
+    try:
+        rows = enrich_sheet_jobs(jobs, counts)
+    except (sqlite3.Error, RuntimeError, OSError):
+        # The source remains useful while local job links are unavailable.
+        rows = jobs
+    return jsonify(jobs=rows)
+
+
 @app.get("/api/hq/pricing")
 @required
 def hq_pricing():
@@ -1255,6 +1316,8 @@ def hq_pricing():
     try:
         if request.args.get("view") == "sheet_jobs":
             result = read_workbook_with_access_token(entry[0], include_job_labels=True)
+            counts = result.pop("reference_counts", None)
+            result["jobs"] = enrich_sheet_jobs(result["jobs"], counts)
         else:
             result = read_workbook_with_access_token(entry[0])
     except Exception:
@@ -1812,6 +1875,41 @@ def hq_customer_request_draft(request_id):
 @required
 def hq_work_records():
     return jsonify(records=list_work_records())
+
+
+@app.get("/api/hq/work-records/<record_id>/sheet-comparison")
+@required
+def hq_sheet_job_comparison(record_id):
+    """Compare one verified imported job with its current source row on request."""
+    try:
+        if not sheet_comparison_candidate(record_id):
+            return jsonify(state="unlinked", sheet_job=None)
+    except ValueError:
+        return jsonify(error="Invalid job reference"), 400
+    except LookupError:
+        return jsonify(error="HQ job not found"), 404
+    except sqlite3.Error:
+        return jsonify(error="Saved worksheet link unavailable"), 503
+
+    try:
+        entry = _google_connection("sheets")
+        if not entry or entry[1] <= time.time():
+            return jsonify(error="Connect Google Sheets to read the original job.",
+                           connect_url="/auth/sheets/connect"), 401
+        jobs, counts = read_job_comparison_source(entry[0])
+    except (requests.RequestException, ValueError, RuntimeError, KeyError, OSError):
+        return jsonify(error="Could not read the Jobs worksheet. Try the comparison again."), 502
+    try:
+        comparison = compare_sheet_job(record_id, jobs, counts)
+        if comparison["state"] == "verified":
+            actuals = cost_overview_snapshot(record_id)["actual_time_costs"]
+            comparison["hq"] = {key: actuals[key] for key in (
+                "saved_minutes", "expected_minutes", "approved_price_pence")}
+        return jsonify(comparison)
+    except LookupError:
+        return jsonify(error="HQ job not found"), 404
+    except (sqlite3.Error, ValueError, RuntimeError, OSError):
+        return jsonify(error="Could not verify the saved job against the worksheet."), 503
 
 
 @app.get("/api/hq/work-records/<record_id>/sheet-sync")

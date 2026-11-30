@@ -130,3 +130,18 @@
   .sr-custom-period input { min-width: 0; }
   .sr-custom-period button { grid-column: 1 / -1; }
 }
+
+.sr-expenses { margin: 1.5rem 0; }
+.sr-expense-group { border-bottom: 1px solid #51474e; }
+.sr-expense-group summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 44px; padding: .6rem 0; cursor: pointer; }
+.sr-expense-group summary span::before { content: '▸ '; color: #ffda78; }
+.sr-expense-group[open] summary span::before { content: '▾ '; }
+.sr-expense-group dl { padding: 0 .75rem; margin: 0 0 .75rem; }
+.sr-expense-group dl div { display: flex; justify-content: space-between; gap: .8rem; }
+.sr-expense-group dt, .sr-expense-queue li { overflow-wrap: anywhere; }
+.sr-expense-group dd { white-space: nowrap; margin: 0; }
+.sr-expense-queue summary { padding: .75rem 0; cursor: pointer; color: #ffda78; }
+.sr-expense-queue ol { list-style: none; padding: 0; margin: .25rem 0; }
+.sr-expense-queue li { border-top: 1px solid #51474e; padding-top: .6rem; }
+.sr-expense-queue li p { margin: .25rem 0; }
+.sr-transaction-link { display: inline-flex; align-items: center; min-height: 44px; }

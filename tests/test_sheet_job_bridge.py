@@ -1,0 +1,231 @@
+"""The live read bridge honours exact source provenance from a real synthetic import."""
+import copy
+from html import unescape
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import requests
+
+from app import app
+from customer_request_store import connect
+from hq_auth import issue_session
+from hq_auth_store import auth_db
+from hq_historical_customer_creation import review as create_customer
+from hq_historical_vehicle_links import review as link_vehicle
+from hq_historical_work_creation import _tables, review as create_historical_work
+from hq_private_recovery import create_snapshot
+from hq_sheet_job_bridge import compare_sheet_job, enrich_sheet_jobs, sheet_comparison_candidate
+
+
+class SheetJobBridgeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        env = patch.dict(os.environ, HQ_DATA_DIR=temp.name, HQ_SESSION_SECRET="bridge-fixture",
+                         GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
+                         HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid")
+        env.start()
+        self.addCleanup(env.stop)
+        ctx = app.app_context()
+        ctx.push()
+        self.addCleanup(ctx.pop)
+        header = ["Job ID","Date","Customer","Customer Type","Vehicle/Reg","Service 1"] + [""]*10 + ["Quoted Price","Status"]
+        row = ["J0432","","Example Garage","Retail","blue Kia","Tint front"] + [""]*10 + [125,"Booked"]
+        raw = {"valueRanges": [
+            {"range":"Jobs!A4:AZ1000", "values":[header,row]},
+            {"range":"Customers!A4:AF1000","values":[["Customer","Type","Postcode"],["Example Garage","Retail",""]]},
+        ]}
+        source = raw, copy.deepcopy(raw)
+        self.row = {"job_id":"J0432","sheet_row":5,"customer_label":"Example Garage",
+                    "vehicle_label":"blue Kia","services":["Tint front"],
+                    "worksheet":{"actual_hours":"3.5","quoted_price_pence":12500}}
+        self.jobs = {"J0432":self.row}
+        self.counts = {"J0432":1}
+        actor = "test-owner"
+        with connect() as db:
+            _tables(db)
+        def key():
+            return uuid.uuid4().hex
+        batch, snapshot = key(), create_snapshot(key())
+        args = [5], snapshot, batch, source, actor
+        manifest, approval = create_customer(*args)
+        create_customer(*args, approval)
+        customer = manifest["entries"][0]["customer_id"]
+        vehicle = key()
+        with connect() as db:
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       (vehicle,customer,"Kia","Example","","XX32 TEST","2026-01-01"))
+        self.link = key()
+        args = source, 5, "J0432", 5, customer, vehicle, create_snapshot(key()), self.link, actor
+        _, stamp = link_vehicle(*args)
+        link_vehicle(*args, stamp)
+        args = source, self.link, create_snapshot(key()), key(), "Window Tinting", actor
+        created, approval = create_historical_work(*args)
+        create_historical_work(*args, approval)
+        self.work = created["work_id"]
+
+    def test_reviewed_identity_links_both_directions_and_respects_independent_cost_changes(self):
+        self.assertTrue(sheet_comparison_candidate(self.work))
+        for price in (0, 1234, None):
+            self.row["worksheet"]["quoted_price_pence"] = price
+            self.assertEqual(enrich_sheet_jobs(self.jobs, self.counts)["J0432"]["native_link"],
+                             {"state":"verified","work_id":self.work})
+            result = compare_sheet_job(self.work, self.jobs, self.counts)
+            self.assertEqual(result, {"state":"verified","sheet_job":self.row})
+        self.assertNotIn("native_link", self.row)
+
+    def test_reused_id_and_row_cannot_match_unrelated_vehicle_customer_or_services(self):
+        for change in ({"customer_label":"Unrelated"}, {"vehicle_label":"other Kia"},
+                       {"services":["Different work"]}, {"services":[]}):
+            rows = {"J0432":dict(self.row, **change)}
+            self.assertEqual(compare_sheet_job(self.work, rows, self.counts),
+                             {"state":"identity_changed","sheet_job":None})
+            self.assertNotIn("work_id", enrich_sheet_jobs(rows, self.counts)["J0432"]["native_link"])
+
+    def test_bounds_coverage_duplicates_and_moved_rows_withhold_values_and_links(self):
+        moved = {"J0432":dict(self.row,sheet_row=6)}
+        for jobs, counts, state in ((self.jobs,None,"unverified"),(self.jobs,{},"unverified"),
+                                   (self.jobs,{"J0432":2},"duplicate"),(moved,self.counts,"moved"),
+                                   ({},self.counts,"moved"),({},{},"missing")):
+            self.assertEqual(compare_sheet_job(self.work,jobs,counts), {"state":state,"sheet_job":None})
+            for row in enrich_sheet_jobs(jobs,counts).values():
+                self.assertNotIn("work_id", row["native_link"])
+
+    def test_withdrawn_mapping_or_archived_job_cannot_appear_in_the_sheet(self):
+        with connect() as db:
+            db.execute("UPDATE hq_historical_j_candidates SET withdrawn_at='2026' WHERE work_id=?", (self.work,))
+        self.assertFalse(sheet_comparison_candidate(self.work))
+        self.assertEqual(compare_sheet_job(self.work,self.jobs,self.counts), {"state":"unlinked","sheet_job":None})
+        with connect() as db:
+            db.execute("UPDATE hq_historical_j_candidates SET withdrawn_at=NULL WHERE work_id=?", (self.work,))
+            db.execute("INSERT INTO hq_work_archive_state VALUES(?,1,'2026',NULL)",(self.work,))
+        self.assertEqual(enrich_sheet_jobs(self.jobs,self.counts)["J0432"]["native_link"]["state"],"unlinked")
+        for method in (sheet_comparison_candidate, lambda key: compare_sheet_job(key,self.jobs,self.counts)):
+            with self.assertRaises(LookupError):
+                method(self.work)
+            with self.assertRaises(LookupError):
+                method("f"*32)
+            with self.assertRaises(ValueError):
+                method("J0432")
+
+    def test_unlinked_work_on_identical_customer_vehicle_and_service_never_inherits_link(self):
+        second = uuid.uuid4().hex
+        with connect() as db:
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,created_at)
+                SELECT ?,?,customer_id,vehicle_id,kind,service,notes,
+                       preferred_date,preferred_time,status,created_at FROM hq_work_records WHERE id=?""",
+                       (second,"HQ-"+second,self.work))
+        self.assertFalse(sheet_comparison_candidate(second))
+        self.assertEqual(compare_sheet_job(second,self.jobs,self.counts), {"state":"unlinked","sheet_job":None})
+        self.assertEqual(enrich_sheet_jobs(self.jobs,self.counts)["J0432"]["native_link"]["work_id"], self.work)
+
+    def test_no_local_database_is_created_for_sheet_only(self):
+        fresh = self.folder / "not-provisioned"
+        with patch.dict(os.environ, HQ_DATA_DIR=str(fresh)):
+            data = enrich_sheet_jobs(self.jobs,self.counts)
+            self.assertEqual(data["J0432"]["native_link"], {"state":"unlinked"})
+            self.assertFalse(fresh.exists())
+
+    def owner_client(self):
+        client = app.test_client()
+        with client.session_transaction() as session, auth_db() as db:
+            session.update(hq_sid=issue_session(db, "owner"), google_sub="owner", csrf="test")
+        return client
+
+    def test_routes_require_owner_and_current_sheets_grant(self):
+        routes = ["/api/hq/sheet-jobs", f"/api/hq/work-records/{self.work}/sheet-comparison"]
+        with patch("app._google_connection") as connection, patch("app.read_job_comparison_source") as read:
+            for route in routes:
+                self.assertEqual(app.test_client().get(route).status_code, 302)
+            connection.assert_not_called()
+            client = self.owner_client()
+            for entry in (None, ("expired", 0)):
+                connection.return_value = entry
+                for route in routes:
+                    response = client.get(route)
+                    self.assertEqual(response.status_code, 401)
+                    self.assertEqual(response.json["connect_url"], "/auth/sheets/connect")
+                    self.assertIn("no-store", response.headers["Cache-Control"])
+            read.assert_not_called()
+
+    def test_authenticated_routes_provide_same_verified_source_and_current_actuals(self):
+        client = self.owner_client()
+        with patch("app._google_connection", return_value=("fixture", float("inf"))), \
+             patch("app.read_job_comparison_source", return_value=(self.jobs, self.counts)) as read:
+            listing = client.get("/api/hq/sheet-jobs")
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual(listing.json, {"jobs":{"J0432":dict(self.row, native_link={
+                "state":"verified","work_id":self.work})}})
+            comparison = client.get(f"/api/hq/work-records/{self.work}/sheet-comparison")
+            self.assertEqual(comparison.status_code, 200)
+            self.assertEqual(comparison.json["state"], "verified")
+            self.assertEqual(comparison.json["sheet_job"], self.row)
+            self.assertEqual(set(comparison.json["hq"]), {"saved_minutes","expected_minutes","approved_price_pence"})
+            self.assertIn("no-store", comparison.headers["Cache-Control"])
+            self.assertEqual(read.call_count, 2)
+            read.assert_called_with("fixture")
+
+    def test_source_failures_withhold_links_and_leave_job_unchanged(self):
+        client = self.owner_client()
+        focus = f"/api/hq/work-records/{self.work}/sheet-comparison"
+        def records():
+            with connect() as db:
+                return [tuple(row) for row in db.execute(
+                    "SELECT * FROM hq_work_records WHERE id=?", (self.work,))]
+        before = records()
+        with patch("app._google_connection", return_value=("fixture", float("inf"))), \
+             patch("app.read_job_comparison_source") as read:
+            read.side_effect = requests.ReadTimeout()
+            for route in ["/api/hq/sheet-jobs", focus]:
+                response = client.get(route)
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(set(response.json), {"error"})
+            read.side_effect = None
+            for source, state in (((self.jobs, {"J0432":2}), "duplicate"),
+                                  ((self.jobs, None), "unverified"),
+                                  (({"J0432":dict(self.row, vehicle_label="Other Kia")}, self.counts),
+                                   "identity_changed")):
+                read.return_value = source
+                self.assertEqual(client.get(focus).json, {"state":state, "sheet_job":None})
+            read.return_value = self.jobs, self.counts
+            with patch("app.enrich_sheet_jobs", side_effect=sqlite3.OperationalError()):
+                self.assertEqual(client.get("/api/hq/sheet-jobs").json, {"jobs":self.jobs})
+        self.assertEqual(records(), before)
+
+    def test_missing_or_unlinked_work_does_not_contact_google(self):
+        client = self.owner_client()
+        with connect() as db:
+            db.execute("UPDATE hq_historical_j_candidates SET withdrawn_at='2026' WHERE work_id=?", (self.work,))
+        with patch("app._google_connection") as connection, patch("app.read_job_comparison_source") as read:
+            response = client.get(f"/api/hq/work-records/{self.work}/sheet-comparison")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json, {"state":"unlinked","sheet_job":None})
+            for value, status in (("J0432", 400), ("f"*32, 404)):
+                self.assertEqual(client.get(f"/api/hq/work-records/{value}/sheet-comparison").status_code, status)
+            connection.assert_not_called()
+            read.assert_not_called()
+
+    def test_jobs_directory_search_reaches_sheet_browser_with_query_preserved(self):
+        client = self.owner_client()
+        terms = "Kia & trim"
+        with patch("app.read_job_comparison_source") as read:
+            directory = client.get("/hq/jobs", query_string={"q":terms})
+            self.assertEqual(directory.status_code, 200)
+            anchor = re.search(r'<a class="jobs-sheets" href="([^"]+)"', directory.get_data(as_text=True))
+            self.assertIsNotNone(anchor)
+            target = unescape(anchor[1])
+            self.assertEqual(parse_qs(urlsplit(target).query), {"page":["jobs"],"source":["sheets"],"sheet_q":[terms]})
+            shell = client.get(target)
+            self.assertEqual(shell.status_code, 200)
+            self.assertIn(b"/static/sheet-job-browser.js", shell.data)
+            read.assert_not_called()

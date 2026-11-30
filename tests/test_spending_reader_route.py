@@ -96,3 +96,40 @@ class SpendingReaderRouteTests(unittest.TestCase):
             self.assertIn(b'Refresh the connected transactions', response.data)
             self.assertIn(b'Retained snapshot', response.data)
             review.assert_called_once()
+
+    def test_current_transactions_can_be_reviewed_during_jobs_source_outage(self):
+        from hq_finance_live_source import source_statuses
+        self.sign_in()
+        source = self.get_source.return_value
+        statuses = source_statuses(source)
+        statuses['jobs'] = dict(state='unavailable', refreshed=None, error='Jobs unavailable')
+        self.get_source.return_value = dict(source, statuses=statuses, error='Jobs unavailable')
+        with patch('hq_openai.configured',return_value=True), patch('hq_spending_ai.review_spending') as review:
+            review.return_value = dict(status='ready', items=[])
+            response = self.client.post(self.url, data={'csrf':'test'})
+            self.assertEqual(response.status_code,200)
+            review.assert_called_once()
+            self.assertNotIn(b'Jobs unavailable',response.data)
+
+    def test_unavailable_report_evidence_preserves_cash_and_withholds_cutbacks(self):
+        from contextlib import nullcontext
+        import sqlite3
+        from hq_finance_live_source import source_statuses
+        self.sign_in()
+        source = self.get_source.return_value
+        for outage in ('overrides', 'local'):
+            with self.subTest(outage=outage):
+                statuses = source_statuses(source)
+                unavailable = nullcontext()
+                if outage == 'overrides':
+                    statuses['overrides'] = dict(state='unavailable', refreshed=None, error='Unavailable')
+                else:
+                    unavailable = patch('hq_money_visual.expense_report', side_effect=sqlite3.OperationalError('offline'))
+                self.get_source.return_value = dict(source, statuses=statuses)
+                with unavailable, patch('hq_openai.configured',return_value=True), patch('hq_spending_ai.review_spending') as model:
+                    result = self.client.post(self.url, data={'csrf':'test'})
+                    self.assertEqual(result.status_code, 200)
+                    self.assertIn('£64.85', result.get_data(as_text=True))
+                    self.assertIn(b'Refresh the expense classifications', result.data)
+                    self.assertNotIn(b'Repeated payments under', result.data)
+                    model.assert_not_called()

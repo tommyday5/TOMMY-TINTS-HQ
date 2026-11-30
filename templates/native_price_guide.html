@@ -1,0 +1,29 @@
+<div data-native-price-guide data-price-guidance data-offer-id="{{ offer_id }}" data-work-id="{{ work_id }}" data-service="{{ guide.service }}">
+  <div data-price-verdict aria-live="polite">{{ guide.bands.basis }}</div>
+  <script type="application/json" data-price-bands>{{ guide.bands|tojson }}</script>
+  {% if guide.private_floor %}
+    <p>For your {{ guide.private_floor.margin_percent }}% margin, the private costing log needs a sale of at least £{{ '%.2f'|format(guide.private_floor.minimum_pence/100) }} on £{{ '%.2f'|format(guide.private_floor.cost_pence/100) }} of recorded costs.</p>
+  {% endif %}
+  <details class="native-price-options">
+    <summary>Compare with Sheets</summary>
+    {% if guide.linked %}<button type="button" data-linked>Use this job’s original worksheet prices</button>{% endif %}
+    <button type="button" data-services>Load Cost Library services</button>
+    <div data-inputs hidden>
+      <label>Cost Library service<select form="private-price-comparison" data-field="service"></select></label>
+      <label>Customer pricing<select form="private-price-comparison" data-field="tier"><option value="">Choose a tier</option>
+        {% for tier in ('retail','trade','maintenance') %}<option value="{{ tier }}" {% if guide.tier == tier %}selected{% endif %}>{{ tier.title() }}</option>{% endfor %}
+      </select></label>
+      <label>Travel charge (£)<input form="private-price-comparison" type="number" data-field="travel" min="0" step=".01" inputmode="decimal" placeholder="Enter 0 for workshop work"></label>
+      <details><summary>Adjust job hours and costs</summary>
+        <p>Saved job figures are filled in where available. A blank field uses the selected service’s standard allowance.</p>
+        <label>Total hours<input form="private-price-comparison" type="number" data-field="hours" data-minutes="{{ guide.minutes }}" min="0" step="any" value="{{ guide.hours }}"></label>
+        <label>Materials (£)<input form="private-price-comparison" type="number" data-field="materials" min="0" step=".01" value="{{ guide.materials }}"></label>
+        <label>Consumables (£)<input form="private-price-comparison" type="number" data-field="consumables" min="0" step=".01" value="{{ guide.consumables }}"></label>
+      </details>
+      <label data-loyalty {% if guide.tier != 'trade' %}hidden{% endif %}>Customer loyalty (%)<input form="private-price-comparison" type="number" data-field="loyalty_percent" min="0" max="100" step="any" placeholder="Use matching customer in Sheets"></label>
+      <button type="button" data-apply>Compare this service</button>
+    </div>
+    <button type="button" data-reset hidden>Use saved job figures</button>
+    <p role="status" data-guide-status></p><a data-connect href="/auth/sheets/connect" hidden>Connect Google Sheets</a>
+  </details>
+</div>

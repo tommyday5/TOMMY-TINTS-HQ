@@ -28,5 +28,5 @@ jobs:
           if [ -d tests ]; then
             python -m unittest discover -s tests -v
           fi
-      - name: Test app update detection
-        run: node --test tests/hq-updates.test.cjs tests/hq-reactor.test.cjs tests/job-timer.test.cjs tests/timer-push-enrollment.test.cjs tests/receipt-allocations.test.cjs tests/time-entry.test.cjs tests/grouped-job-pdf.test.cjs tests/hq-mobile-nav.test.cjs tests/sheet-job-browser.test.cjs tests/job-actuals.test.cjs
+      - name: Run browser behaviour tests
+        run: node --test tests/*.test.cjs
