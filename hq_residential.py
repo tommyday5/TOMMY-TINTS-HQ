@@ -199,7 +199,7 @@ def stamp(data,result):
 
 @residential.after_request
 def privacy(response):
-    response.headers['Cache-Control']='private, no-store';response.headers['X-Robots-Tag']='noindex, nofollow';return response
+    response.headers['Cache-Control']='private, no-store';response.headers['X-Robots-Tag']='noindex, nofollow';response.headers['Referrer-Policy']='no-referrer';return response
 
 @residential.route('/hq/residential-tinting',methods=['GET','POST'])
 @required
