@@ -18,22 +18,28 @@ button.secondary{background:#262b33;border-color:#666}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f2cb24;outline-offset:3px}
 summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type=checkbox]{width:auto;min-width:24px;min-height:24px;vertical-align:middle}button{min-height:48px}.entry-actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}.entry-actions a{border:1px solid #555962;border-radius:8px;padding:12px;text-decoration:none}.time-parts{display:grid;grid-template-columns:1fr 1fr;gap:12px}li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 @media(max-width:600px){.grid{grid-template-columns:1fr}}
-</style><link rel="stylesheet" href="/static/job-timer.css"><script defer src="/static/job-timer.js"></script><script defer src="/static/time-entry.js"></script></head><body><main>
+</style><link rel="stylesheet" href="/static/job-timer.css?v=rev-counter-1"><script defer src="/static/job-timer.js?v=rev-counter-1"></script><script defer src="/static/time-entry.js"></script></head><body><main>
 <p><a href="/hq/work/{{ work.id }}/progress">← Workshop progress</a> · <a href="/?page=jobs">HQ job cards</a> · <a href="/hq/work/{{ work.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ work.id }}/expenses">Expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Combined job costs</a></p>
-<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1><nav class="entry-actions" aria-label="Timer actions"><a href="#serverTimer">Track now</a><a href="#earlierEntry">Add earlier hours</a><a href="/hq/work/{{ work.id }}/labour-breakdown">Rate &amp; PDF</a></nav>
+<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1><nav class="entry-actions" aria-label="Timer actions"><a href="#serverTimer">Track now</a><a href="#earlierEntry">Add earlier hours</a><a href="/hq/work/{{ work.id }}/labour-breakdown">Rate &amp; PDF</a><a href="/hq/jobs/breakdown">Group jobs &amp; PDF</a></nav>
 {% set total_allowance = timer.allowance_minutes if timer else (timer_history.previous_saved_allowance if timer_history is defined and timer_history.has_previous_saved_session else (timer_history.planned_allowance if timer_history is defined else none)) %}
 <section class="panel" id="serverTimer" data-status-url="{{ url_for('.job_timer_live_status', work_id=work.id) }}" data-work-revision="{{ work.revision }}" data-session-id="{{ timer.id if timer else '' }}" data-timer-revision="{{ timer.revision if timer else -1 }}" data-has-session="{{ 'yes' if timer else 'no' }}" data-seconds="{{ timer.display_seconds if timer else 0 }}" data-running="{{ 'yes' if timer and timer.state == 'running' else 'no' }}" data-allowance="{{ total_allowance if total_allowance is not none else 0 }}" data-recorded="{{ work.minutes_total }}" data-break="{{ timer.display_break if timer else 0 }}" data-paused="{{ 'yes' if timer and timer.state == 'paused' else 'no' }}">
 <h2>{{ 'Working now' if timer and timer.state == 'running' else 'On a break' if timer and timer.state == 'paused' else 'Review this session' if timer and timer.state == 'review' else 'Ready to continue' if work.minutes_total else 'Ready to start' }}</h2>
-<p><strong>Already saved: {{ work.minutes_total // 60 }}h {{ work.minutes_total % 60 }}m</strong>{% if total_allowance is not none %} · Total allowance: {{ total_allowance // 60 }}h {{ total_allowance % 60 }}m{% endif %}</p>
-<p id="serverRemaining" role="status">{% if total_allowance is not none %}{% set remaining=total_allowance-work.minutes_total %}{% if remaining>=0 %}{{ remaining // 60 }}h {{ remaining % 60 }}m remaining before this session{% else %}{{ (-remaining) // 60 }}h {{ (-remaining) % 60 }}m over allowance{% endif %}{% else %}Total allowance not recorded{% endif %}</p>
-<p>Continue adds today's session to this same job. Saved hours are included in the total allowance; they are never reset.</p>
-<article class="timer-job"><div><strong>{{ work.service }}</strong><p>{{ work.customer_name }} · {{ work.make }} {{ work.model }} · {{ work.registration }}</p></div><a href="/hq/timer">Change job ›</a></article>
-<p><strong>{{ work.minutes_total }} minutes</strong> already saved against this job (excludes current session).</p>
-<p>Server-recorded time survives reload, device lock, logout and another device. Pause before taking a break or leaving work; locking the phone does not pause the timer.</p>
-<div class="allowance-ring" id="serverAllowanceRing" role="progressbar" aria-label="Estimated total labour allowance used" aria-valuemin="0" aria-valuemax="100"><div class="ring-inner"><strong id="serverPercent">—</strong><small>of total job allowance</small><output id="serverTotalClock" aria-live="off">{{ work.minutes_total * 60 + (timer.display_seconds if timer else 0) }} seconds</output><span>Saved labour + current session</span></div></div>
+<article class="timer-job"><div><strong>{{ work.customer_name }} · {{ work.make }} {{ work.model }}</strong><p>{{ work.service }}{% if work.registration %} · {{ work.registration }}{% endif %}</p></div><a href="/hq/timer">Change job ›</a></article>
+<div class="rev-instrument">
+<div class="allowance-ring rev-dial" id="serverAllowanceRing" role="progressbar" aria-label="Estimated total labour allowance used" aria-valuemin="0" aria-valuemax="100">
+<svg class="rev-scale" viewBox="0 0 400 400" aria-hidden="true" focusable="false">
+<circle class="rev-track" cx="200" cy="200" r="166" pathLength="100"/>
+<circle class="rev-progress" cx="200" cy="200" r="166" pathLength="100"/>
+<g class="rev-ticks">{% for tick in range(61) %}<line x1="200" y1="{{ 54 if tick % 5 == 0 else 60 }}" x2="200" y2="{{ 70 if tick % 5 == 0 else 67 }}" transform="rotate({{ -135 + tick * 4.5 }} 200 200)"/>{% endfor %}</g>
+<g class="rev-marker"><path d="M200 24 L194 40 L206 40 Z"/></g>
+<text x="96" y="306">0</text><text x="200" y="94">50</text><text x="304" y="306">100%</text>
+</svg>
+<div class="ring-inner"><small>TOTAL WORKING TIME</small><output id="serverTotalClock" aria-live="off">{{ '%02d:%02d:%02d'|format((work.minutes_total * 60 + (timer.display_seconds if timer else 0)) // 3600, (work.minutes_total * 60 + (timer.display_seconds if timer else 0)) % 3600 // 60, (timer.display_seconds if timer else 0) % 60) }}</output><strong id="serverPercent">—</strong><span>of total job allowance</span><p id="serverRemaining" role="status">{% if total_allowance is not none %}{% set remaining=total_allowance-work.minutes_total-((timer.display_seconds // 60) if timer else 0) %}{{ (remaining|abs) // 60 }}h {{ (remaining|abs) % 60 }}m {{ "remaining" if remaining>=0 else "over allowance" }}{% else %}Total allowance not recorded{% endif %}</p></div>
+</div>
 <p class="timer-state">{{ timer.state|upper if timer else 'STANDBY' }}</p>
-<p>Current session: <strong id="serverClock" aria-live="off">{{ timer.display_seconds if timer else 0 }} seconds</strong></p>
-<p>Excluded session breaks: <strong id="serverBreakClock" aria-live="off">{{ timer.display_break if timer else 0 }} seconds</strong></p>
+</div>
+<div class="rev-summary"><div><span>Already saved</span><strong>{{ work.minutes_total // 60 }}h {{ work.minutes_total % 60 }}m</strong></div><div><span>This session</span><strong id="serverClock" aria-live="off">{{ timer.display_seconds if timer else 0 }} seconds</strong></div><div><span>Total allowance</span><strong>{% if total_allowance is not none %}{{ total_allowance // 60 }}h {{ total_allowance % 60 }}m{% else %}Unknown{% endif %}</strong></div></div>
+<p class="rev-breaks">Excluded session breaks: <strong id="serverBreakClock" aria-live="off">{{ timer.display_break if timer else 0 }} seconds</strong></p>
 {% if work.can_edit_time and (not timer or timer.state != 'review') %}
 <form method="post" action="/hq/work/{{ work.id }}/timer">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -62,10 +68,10 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <input type="hidden" name="timer_revision" value="{{ timer.revision }}">
 <input type="hidden" name="timer_session" value="{{ timer.id }}">
 <input type="hidden" name="operation_id" value="{{ allowance_operation }}">
-<label for="editAllowance">Estimated total job minutes</label>
+<details><summary>Adjust total time allowance</summary><label for="editAllowance">Estimated total job minutes</label>
 <input id="editAllowance" name="allowance_minutes" type="number" min="1" max="30000" step="1" required value="{{ timer.allowance_minutes if timer.allowance_minutes is not none else '' }}">
 <p class="hint">Changing this estimate does not reset working time, breaks, actual cost or customer price.</p>
-<button class="secondary" name="action" value="allowance">Save estimated allowance</button>
+<button class="secondary" name="action" value="allowance">Save estimated allowance</button></details>
 </form>
 {% if timer.allowance_minutes is not none %}
 <form method="post" action="/hq/work/{{ work.id }}/timer">
@@ -80,7 +86,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 </form>
 {% endif %}
 {% endif %}
-<p>Finishing a session stops the clock for review and saving. It does not mark the whole repair completed. <a href="/hq/work/{{ work.id }}/edit">Open job card</a> to manage the job.</p><p id="serverAllowanceNotice" aria-live="off"></p>
+<details class="rev-help"><summary>How time is saved</summary><p><strong>{{ work.minutes_total }} minutes</strong> already saved against this job (excludes current session).</p><p>Continue adds to this same job. Saved hours count towards the total allowance. Server-recorded time survives reload, device lock and logout. Pause before taking a break; locking the phone does not pause the timer.</p><p>Finishing a session stops the clock for review and saving. It does not mark the whole repair completed. <a href="/hq/work/{{ work.id }}/edit">Open job card</a> to manage the job.</p></details><p id="serverAllowanceNotice" aria-live="off"></p>
 <p id="serverSyncNotice" role="status">Live clock verification pending. No background push is sent.</p>
 <a id="serverReload" href="{{ url_for('.edit_work_time', work_id=work.id) }}" hidden>Reload current job timer (unsaved form edits will be lost)</a>
 </section>

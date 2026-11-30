@@ -5,7 +5,7 @@ if($('clockStart')){$('clockStart').onclick=()=>{if(!state.start){if(state.pause
 (()=>{'use strict';
 const root=document.getElementById('serverTimer');if(!root)return;
 const get=id=>document.getElementById(id),clock=get('serverClock'),totalClock=get('serverTotalClock'),breakClock=get('serverBreakClock'),ring=get('serverAllowanceRing'),percent=get('serverPercent'),notice=get('serverAllowanceNotice'),syncNotice=get('serverSyncNotice'),reload=get('serverReload');
-let initial=Number(root.dataset.seconds),initialBreak=Number(root.dataset.break||0),started=performance.now(),stale=false,pending=false;
+let initial=Number(root.dataset.seconds),initialBreak=Number(root.dataset.break||0),started=performance.now(),stale=false,pending=false,unverified=false;
 const recorded=Number(root.dataset.recorded)*60;let allowance=Number(root.dataset.allowance)*60;
 const format=s=>[Math.floor(s/3600),Math.floor(s%3600/60),Math.floor(s%60)].map(v=>String(v).padStart(2,'0')).join(':');
 function render(){
@@ -13,14 +13,14 @@ function render(){
   const elapsed=Math.max(0,Math.floor((performance.now()-started)/1000)),seconds=initial+(root.dataset.running==='yes'?elapsed:0),breaks=initialBreak+(root.dataset.paused==='yes'?elapsed:0),total=seconds+recorded,ratio=allowance>0?total/allowance:0;
   clock.textContent=format(seconds);if(totalClock)totalClock.textContent=format(total);if(breakClock)breakClock.textContent=format(breaks);
   if(percent)percent.textContent=allowance>0?Math.floor(ratio*100)+'%':'—';
-  if(ring){ring.style.setProperty('--used',Math.min(100,ratio*100)+'%');if(allowance>0){ring.setAttribute('aria-valuenow',String(Math.min(100,Math.floor(ratio*100))));ring.setAttribute('aria-valuetext',Math.floor(ratio*100)+' percent used')}else{ring.removeAttribute('aria-valuenow');ring.setAttribute('aria-valuetext','Allowance unknown')}}
+  if(ring){ring.style.setProperty('--used',Math.min(100,ratio*100)+'%');ring.style.setProperty('--arc',String(Math.min(1,ratio)*75));ring.style.setProperty('--angle',(-135+Math.min(1,ratio)*270)+'deg');ring.dataset.motion=unverified?'unverified':root.dataset.running==='yes'?'running':root.dataset.paused==='yes'?'paused':'standby';ring.dataset.level=allowance<=0?'unknown':ratio>=1?'over':ratio>=.9?'critical':ratio>=.75?'warning':'normal';if(allowance>0){ring.setAttribute('aria-valuenow',String(Math.min(100,Math.floor(ratio*100))));ring.setAttribute('aria-valuetext',Math.floor(ratio*100)+' percent used')}else{ring.removeAttribute('aria-valuenow');ring.setAttribute('aria-valuetext','Allowance unknown')}}
   const message=allowance<=0?'No allowance recorded.':total>allowance?'Allowance exceeded by '+format(total-allowance)+'. Review scope before continuing.':total===allowance?'Allowance reached. Review scope before continuing.':(total*5>=allowance*4?'Approaching labour allowance · ':'')+format(allowance-total)+' remaining';
   if(notice.textContent!==message)notice.textContent=message;
-  if(get("serverRemaining"))get("serverRemaining").textContent=message;
+  if(get("serverRemaining"))get("serverRemaining").textContent=allowance<=0?"Allowance unknown":format(Math.abs(allowance-total))+(total>allowance?" over allowance":" remaining");
 }
 function setNotice(message){if(syncNotice&&syncNotice.textContent!==message)syncNotice.textContent=message}
 function markStale(){
-  stale=true;notice.textContent='Clock paused on this screen: server records changed.';
+  stale=true;if(ring)ring.dataset.motion='stale';notice.textContent='Clock paused on this screen: server records changed.';
   setNotice('This job or timer changed on another screen. Reload before making timer changes. The server timer itself has not been paused.');
   if(reload)reload.hidden=false;
   for(const button of root.querySelectorAll('form button'))button.disabled=true;
@@ -34,10 +34,10 @@ async function refresh(){
     const data=await response.json();
     if(!Number.isSafeInteger(data.work_revision)||!Number.isSafeInteger(data.timer_revision)||!Number.isSafeInteger(data.saved_minutes)||!Number.isSafeInteger(data.active_seconds)||!Number.isSafeInteger(data.break_seconds)||data.active_seconds<0||data.break_seconds<0||data.saved_minutes<0)throw Error('invalid status');
     if(data.work_revision!==Number(root.dataset.workRevision)||data.timer_revision!==Number(root.dataset.timerRevision)||(data.session_id||'')!==root.dataset.sessionId||data.saved_minutes*60!==recorded){markStale();return}
-    initial=data.active_seconds;initialBreak=data.break_seconds;started=performance.now();
+    unverified=false;initial=data.active_seconds;initialBreak=data.break_seconds;started=performance.now();
     setNotice('Clock checked against server. No background push is sent.');render();
   }catch{
-    setNotice('Live verification unavailable. Display is estimated from the last known server state; reconnect or sign in and reload to verify.');
+    unverified=true;if(ring)ring.dataset.motion='unverified';setNotice('Live verification unavailable. Display is estimated from the last known server state; reconnect or sign in and reload to verify.');
   }finally{pending=false}
 }
 render();refresh();setInterval(render,1000);setInterval(refresh,15000);
