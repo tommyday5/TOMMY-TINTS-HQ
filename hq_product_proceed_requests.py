@@ -136,6 +136,18 @@ def _tables(db):
         UNIQUE(order_id,revision)
     )""")
 
+    # Customer-reported receipt or issue is separate from owner evidence and payment.
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_product_handover_responses (
+        order_id TEXT NOT NULL REFERENCES hq_product_orders(id),
+        handover_revision INTEGER NOT NULL,
+        customer_id TEXT NOT NULL REFERENCES hq_customers(id),
+        decision TEXT NOT NULL CHECK(decision IN ('received','issue')),
+        occurred_at TEXT NOT NULL,
+        PRIMARY KEY(order_id,handover_revision,decision),
+        FOREIGN KEY(order_id,handover_revision)
+            REFERENCES hq_product_order_handover_events(order_id,revision)
+    )""")
+
     # Append-only planning ledger. An amount is a proposed deposit, never a receipt.
     db.execute("""CREATE TABLE IF NOT EXISTS hq_product_order_deposit_events (
         order_id TEXT NOT NULL REFERENCES hq_product_orders(id),
@@ -156,6 +168,40 @@ def _tables(db):
         FOREIGN KEY(order_id,deposit_revision)
             REFERENCES hq_product_order_deposit_events(order_id,revision)
     )""")
+
+
+def respond_to_handover(basket_id, customer_id, order_id, revision, decision):
+    """Customer report only. A later issue supersedes a receipt acknowledgement."""
+    for ident in (basket_id, customer_id, order_id):
+        _id(ident)
+    if type(revision) is not int or revision < 1 or decision not in ("received", "issue"):
+        raise ValueError("Invalid handover response")
+    with canonical_db() as db:
+        _tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT h.state,h.revision,p.status AS request_status,
+            o.status AS order_status
+            FROM hq_product_proceed_requests p
+            JOIN hq_product_orders o ON o.request_id=p.id AND o.customer_id=p.customer_id
+                AND o.quote_id=p.quote_id
+            LEFT JOIN hq_product_order_handover h ON h.order_id=o.id
+            WHERE p.basket_id=? AND p.customer_id=? AND o.id=?""",
+            (basket_id,customer_id,order_id)).fetchone()
+        if not row:
+            raise LookupError("Product order not found")
+        if (row["state"] != "recorded" or row["revision"] != revision
+                or row["request_status"] != "approved" or row["order_status"] == "cancelled"):
+            raise ValueError("Handover changed; reload current details")
+        existing = {r["decision"] for r in db.execute("""SELECT decision
+            FROM hq_product_handover_responses WHERE order_id=?
+            AND handover_revision=? AND customer_id=?""",(order_id,revision,customer_id))}
+        if decision in existing:
+            return
+        if "issue" in existing:
+            raise ValueError("Your issue is already awaiting review")
+        db.execute("""INSERT INTO hq_product_handover_responses
+            (order_id,handover_revision,customer_id,decision,occurred_at)
+            VALUES (?,?,?,?,?)""",(order_id,revision,customer_id,decision,_now()))
 
 
 def acknowledge_deposit_plan(basket_id, customer_id, order_id, deposit_revision):
@@ -495,6 +541,12 @@ def customer_proceed_state(basket_id, customer_id):
             COALESCE(f.public_note,'') AS preparation_note,
             o.id AS order_id,o.status AS order_status,o.public_note AS order_note,
             h.state AS handover_state, h.handover_date, h.public_note AS handover_note,
+            h.revision AS handover_revision,
+            (SELECT r.decision FROM hq_product_handover_responses r
+                WHERE r.order_id=o.id AND r.handover_revision=h.revision
+                AND r.customer_id=p.customer_id
+                ORDER BY CASE r.decision WHEN 'issue' THEN 0 ELSE 1 END LIMIT 1)
+                AS handover_response,
             CASE WHEN q.status='approved' AND q.revision=p.quote_revision
                 AND o.quote_revision=q.revision AND o.status='open'
                 AND o.approved_total_pence=q.approved_total_pence
@@ -536,6 +588,8 @@ def customer_proceed_state(basket_id, customer_id):
                     result["handover_state"] = row["handover_state"]
                     result["handover_date"] = row["handover_date"]
                     result["handover_note"] = row["handover_note"]
+                    result["handover_revision"] = row["handover_revision"]
+                    result["handover_response"] = row["handover_response"]
         return result
 
 
@@ -580,6 +634,11 @@ def owner_proceed_requests():
                     LEFT JOIN hq_product_deposit_acknowledgements a ON a.order_id=d.order_id
                         AND a.deposit_revision=d.revision AND a.customer_id=?
                     WHERE d.order_id=? ORDER BY d.revision DESC""", (item["customer_id"],item["order_id"],))]
+                if item["order_id"] else [])
+            item["customer_handover_history"] = (
+                [dict(event) for event in db.execute("""SELECT handover_revision,decision,occurred_at
+                    FROM hq_product_handover_responses WHERE order_id=? AND customer_id=?
+                    ORDER BY occurred_at DESC""",(item["order_id"],item["customer_id"]))]
                 if item["order_id"] else [])
             item["handover_history"] = (
                 [dict(event) for event in db.execute("""
@@ -751,6 +810,32 @@ def customer_acknowledge_deposit(basket_id):
         return str(exc), 409
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.warning("Customer deposit acknowledgement unavailable")
+        abort(503)
+    return redirect("/customer/basket-requests", code=303)
+
+
+@product_proceed.post("/customer/basket-requests/<basket_id>/respond-handover")
+def customer_respond_handover(basket_id):
+    customer_id = active_customer()
+    if not customer_id:
+        return redirect("/customer/login")
+    if request.content_length is None or request.content_length > 1600:
+        abort(413)
+    csrf = session.get("customer_portal_csrf")
+    if not csrf or not secrets.compare_digest(request.form.get("csrf", ""), csrf):
+        abort(403)
+    raw = request.form.get("handover_revision", "")
+    if not _REV.fullmatch(raw):
+        abort(400)
+    try:
+        respond_to_handover(basket_id, customer_id, request.form.get("order_id"),
+                            int(raw), request.form.get("decision"))
+    except LookupError:
+        abort(404)
+    except ValueError as exc:
+        return str(exc), 409
+    except (sqlite3.Error, OSError, RuntimeError):
+        current_app.logger.warning("Customer handover response unavailable")
         abort(503)
     return redirect("/customer/basket-requests", code=303)
 
