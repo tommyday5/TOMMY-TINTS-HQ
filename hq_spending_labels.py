@@ -82,26 +82,32 @@ def _matches(alias, name):
     return any(name[i:i + len(alias)] == alias for i in range(len(name) - len(alias) + 1))
 
 
-def payee_detail(name, rules):
+def _payee_match(name, rules):
     words = _words(name)
     matches = [rule for rule in rules if _matches(rule.alias, words)]
-    if not matches or any(not rule.label for rule in matches):
-        return None
+    if not matches:
+        return None, None
+    if any(not rule.label for rule in matches):
+        return None, "uncertain"
     labels = {rule.label.casefold(): rule.label for rule in matches}
     if len(labels) == 1:
-        return next(iter(labels.values()))
+        return next(iter(labels.values())), None
     # A narrower high-confidence rule can coexist with a broad rule only when
     # its explicit detail type is a complete alternative in the broader label.
     specific = {rule for rule in matches if rule.high_confidence and rule.detail_type}
     if len(specific) != 1:
-        return None
+        return None, "conflict"
     rule = specific.pop()
     kind = rule.detail_type.casefold()
     for label in labels:
         if label != rule.label.casefold() and not {kind, kind + "s"}.intersection(
                 part.strip() for part in label.split("/")):
-            return None
-    return rule.label
+            return None, "conflict"
+    return rule.label, None
+
+
+def payee_detail(name, rules):
+    return _payee_match(name, rules)[0]
 
 
 def attach_spending_labels(entries, rules):
@@ -113,6 +119,9 @@ def attach_spending_labels(entries, rules):
             continue
         name = entry["name"]
         if name not in by_name:
-            by_name[name] = payee_detail(name, rules)
-        if by_name[name]:
-            entry["bill_detail"] = by_name[name]
+            by_name[name] = _payee_match(name, rules)
+        detail, issue = by_name[name]
+        if detail:
+            entry["bill_detail"] = detail
+        if issue:
+            entry["rule_issue"] = issue

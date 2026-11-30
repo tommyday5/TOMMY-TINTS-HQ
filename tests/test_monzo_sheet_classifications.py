@@ -101,6 +101,33 @@ class MonzoSheetReviewTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM monzo_sheet_classification_events").fetchone()[0],3)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],0)
 
+    def test_expense_report_use_is_explicit_exact_and_reversible(self):
+        ref = "tx_synthetic_1"
+        other = "tx_another"
+        self.rows.append(example(other))
+        self.assertEqual(self.client.get(self.url + "?ref=" + ref).status_code, 302)
+        self.login()
+        focused = self.client.get(self.url, query_string={"ref": ref})
+        self.assertEqual(focused.status_code, 200)
+        self.assertNotIn(other, focused.get_data(as_text=True))
+        entry = self.feed()[ref]
+        fields = dict(csrf="test-csrf", ref=ref, evidence=entry["evidence"], legacy_evidence=entry["legacy_evidence"])
+        self.client.post(self.url, data=dict(fields, action="save", revision="0", category="fuel", confirm="yes"))
+        page = self.client.get(self.url, query_string={"ref": ref})
+        self.assertIn(b"Apply reviewed category to Money", page.data)
+        apply = dict(fields, action="use_in_money", revision="1", use_revision="0")
+        self.assertEqual(self.client.post(self.url, data=dict(apply, csrf="bad")).status_code, 403)
+        self.assertEqual(self.client.post(self.url + "?ref=" + other, data=apply).status_code, 409)
+        self.assertEqual(self.client.post(self.url, data=dict(apply, evidence="f"*64)).status_code, 409)
+        used = self.client.post(self.url, data=apply)
+        self.assertEqual(used.status_code, 200)
+        self.assertIn(b"Applied to Money expenses", used.data)
+        self.assertEqual(self.client.post(self.url, data=apply).status_code, 200)
+        self.assertEqual(self.client.post(self.url, data=dict(apply, action="stop_using_in_money", use_revision="1")).status_code, 200)
+        with connect() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT enabled FROM hq_spending_report_uses ORDER BY revision")],[1,0])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],0)
+
     def test_legacy_override_join_and_changed_context(self):
         legacy=parse_legacy({"range":LEGACY_SOURCE,"values":[LEGACY_HEADER,
             ["tx_other","Other"],[],["tx_synthetic_1","Legacy fuel","Confirmed"]]})

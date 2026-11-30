@@ -67,7 +67,7 @@ def _spending_period(command):
     return None
 
 
-def _saved_finance_source():
+def _saved_finance_source(start, end):
     # get_source() can refresh Google. Chat only reads the last successful
     # snapshot, and opening the database read-only avoids initialising it here.
     root = os.environ.get("HQ_DATA_DIR", "")
@@ -76,9 +76,15 @@ def _saved_finance_source():
     path = (Path(root) / "customer_requests.sqlite3").resolve()
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
             row = db.execute("SELECT data FROM finance_live_source_snapshot WHERE id=1").fetchone()
-        return json.loads(row[0]) if row else None
-    except (sqlite3.Error, ValueError, OSError):
+            source = json.loads(row[0]) if row else None
+            if isinstance(source, dict) and isinstance(source.get("entries"), list):
+                from hq_expense_calibration import expense_report
+                source["entries"], _ = expense_report(db, source["entries"], start, end)
+            return source
+    except (sqlite3.Error, ValueError, OSError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -93,11 +99,18 @@ def _spending_reply(intent, start, end):
         return ("For upcoming or overdue payments, open Finance → Money overview → "
                 "Reported balance & upcoming pressure to review recorded commitments. "
                 "Ask “What bills did I pay this month?” for the payees already in the Monzo worksheet.")
-    source = _saved_finance_source()
-    if not isinstance(source, dict) or source.get("error") or not isinstance(source.get("entries"), list):
+    source = _saved_finance_source(start.isoformat(), end.isoformat())
+    from hq_finance_live_source import source_statuses
+    if not isinstance(source, dict) or not isinstance(source.get("entries"), list):
         return "Open Finance → Money overview and refresh the connected transactions. A usable spending snapshot is unavailable."
+    statuses = source_statuses(source)
+    feed = statuses["monzo"]
+    if feed["state"] != "current":
+        return "Open Finance → Money overview and refresh the connected transactions. A usable spending snapshot is unavailable."
+    if intent == "cutbacks" and statuses["overrides"]["state"] != "current":
+        return "Open Finance → Money overview and refresh the workbook category overrides before reviewing possible cutbacks."
     try:
-        refreshed = datetime.fromisoformat(source["refreshed"]).astimezone(_UK)
+        refreshed = datetime.fromisoformat(feed["refreshed"]).astimezone(_UK)
         report = build_spending_report(source["entries"], start.isoformat(), end.isoformat())
     except (ValueError, TypeError, KeyError, AttributeError):
         return "The saved spending data needs a refresh. Open Finance → Money overview and refresh the connected transactions."
@@ -111,18 +124,18 @@ def _spending_reply(intent, start, end):
     if coverage["partial"]:
         footer += " The feed spans only part of this period."
     if intent == "bills":
-        bills = next((group for group in report["categories"] if group["name"].casefold() == "bills"), None)
-        if not bills:
+        bills = report["source_bills"]
+        if not bills["count"]:
             return f"No outgoing payments are labelled Bills for {period} in this snapshot.\n{footer}"
-        lines = [f"For {period}, the workbook labels {_money(bills['pence'])} across "
+        lines = [f"For {period}, the feed originally labelled {_money(bills['pence'])} across "
                  f"{bills['count']} outgoing payment{'s' if bills['count'] != 1 else ''} as Bills."]
         for payee in bills["payees"][:8]:
             name = _source_text(payee["name"])
-            hint = f" ({_source_text(payee['bill_detail'])}, workbook label)" if payee["bill_detail"] else ""
+            hint = f" ({_source_text(payee['purpose'])}, {payee['basis']})" if payee["purpose"] else ""
             lines.append(f"• {name}{hint} — {_money(payee['pence'])}, {payee['count']} "
                          f"payment{'s' if payee['count'] != 1 else ''}, latest {payee['last_day']}.")
         if len(bills["payees"]) > 8:
-            lines.append(f"Showing 8 of {len(bills['payees'])} payees. Open Bills in Money overview for all of them.")
+            lines.append(f"Showing 8 of {len(bills['payees'])} payee and purpose groups. Open See your bills in the spending reader for all of them.")
     else:
         reviews = report["review_items"][:3]
         if not reviews:

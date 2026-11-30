@@ -69,7 +69,8 @@ class SpendingLabelTests(unittest.TestCase):
              patch("hq_finance_live_source.jobs", return_value=[]), \
              patch("hq_spending_labels.requests.get", side_effect=requests.Timeout):
             snapshot = get_source(force=True)
-            self.assertIsNone(snapshot["error"])
+            self.assertEqual(snapshot["statuses"]["monzo"]["state"], "current")
+            self.assertEqual(snapshot["statuses"]["labels"]["state"], "unavailable")
             self.assertFalse(snapshot["spending_labels_available"])
             self.assertEqual(snapshot["entries"], [entry])
             with connect() as db:

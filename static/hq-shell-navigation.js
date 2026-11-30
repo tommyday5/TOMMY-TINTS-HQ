@@ -38,6 +38,7 @@ function hqShellNavigation(browser, titles, activate) {
     if (page === "overview") url.searchParams.delete("page");
     else url.searchParams.set("page", page);
     url.searchParams.delete("source");
+    url.searchParams.delete("sheet_q");
     url.searchParams.delete("job_id");
     url.searchParams.delete("return_to");
     url.hash = "";

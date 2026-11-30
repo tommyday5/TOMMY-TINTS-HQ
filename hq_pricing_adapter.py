@@ -3,7 +3,10 @@
 This module does not connect to Google Sheets. It accepts values fetched by an
 authorised service account; the workbook remains the source of truth.
 """
-from decimal import Decimal, InvalidOperation
+from collections import Counter
+from decimal import Decimal
+
+from hq_sheet_job_values import worksheet_job_detail
 from quote_engine import amount
 
 def money_cell(value):
@@ -50,32 +53,47 @@ def library_from_values(rows):
         raise ValueError("No Cost Library services found")
     return result
 
-def jobs_for_timer(rows, *, include_job_labels=False):
-    headers=None
-    output={}
+def jobs_for_timer(rows, *, include_job_labels=False, reference_counts=None):
+    headers = None
+    output = {}
     for sheet_row, row in enumerate(rows, start=4):
-        if row and str(row[0]).strip()=="Job ID":
-            headers=[str(c).strip() for c in row]
+        if row and str(row[0]).strip() == "Job ID":
+            headers = [str(cell).strip() for cell in row]
+            if include_job_labels:
+                named = [heading for heading in headers if heading]
+                if sheet_row != 4 or len(named) != len(set(named)):
+                    raise ValueError("Jobs worksheet headings changed")
             continue
         if headers is None or not row:
             continue
-        rec=dict(zip(headers,row))
-        job_id=str(rec.get("Job ID","")).strip().upper()
-        if not job_id:
+        # An omitted trailing cell is blank. An absent header is an unknown field.
+        record = dict.fromkeys(headers)
+        record.update(zip(headers, row))
+        reference = str(record.get("Job ID") or "").strip().upper()
+        if not reference:
             continue
-        key = job_id
+        key = reference
         if key in output:
-            key = f"{job_id} (sheet row {sheet_row})"
+            key = f"{reference} (sheet row {sheet_row})"
             while key in output:
                 key += " duplicate"
-        raw=rec.get("Quoted Hours") or rec.get("Total Hours") or ""
-        hours=money_cell(raw) if str(raw).strip() else Decimal("0")
-        output[key]={"job_id":job_id,"sheet_row":sheet_row,
-            "duplicate_reference":key != job_id,"estimated_hours":str(hours),
-            "status":str(rec.get("Status","")).strip(),
-            "services":[str(rec.get("Service "+str(i),"")).strip() for i in range(1,6) if str(rec.get("Service "+str(i),"")).strip()]}
+        services = [str(record.get(f"Service {i}") or "").strip() for i in range(1, 6)]
+        item = {"job_id": reference, "sheet_row": sheet_row, "duplicate_reference": key != reference,
+                "status": str(record.get("Status") or "").strip(), "services": [name for name in services if name]}
         if include_job_labels:
+            detail = worksheet_job_detail(record)
+            item["worksheet"] = detail
+            item["estimated_hours"] = detail["quoted_hours"]
             for field, heading in (("customer_label", "Customer"), ("vehicle_label", "Vehicle/Reg")):
-                cell = rec.get(heading)
-                output[key][field] = cell.strip() if isinstance(cell, str) else ""
+                value = record.get(heading)
+                item[field] = value.strip() if isinstance(value, str) else ""
+        else:
+            raw = record.get("Quoted Hours") or record.get("Total Hours") or ""
+            item["estimated_hours"] = str(money_cell(raw))
+        output[key] = item
+
+    if include_job_labels:
+        counts = reference_counts if reference_counts is not None else Counter(row["job_id"] for row in output.values())
+        for row in output.values():
+            row["duplicate_reference"] = counts.get(row["job_id"], 0) > 1
     return output

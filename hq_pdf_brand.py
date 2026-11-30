@@ -152,7 +152,7 @@ def build_pdf(title, story):
 
     frame = Frame(MARGIN, frame_bottom, BODY_WIDTH, frame_height, id="work",
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
-    doc = BaseDocTemplate(out, pagesize=A4, title=f"Tommy Tints - {title}", author="Tommy Tints Ltd")
+    doc = BaseDocTemplate(out, pagesize=A4, invariant=True, title=f"Tommy Tints - {title}", author="Tommy Tints Ltd")
     doc.addPageTemplates(PageTemplate(id="customer", frames=[frame], onPage=page_art))
     doc.build(story)
     out.seek(0)

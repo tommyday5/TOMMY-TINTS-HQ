@@ -19,7 +19,8 @@ def job_document(title, job_key, fields, totals, notes, *, native=False, stages=
                 reference = customer_job_reference(db, job_key)
         except (OSError, RuntimeError, sqlite3.Error):
             abort(503)
-    if request.args.get("format") == "pdf":
+    output = request.args.get("format")
+    if output in ("pdf", "preview"):
         story = [metadata(fields), Spacer(1, 4 * mm), p("JOB REFERENCE", "label"),
                  p(reference, "muted"), Spacer(1, 7 * mm)]
         if stages:
@@ -32,7 +33,7 @@ def job_document(title, job_key, fields, totals, notes, *, native=False, stages=
             story.extend((p(note, "muted"), Spacer(1, 2 * mm)))
         filename = f"Tommy-Tints-{secure_filename(title).lower()}-{secure_filename(reference) or 'job'}.pdf"
         response = send_file(build_pdf(title, story), mimetype="application/pdf",
-                             as_attachment=True, download_name=filename)
+                             as_attachment=output == "pdf", download_name=filename)
     else:
         response = make_response(render_template(
             "hq_single_job_document.html", title=title, reference=reference, job_key=job_key, fields=fields,

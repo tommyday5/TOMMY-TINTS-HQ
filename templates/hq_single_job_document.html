@@ -12,7 +12,8 @@
   <nav class="tools" aria-label="Document actions">
     <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
     <div class="file-actions">
-      <a class="download" href="?format=pdf">Download customer PDF</a>
+      <a class="download" href="?format=preview">Preview PDF</a>
+      <a class="print" href="?format=pdf">Download customer PDF</a>
       {% if not rate_form %}<button type="button" class="print" onclick="window.print()">Print</button>{% endif %}
     </div>
   </nav>

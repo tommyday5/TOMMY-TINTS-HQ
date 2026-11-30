@@ -78,7 +78,7 @@
                 <thead><tr><th scope="col">Date</th><th scope="col">Payment type</th><th scope="col">Paid out</th></tr></thead>
                 <tbody>
                   {% for tx in payee.transactions %}
-                    <tr><td><time datetime="{{ tx.day }}">{{ uk_day(tx.day) }}</time></td><td>{{ tx.kind }}</td><td>{{ cash(tx.pence) }}</td></tr>
+                    <tr><td>{% if tx.ref %}<a class="sr-transaction-link" href="/hq/finance/monzo-classifications?ref={{ tx.ref|urlencode }}" aria-label="Review payment on {{ uk_day(tx.day) }}">{% endif %}<time datetime="{{ tx.day }}">{{ uk_day(tx.day) }}</time>{% if tx.ref %}</a>{% endif %}</td><td>{{ tx.kind }}</td><td>{{ cash(tx.pence) }}</td></tr>
                   {% endfor %}
                 </tbody>
               </table>

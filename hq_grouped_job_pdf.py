@@ -1,4 +1,5 @@
 """Owner-reviewed, same-customer grouped job PDF; no ledger or external writes."""
+import base64
 import hashlib
 import json
 import re
@@ -6,7 +7,8 @@ import secrets
 import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from flask import abort, current_app, render_template, request, send_file, session
+from flask import abort, current_app, redirect, render_template, request, send_file, session, url_for
+from cryptography.fernet import Fernet, InvalidToken
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Spacer
@@ -125,6 +127,52 @@ def pdf_bytes(rows, materials, date):
     return build_pdf("Work breakdown", story)
 
 
+def _preview_cipher():
+    # URLs can appear in server logs. Encrypt the signed receipt to keep its
+    # underlying customer/job identities and disclosure choice out of the URL.
+    secret = current_app.secret_key
+    if isinstance(secret, str):
+        secret = secret.encode()
+    key = hashlib.sha256(b"hq-opaque-work-breakdown-v1\0" + secret).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _file_url(token):
+    ticket = _preview_cipher().encrypt(token.encode()).decode()
+    return url_for(".grouped_pdf_preview", ticket=ticket)
+
+
+def _reviewed_pdf(payload, customer_id, *, attachment):
+    actor = hashlib.sha256(session["hq_sid"].encode()).hexdigest()
+    if payload["actor"] != actor or payload.get("customer_id") != customer_id:
+        abort(403)
+    try:
+        rows = grouped_snapshot(payload["ids"], payload["materials"], customer_id)
+    except ValueError:
+        abort(409, "This selection changed. Reopen grouped jobs and preview it again.")
+    if stamp(rows) != payload['stamp']:
+        abort(409, 'Jobs changed since preview. Preview again before downloading.')
+    response = send_file(pdf_bytes(rows, payload["materials"], payload["date"]),
+                         mimetype="application/pdf", as_attachment=attachment,
+                         download_name="Tommy-Tints-Work-Breakdown.pdf")
+    response.headers.update({"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                             "X-Content-Type-Options": "nosniff"})
+    return response
+
+
+@native_work.get("/hq/jobs/breakdown/preview/<ticket>.pdf")
+@required
+def grouped_pdf_preview(ticket):
+    if len(ticket) > 4096:
+        abort(400)
+    try:
+        token = _preview_cipher().decrypt(ticket.encode(), ttl=900).decode()
+        payload = signer().loads(token, max_age=900)
+    except (InvalidToken, BadSignature, UnicodeError):
+        abort(410, "This PDF preview has expired or is invalid. Return to Jobs and select the jobs again.")
+    return _reviewed_pdf(payload, payload.get("customer_id"), attachment=request.args.get("download") == "1")
+
+
 @native_work.route('/hq/jobs/breakdown', methods=['GET', 'POST'])
 @required
 def grouped_job_breakdown():
@@ -142,7 +190,7 @@ def grouped_job_breakdown():
         if not secrets.compare_digest(request.form.get('csrf', ''), session.get('csrf', 'not-set')):
             abort(403)
         action = request.form.get('action', 'preview')
-        if action not in ('pdf', 'preview', 'search', 'next', 'previous', 'clear'):
+        if action not in ('pdf', 'preview', 'preview_file', 'search', 'next', 'previous', 'clear'):
             abort(400)
         query = request.form.get('q', query)
         offset_value = request.form.get('offset', offset_value)
@@ -152,30 +200,20 @@ def grouped_job_breakdown():
         try:
             if action == 'pdf':
                 payload = signer().loads(request.form.get('preview', ''), max_age=900)
-                if payload['actor'] != actor or payload.get('customer_id') != customer_id:
-                    abort(403)
-                materials = payload['materials']
-                selected = payload['ids']
-                rows = grouped_snapshot(selected, materials, customer_id)
-                if stamp(rows) != payload['stamp']:
-                    abort(409, 'Jobs changed since preview. Preview again before downloading.')
-                response = send_file(pdf_bytes(rows, materials, payload['date']),
-                                     mimetype='application/pdf', as_attachment=True,
-                                     download_name='Tommy-Tints-Work-Breakdown.pdf')
-                response.headers['Cache-Control'] = 'private, no-store'
-                response.headers['Referrer-Policy'] = 'no-referrer'
-                return response
+                return _reviewed_pdf(payload, customer_id, attachment=True)
             if action == 'clear':
                 selected = []
             if any(not ID.fullmatch(i) for i in selected) or len(set(selected)) != len(selected):
                 abort(400)
             if len(selected) > 20:
                 raise ValueError('Choose up to 20 jobs. Untick a job before continuing.')
-            if action == 'preview':
+            if action in ('preview', 'preview_file'):
                 rows = grouped_snapshot(selected, materials, customer_id)
                 date = datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
                 token = signer().dumps(dict(ids=selected, materials=materials, stamp=stamp(rows),
                                             actor=actor, date=date, customer_id=customer_id))
+                if action == 'preview_file':
+                    return redirect(_file_url(token), 303)
             elif action == 'search':
                 query = request.form.get('find', query)
                 offset_value = '0'
@@ -208,6 +246,7 @@ def grouped_job_breakdown():
     response = current_app.make_response(render_template(
         'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials,
         error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
+        preview_file_url=_file_url(token) if token else None,
         customer_name=customer_name, selected=selected,
         off_page=[i for i in selected if i not in visible]))
     response.headers['Cache-Control'] = 'private, no-store'

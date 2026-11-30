@@ -43,16 +43,19 @@
       </details>
     </div>
 
-    {% if source.refreshed and reader.count %}
+    {% if source.statuses.monzo.refreshed and reader.count %}
       <nav class="sr-shortcuts" aria-label="Jump to spending details">
-        {% if 'bills' in reader.categories|map(attribute='name')|map('lower')|list %}<a href="{% if bills_page and bills_page != payee_page %}?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;payee_page={{ bills_page }}{% endif %}#sr-bills">See your bills</a>{% endif %}
+        {% if reader.source_bills.reclassified %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;bill_page=1#sr-source-bills">See your bills</a>
+        {% elif 'bills' in reader.categories|map(attribute='name')|map('lower')|list %}<a href="{% if bills_page and bills_page != payee_page %}?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;payee_page={{ bills_page }}{% endif %}#sr-bills">See your bills</a>{% endif %}
+        <a href="#expense-review">Expense breakdown</a>
         <a href="#sr-payees-title">Who you paid</a>
         <a href="#sr-review-title">Spending to review</a>
       </nav>
     {% endif %}
 
-    {% if source.error %}<p class="sr-notice" role="alert">{{ source.error }}</p>{% endif %}
-    {% if source.refreshed %}
+    {% if source.statuses.monzo.error %}<p class="sr-notice" role="alert">{{ source.statuses.monzo.error }}{% if source.statuses.monzo.refreshed %} Showing the last successful feed from {{ source.statuses.monzo.refreshed }}.{% endif %}</p>{% endif %}
+    {% if source.statuses.overrides and source.statuses.overrides.error and source.legacy_labels_available == false %}<p class="sr-note">Showing the bank’s original categories. Workbook category overrides are unavailable.</p>{% endif %}
+    {% if source.statuses.monzo.refreshed %}
       <section class="sr-balance" aria-labelledby="sr-money-out">
         <div>
           <h2 id="sr-money-out">Money out</h2>
@@ -72,6 +75,26 @@
       {% if reader.coverage.partial %}<p class="sr-notice">Partial coverage. The selected dates extend beyond the transactions in this feed. Only recorded entries are included.</p>{% endif %}
       <p class="sr-note">Amounts are gross debits from the Monzo spreadsheet. Credits, including refunds, and internal pot transfers are excluded.</p>
 
+      {% include "_expense_calibration.html" %}
+      {% if reader.source_bills.reclassified %}
+        <details class="sr-category" id="sr-source-bills"{% if request.args.get('bill_page') %} open{% endif %}>
+          <summary>Payments originally labelled Bills · {{ cash(reader.source_bills.pence) }}</summary>
+          <p>{{ reader.source_bills.count }} outgoing payment{{ '' if reader.source_bills.count == 1 else 's' }} in the selected period. Each is included in Money out.</p>
+          {% for item in bill_payees %}
+            <p><strong>{{ item.name }} · {{ cash(item.pence) }}</strong><br>
+              {{ item.purpose or 'Service detail unavailable' }}{% if item.purpose %} · {{ item.basis }}{% endif %}<br>
+              {{ item.count }} payment{{ '' if item.count == 1 else 's' }} · Latest {{ uk_day(item.last_day) }}</p>
+          {% endfor %}
+          {% if bill_pages > 1 %}
+            <nav class="sr-pagination" aria-label="Bills pages">
+              {% if bill_page > 1 %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;bill_page={{ bill_page-1 }}#sr-source-bills">Previous bills</a>{% endif %}
+              <span>Page {{ bill_page }} of {{ bill_pages }}</span>
+              {% if bill_page < bill_pages %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;bill_page={{ bill_page+1 }}#sr-source-bills">Next bills</a>{% endif %}
+            </nav>
+          {% endif %}
+        </details>
+      {% endif %}
+
       <section class="sr-reviews" aria-labelledby="sr-review-title">
         <h2 id="sr-review-title">Spending to review</h2>
         {% if reader.review_items %}
@@ -86,6 +109,8 @@
               <div class="sr-review-grid">{% for item in reader.review_items[3:] %}{{ review_card(item) }}{% endfor %}</div>
             </details>
           {% endif %}
+        {% elif expenses is none or source.statuses.overrides.state != 'current' %}
+          <p class="sr-empty">Refresh the expense classifications to check for possible cutbacks.</p>
         {% else %}
           <p class="sr-empty">There is too little evidence of a spending pattern to suggest a cutback for this period.</p>
         {% endif %}
@@ -105,7 +130,7 @@
           {% elif ai_result and ai_result.status == 'unavailable' and not ai_notice %}
             <p role="status">The AI review is temporarily unavailable. You can still inspect the spending patterns above.</p>
           {% endif %}
-          {% if ai_available and not source.error %}
+          {% if ai_available and expenses is not none and not source.statuses.monzo.error %}
             <form method="post" action="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}">
               <input type="hidden" name="csrf" value="{{ session.get('csrf','') }}">
               <p>When you run a review, OpenAI receives grouped spending patterns, amount bands and counts. Payee names and individual payments stay in HQ.</p>
@@ -125,6 +150,7 @@
         {% elif reader.count %}
           <p class="sr-note">The feed does not span both periods, so a previous-period comparison is unavailable.</p>
         {% endif %}
+        {% if source.spending_labels_available and source.statuses.labels.state == 'stale' %}<p class="sr-note">Payee labels were last checked {{ source.statuses.labels.refreshed }}.</p>{% endif %}
         {% if not source.spending_labels_available %}<p class="sr-note">Workbook detail labels are unavailable. The payees and payment types below come from the transaction feed.</p>{% endif %}
         {{ categories(display_reader) }}
         {% if payee_pages > 1 %}

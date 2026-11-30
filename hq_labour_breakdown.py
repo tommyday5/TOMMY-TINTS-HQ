@@ -61,7 +61,10 @@ def labour_breakdown(work_id):
     except ValueError:
         abort(409)
     minutes = work['minutes_total']
-    time_text = '%d hours %d minutes' % divmod(minutes, 60) if work['entry_count'] else 'Not recorded'
+    hours, remainder = divmod(minutes, 60)
+    time_text = (f"{hours} {'hour' if hours == 1 else 'hours'} "
+                 f"{remainder} {'minute' if remainder == 1 else 'minutes'}"
+                 if work['entry_count'] else 'Not recorded')
     vehicle = ' '.join(str(work[key]) for key in ('make', 'model', 'registration') if work.get(key))
     return job_document(
         'Labour breakdown', work_id,

@@ -26,7 +26,10 @@ from hq_work_expenses import expense_ledger_snapshot, append_work_expense, void_
 from hq_work_archive import archived_work_snapshot, set_work_archived, list_archived_work
 from hq_work_cost_overview import cost_overview_snapshot
 
+from hq_native_price_guidance import native_price_guidance, register_price_guide
+
 native_work = Blueprint("native_work", __name__)
+register_price_guide(native_work)
 TIERS = {"retail": "Retail", "trade": "Trade", "maintenance": "Maintenance"}
 HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+\Z")
@@ -549,7 +552,9 @@ def review_native_draft(work_id):
             current_app.logger.exception("Native draft review unavailable")
             abort(503)
         record = native_work_record(work_id)
-    return render_template("native_draft_review.html", record=record,
+    guide = native_price_guidance(record, session.get("google_sub")) if (
+        not record["is_archived"] and record["status"] in ("draft", "ready_for_review")) else None
+    return render_template("native_draft_review.html", record=record, guide=guide,
                            csrf=session["csrf"], error=error), status
 
 

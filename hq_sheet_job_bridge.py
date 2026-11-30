@@ -1,0 +1,169 @@
+"""Read-only correspondence between reviewed HQ job imports and live Jobs rows."""
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+
+from hq_historical_preview import J_REF, _norm
+from hq_job_sync import WORKBOOK
+from hq_sheet_link_preflight import JOBS_SHEET_ID
+
+_HISTORY_TABLES = {"hq_historical_created_work", "hq_historical_j_candidates",
+                   "hq_historical_vehicle_links", "hq_work_records", "hq_vehicles",
+                   "hq_customers", "hq_work_archive_state"}
+
+
+@contextmanager
+def _snapshot():
+    # A new installation has no historical provenance. Browsing the worksheet
+    # must never create its local directory, migrate a table or stage a link.
+    path = Path(os.environ.get("HQ_DATA_DIR", "/tmp/tommy-tints-hq")).resolve() / "customer_requests.sqlite3"
+    if not path.is_file():
+        yield None, set()
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        yield db, tables
+
+
+def _eligible(db, tables, work_id):
+    if not isinstance(work_id, str) or not re.fullmatch(r"[0-9a-f]{32}", work_id):
+        raise ValueError("Invalid job ID")
+    if not {"hq_work_records", "hq_work_archive_state"}.issubset(tables) or not db.execute(
+            """SELECT 1 FROM hq_work_records w WHERE w.id=? AND w.kind='job'
+               AND NOT EXISTS(SELECT 1 FROM hq_work_archive_state a
+                              WHERE a.work_id=w.id AND a.is_archived=1)""", (work_id,)).fetchone():
+        raise LookupError("Active HQ job not found")
+
+
+def _approved(db, tables, work_id=None):
+    if not _HISTORY_TABLES.issubset(tables):
+        return []
+    sql = """SELECT h.work_id,h.job_ref,h.sheet_row,h.manifest AS work_manifest,
+                    h.stamp AS work_stamp,h.actor AS work_actor,
+                    l.manifest AS vehicle_manifest,l.stamp AS vehicle_stamp,l.actor AS vehicle_actor,
+                    c.name,v.make,v.model,v.registration,j.source_stamp
+             FROM hq_historical_created_work h
+             JOIN hq_work_records w ON w.id=h.work_id AND w.kind='job'
+             JOIN hq_historical_j_candidates j ON j.id=h.candidate_id AND j.work_id=w.id
+               AND j.workbook_id=? AND j.sheet_id=? AND j.sheet_row=h.sheet_row
+               AND j.job_ref=h.job_ref AND j.withdrawn_at IS NULL
+             JOIN hq_historical_vehicle_links l ON l.id=h.vehicle_link_id
+               AND l.job_ref=h.job_ref AND l.sheet_row=h.sheet_row AND l.reversed_at IS NULL
+               AND l.customer_id=w.customer_id AND l.vehicle_id=w.vehicle_id
+             JOIN hq_customers c ON c.id=w.customer_id
+             JOIN hq_vehicles v ON v.id=w.vehicle_id AND v.customer_id=c.id
+             WHERE h.reversed_at IS NULL AND NOT EXISTS(SELECT 1 FROM hq_work_archive_state a
+                 WHERE a.work_id=w.id AND a.is_archived=1)"""
+    args = [WORKBOOK, JOBS_SHEET_ID]
+    if work_id is not None:
+        sql += " AND h.work_id=?"
+        args.append(work_id)
+    return db.execute(sql, args).fetchall()
+
+
+def sheet_comparison_candidate(work_id):
+    """Quick local check before an explicit live read. Raises for invalid/ineligible IDs."""
+    with _snapshot() as (db, tables):
+        _eligible(db, tables, work_id)
+        return bool(_approved(db, tables, work_id))
+
+
+def _same_identity(link, row):
+    from hq_historical_customer_links import _stamp
+    customer = _norm(row.get("customer_label"))
+    if not customer or customer != _norm(link["name"]):
+        return False
+    # Reviewed imports retained HMACs of the original source descriptions and
+    # vehicle, redacting those fields in the local manifests. Reconstitute the
+    # original signed fields with live labels. Rates, actuals and workflow
+    # status can change independently of this identity comparison.
+    try:
+        work = json.loads(link["work_manifest"])
+        vehicle = json.loads(link["vehicle_manifest"])
+        if (work["source_stamp"] != link["source_stamp"] or vehicle["source_stamp"] != link["source_stamp"]
+                or work["work_id"] != link["work_id"] or vehicle["workbook_id"] != WORKBOOK
+                or vehicle["sheet_id"] != JOBS_SHEET_ID
+                or any((m["job_ref"], m["sheet_row"]) != (link["job_ref"], link["sheet_row"]) for m in (work, vehicle))):
+            return False
+        work["source_services"] = row["services"]
+        vehicle.update(source_vehicle=row["vehicle_label"], customer_name=link["name"],
+                       native_vehicle=" ".join(link[k] for k in ("make", "model", "registration") if link[k]))
+        return (hmac.compare_digest(link["work_stamp"], _stamp(["historical-native-quote-v1", work, link["work_actor"]]))
+                and hmac.compare_digest(link["vehicle_stamp"], _stamp(["historical-vehicle-link-v1", vehicle, link["vehicle_actor"]])))
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def _index(jobs):
+    by_ref = defaultdict(list)
+    by_row = Counter()
+    for row in jobs.values():
+        ref = row["job_id"]
+        by_ref[ref].append(row)
+        by_row[row["sheet_row"]] += 1
+    return by_ref, by_row
+
+
+def _compare(link, index, counts):
+    ref, number = link["job_ref"], link["sheet_row"]
+    matches = index[0].get(ref, [])
+    if not isinstance(counts, dict) or not J_REF.fullmatch(ref):
+        return "unverified", None
+    count = counts.get(ref, 0)
+    if type(count) is not int or count < len(matches):
+        return "unverified", None
+    if count > 1:
+        return "duplicate", None
+    if count == 0:
+        return "missing", None
+    if not matches:
+        # Detailed rows are bounded; a unique ref elsewhere is not a match.
+        return ("moved" if number <= 600 else "unverified"), None
+    row = matches[0]
+    if row["sheet_row"] != number:
+        return "moved", None
+    if index[1][number] != 1:
+        return "unverified", None
+    if not _same_identity(link, row):
+        return "identity_changed", None
+    return "verified", row
+
+
+def enrich_sheet_jobs(jobs, reference_counts):
+    """Return worksheet records with an HQ ID only for an exact verified match."""
+    with _snapshot() as (db, tables):
+        links = {r["job_ref"]: r for r in _approved(db, tables)}
+    index = _index(jobs)
+    result = {}
+    for key, row in jobs.items():
+        ref = row["job_id"]
+        link = links.get(ref)
+        if link:
+            state, verified = _compare(link, index, reference_counts)
+        else:
+            count = reference_counts.get(ref, 0) if isinstance(reference_counts, dict) else 0
+            state = "duplicate" if type(count) is int and count > 1 else "unlinked"
+            verified = None
+        native = {"state": state}
+        if verified is not None:
+            native["work_id"] = link["work_id"]
+        result[key] = dict(row, native_link=native)
+    return result
+
+
+def compare_sheet_job(work_id, jobs, reference_counts):
+    """Resolve the focused record only; never return an ambiguous sheet row."""
+    with _snapshot() as (db, tables):
+        _eligible(db, tables, work_id)
+        links = _approved(db, tables, work_id)
+    if not links:
+        return {"state": "unlinked", "sheet_job": None}
+    state, row = _compare(links[0], _index(jobs), reference_counts)
+    return {"state": state, "sheet_job": dict(row) if row is not None else None}

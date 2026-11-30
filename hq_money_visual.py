@@ -1,5 +1,7 @@
 """Read-only owner cash visibility. Statement movements and manual classifications never merge."""
 from datetime import datetime,date,timedelta
+from contextlib import closing
+import sqlite3
 from zoneinfo import ZoneInfo
 import calendar
 import secrets
@@ -11,6 +13,7 @@ from hq_finance_splits import tables,classification_report,validate_lines,catego
 from hq_native_finance import ACTIVE_TRANSACTION_SQL
 from hq_statement_evidence import schema as statement_schema,_statement_review
 from hq_spending_reader import build_spending_report
+from hq_expense_calibration import expense_report
 import hq_spending_ai
 import hq_openai
 
@@ -89,6 +92,42 @@ def _private_finance_page(template, **context):
     return response
 
 
+def _uk_read_time(stamp):
+    try:
+        read_at = datetime.fromisoformat(stamp)
+        if read_at.tzinfo is not None:
+            return read_at.astimezone(ZoneInfo("Europe/London")).strftime("%d %b %Y at %H:%M %Z")
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def workbook_cash_plan(source):
+    finance = source.get("finance") or {}
+    status = source["statuses"]["finance"]
+    amounts = {m["key"]: m["pence"] for m in finance.get("metrics", [])
+               if type(m.get("pence")) is int and m.get("status", "available") == "available"}
+    read_at = _uk_read_time(finance.get("refreshed_at") or status.get("refreshed"))
+    return dict(amounts=amounts, read_at=read_at, bank_date=finance.get("bank_data_date"),
+                available=status["state"] in ("current", "stale"),
+                stale=status["state"] != "current" or finance.get("stale") is not False or read_at is None)
+
+
+def _spending_context(source, selected, expense_page=1):
+    entries = source.get('entries', [])
+    expenses = None
+    if source['statuses']['monzo']['state'] != 'unavailable':
+        try:
+            with closing(connect()) as db:
+                entries, expenses = expense_report(db, entries, selected['start'], selected['end'], expense_page)
+        except sqlite3.Error:
+            current_app.logger.warning('Local spending report allocations could not be read.')
+    allow_reviews = expenses is not None and source['statuses']['overrides']['state'] == 'current'
+    reader = build_spending_report(entries, selected['start'], selected['end'], mode=selected['mode'],
+                                   allow_reviews=allow_reviews)
+    return reader, expenses
+
+
 def _spending_payee_page(reader, page):
     page_size = 100
     start = (page - 1) * page_size
@@ -116,44 +155,56 @@ def _spending_payee_page(reader, page):
 def money_visual():
     if request.method=='POST':
         _check_finance_post()
-    from hq_finance_live_source import get_source,summarise
+    from hq_finance_live_source import get_source, summarise, source_statuses
     selected = _finance_period()
     start, end = selected['start'], selected['end']
     source=get_source(force=request.method=='POST')
+    source=dict(source, statuses=source_statuses(source))
     try:
         data=report(start,end);native=snapshot()
     except (ValueError,KeyError):abort(400,'Financial source or period needs review.')
     upcoming_limit = (date.fromisoformat(selected['today']) + timedelta(days=7)).isoformat()
     upcoming=[b for b in native['bills'] if b['status']=='planned' and not b['archived'] and b['due']<=upcoming_limit]
-    return _private_finance_page('finance_visual.html', upcoming=upcoming, source=source,
+    reader, expenses = _spending_context(source, selected)
+    return _private_finance_page('finance_visual.html', upcoming=upcoming, source=source, cash_plan=workbook_cash_plan(source), uk_read_time=_uk_read_time,
         live=summarise(source,start,end), data=data, native=native,
-        reader=build_spending_report(source.get('entries', []), start, end, mode=selected['mode']), **selected)
+        reader=reader, expenses=expenses, **selected)
 
 
 @finance.route('/hq/finance/spending-reader', methods=['GET', 'POST'])
 @required
 def spending_reader():
-    from hq_finance_live_source import get_source
+    from hq_finance_live_source import get_source, source_statuses
 
     if request.method == 'POST':
         _check_finance_post()
     try:
         page = int(request.args.get('payee_page', '1'))
+        expense_page = int(request.args.get('expense_page', '1'))
+        bill_page = int(request.args.get('bill_page', '1'))
     except ValueError:
-        abort(400, 'Choose a valid payee page.')
-    if page < 1:
-        abort(400, 'Choose a valid payee page.')
+        abort(400, 'Choose a valid page.')
+    if page < 1 or expense_page < 1 or bill_page < 1:
+        abort(400, 'Choose a valid page.')
     selected = _finance_period()
     source = get_source()
-    reader = build_spending_report(source.get('entries', []), selected['start'], selected['end'],
-                                   mode=selected['mode'])
+    source = dict(source, statuses=source_statuses(source))
+    reader, expenses = _spending_context(source, selected, expense_page)
     pages = _spending_payee_page(reader, page)
+    bill_payees = reader["source_bills"]["payees"]
+    bill_pages = max(1, (len(bill_payees) + 49) // 50)
+    if bill_page > bill_pages:
+        abort(404)
     ready = hq_openai.configured()
     result = None
     notice = None
     if request.method == 'POST':
-        if not source.get('refreshed') or source.get('error'):
+        if source['statuses']['monzo']['state'] != 'current':
             notice = 'Refresh the connected transactions before requesting an AI review.'
+        elif expenses is None:
+            notice = 'Expense classifications are unavailable. Reload before requesting a spending review.'
+        elif source['statuses']['overrides']['state'] != 'current':
+            notice = 'Refresh the workbook category overrides before requesting a spending review.'
         elif not ready:
             notice = 'AI review is unavailable. The payee breakdown and spending checks are available below.'
         else:
@@ -162,5 +213,6 @@ def spending_reader():
                 notice = 'The AI review could not be completed. Your spending checks are available below.'
             elif result['status'] == 'no_evidence':
                 notice = 'There are no eligible spending patterns to send for this period.'
-    return _private_finance_page('spending_reader.html', source=source, reader=reader,
-        ai_available=ready, ai_result=result, ai_notice=notice, **pages, **selected)
+    return _private_finance_page('spending_reader.html', source=source, reader=reader, expenses=expenses,
+        ai_available=ready, ai_result=result, ai_notice=notice, bill_page=bill_page, bill_pages=bill_pages,
+        bill_payees=bill_payees[(bill_page-1)*50:bill_page*50], **pages, **selected)
