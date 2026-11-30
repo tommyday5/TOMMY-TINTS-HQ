@@ -83,3 +83,41 @@ class SupplierAllocationTests(unittest.TestCase):
                "paid_on":"2025-02-01","evidence":"Synthetic evidence C"}
         self.assertEqual(self.client.post(self.url,data=third).status_code,303)
         self.assertIsNone(self.client.get(self.api).json["forecast"]["estimate_pence"])
+
+    def test_monthly_commitment_totals_preserve_gross_and_reconcile_remaining(self):
+        # Fixed historical dates make the synthetic fixture independent of runtime date.
+        with self.client.session_transaction() as sess,auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"owner"),google_sub="owner",csrf="test")
+        for ref,due,amount in [("a","2025-02-28",12000),("b","2025-01-31",8000),
+                               ("c","2025-03-10",10000),("d","2025-02-10",4000)]:
+            bill={**self.bill,"id":ref*32,"due":due,"amount":amount}
+            self.assertEqual(self.client.post(self.api,json=bill,headers=self.headers).status_code,200)
+        for ref,op,amount,day in [("a","1","50","2025-02-01"),("b","2","80","2025-01-01"),
+                                   ("c","3","20","2025-02-02"),("d","4","10","2025-02-03")]:
+            url="/hq/finance/bills/"+ref*32+"/allocations"
+            form=dict(action="add",operation=op*32,revision="1",amount=amount,
+                      paid_on=day,evidence="Synthetic evidence "+op,confirm="yes",csrf="test")
+            self.assertEqual(self.client.post(url,data=form).status_code,303)
+        self.assertEqual(self.client.post(self.api,json={**self.bill,"id":"d"*32,"due":"2025-02-10",
+            "amount":4000,"revision":2,"archived":True},headers=self.headers).status_code,200)
+        report=current_month_report(date(2025,2,15))
+        self.assertEqual((report["planned_month"],report["overdue"]),(12000,8000))
+        self.assertEqual(report["supplier_commitments"],dict(month_remaining=7000,
+            earlier_remaining=0,archived_remaining=3000,reported_instalments=8000,
+            instalment_count=3,bank_verified=False))
+        self.assertIsNone(report["cash_movement"]["outgoing"])
+        reverse=dict(action="reverse",operation="5"*32,revision="2",allocation="1"*32,
+                     reason="Synthetic correction",confirm="yes",csrf="test")
+        self.assertEqual(self.client.post("/hq/finance/bills/"+"a"*32+"/allocations",data=reverse).status_code,303)
+        corrected=current_month_report(date(2025,2,15))
+        self.assertEqual(corrected["supplier_commitments"]["month_remaining"],12000)
+        self.assertEqual(corrected["supplier_commitments"]["reported_instalments"],3000)
+        self.assertIsNone(corrected["cash_movement"]["outgoing"])
+        # No matching bills is unknown; a fully allocated existing bill is explicit zero.
+        self.assertIsNone(current_month_report(date(2024,2,15))["supplier_commitments"]["month_remaining"])
+        with patch("hq_monthly_target.storage_ready",return_value=True):
+            page=self.client.get("/hq/finance/monthly-target")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Remaining commitments through month-end",page.data)
+        self.assertNotIn(b"Remaining commitments through month-end",app.test_client().get("/book").data)
+
