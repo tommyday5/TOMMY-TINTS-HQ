@@ -17,6 +17,12 @@ def table(*rows):
 
 
 class SpendingLabelTests(unittest.TestCase):
+    def test_null_optional_cells_and_empty_trailing_columns(self):
+        payload = table(["rinse co", "Wash fluid", None, "Workshop", "Consumable", "High", None, ""])
+        payload["values"][0].extend([None, ""])
+        payload["values"].append([None, None])
+        self.assertEqual(payee_detail("Rinse Co Ltd", parse_rules(payload)), "Wash fluid")
+
     def test_detailed_label_requires_explicit_compatible_type(self):
         detailed = ["test rinse", "Wash fluid", "Detailing use", "Operating", "Consumable", "High"]
         broad = ["TEST RINSE", "Supplies/Consumables", "Recorded in workshop"]
