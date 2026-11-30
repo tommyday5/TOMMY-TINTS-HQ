@@ -16,11 +16,11 @@ input,select,textarea{background:#0d1118;border:1px solid #555962;border-radius:
 button{background:#da132b;border:1px solid #ff314a;border-radius:8px;color:white;font:inherit;font-weight:700;padding:11px 15px;cursor:pointer}
 button.secondary{background:#262b33;border-color:#666}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f2cb24;outline-offset:3px}
-li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
+summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type=checkbox]{width:auto;min-width:24px;min-height:24px;vertical-align:middle}button{min-height:48px}.entry-actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}.entry-actions a{border:1px solid #555962;border-radius:8px;padding:12px;text-decoration:none}.time-parts{display:grid;grid-template-columns:1fr 1fr;gap:12px}li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 @media(max-width:600px){.grid{grid-template-columns:1fr}}
-</style><link rel="stylesheet" href="/static/job-timer.css"><script defer src="/static/job-timer.js"></script></head><body><main>
+</style><link rel="stylesheet" href="/static/job-timer.css"><script defer src="/static/job-timer.js"></script><script defer src="/static/time-entry.js"></script></head><body><main>
 <p><a href="/hq/work/{{ work.id }}/progress">← Workshop progress</a> · <a href="/?page=jobs">HQ job cards</a> · <a href="/hq/work/{{ work.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ work.id }}/expenses">Expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Combined job costs</a></p>
-<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1>
+<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1><nav class="entry-actions" aria-label="Timer actions"><a href="#serverTimer">Track now</a><a href="#earlierEntry">Add earlier hours</a><a href="/hq/work/{{ work.id }}/labour-breakdown">Rate &amp; PDF</a></nav>
 <section class="panel" id="serverTimer" data-status-url="{{ url_for('.job_timer_live_status', work_id=work.id) }}" data-work-revision="{{ work.revision }}" data-session-id="{{ timer.id if timer else '' }}" data-timer-revision="{{ timer.revision if timer else -1 }}" data-has-session="{{ 'yes' if timer else 'no' }}" data-seconds="{{ timer.display_seconds if timer else 0 }}" data-running="{{ 'yes' if timer and timer.state == 'running' else 'no' }}" data-allowance="{{ timer.allowance_minutes if timer and timer.allowance_minutes else 0 }}" data-recorded="{{ work.minutes_total }}" data-break="{{ timer.display_break if timer else 0 }}" data-paused="{{ 'yes' if timer and timer.state == 'paused' else 'no' }}">
 <h2>Persistent job timer</h2>
 <article class="timer-job"><div><strong>{{ work.service }}</strong><p>{{ work.customer_name }} · {{ work.make }} {{ work.model }} · {{ work.registration }}</p></div><a href="/hq/timer">Change job ›</a></article>
@@ -83,7 +83,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <section class="panel"><h2>Earlier work and customer labour value</h2>
 <p><a href="/hq/work/{{ work.id }}/labour-breakdown">Preview customer labour value / download PDF</a> · <a href="/hq/work/{{ work.id }}/review">Review job price and customer hourly rate</a></p>
 <p>The customer charge rate comes from this job's saved workshop plan. Trade and Retail classification alone never substitutes an internal cost or silently sets a selling price.</p>
-{% if work.can_edit_time %}<details><summary>Add hours worked before this timer</summary>
+{% if work.can_edit_time %}<details id="earlierEntry"><summary>Add hours worked before this timer</summary>
 <p>Enter actual working minutes after breaks. Dates use UK local time, with GMT/BST handled automatically. This saves a separate audited entry; it does not backdate or reset the running timer.</p>
 <form method="post" action="/hq/work/{{ work.id }}/time">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ work.revision }}"><input type="hidden" name="operation_id" value="{{ timer_operation }}">
@@ -104,7 +104,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p id="clockWarning" role="status">Enter the job's time allowance to track progress.</p><p id="clockNotice" role="status"></p>
 <a class="timer-log" href="#timeHistory">◷ Work log · View saved sessions ›</a>
 </section></details>
-<section class="panel">
+<details class="panel"><summary>Saved labour summary</summary><section class="panel">
 <p><strong>{{ work.customer_name }}</strong> · {{ work.make }} {{ work.model }} · {{ work.registration }}</p>
 <p>{{ work.service }} · {{ work.status.replace('_',' ') }} · revision {{ work.revision }}</p>
 <p><strong>{{ work.minutes_total }} minutes</strong> recorded across {{ work.entry_count }} active time entries.</p>
@@ -130,7 +130,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 </section>
 <p class="notice">Actual time is not billable hours, a final job cost, an invoice, an approved price, a receipt or a confirmed booking. Missing labour rates and other costs remain unknown. No Google Sheets, bank, customer messages or appointments are changed here.</p>
 </section>
-<section class="panel" id="timerCombinedCosts"><h2>Job cost allocations</h2>
+</details><details class="panel" id="timerCombinedCosts"><summary>Job cost allocations</summary>
 {% if combined_costs is defined and combined_costs is not none %}
 {% set c=combined_costs %}
 {% if c.approved_sale_price is not none %}<p>Approved selling price: <strong>£{{ '%.2f'|format(c.approved_sale_price/100) }}</strong> (not a receipt).</p>{% elif c.price_pence is not none %}<p>Unapproved price: £{{ '%.2f'|format(c.price_pence/100) }}.</p>{% else %}<p>Approved selling price not recorded.</p>{% endif %}
@@ -151,7 +151,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p class="hint">Saved active allocations only; excludes current unsaved session and historical aggregate costs. Unrecorded expenses, VAT treatment and reconciliation can change the result. Not profit, payment or cash balance.</p>
 {% else %}<p>Combined cost snapshot unavailable or job revision changed. Reload to review current amounts.</p>{% endif %}
 <p><a href="/hq/work/{{ work.id }}/materials">Record materials</a> · <a href="/hq/work/{{ work.id }}/expenses">Record expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Open full private cost report</a></p>
-</section>
+</details>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get("saved") == "1" %}<p class="success" role="status">Time entry saved to HQ. Reload to inspect its history.</p>{% endif %}
 {% if request.args.get("voided") == "1" %}<p class="success" role="status">Time entry reversed and retained in the audit history.</p>{% endif %}
@@ -174,7 +174,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 </select></div>
 </div>
 {% if timer and timer.state == "review" %}<label for="timerCorrection">Timer correction reason (required if reducing measured minutes)</label><textarea id="timerCorrection" name="timer_correction_reason" maxlength="160" rows="2">{{ values.get("timer_correction_reason","") }}</textarea><p id="timerCorrectionHint" class="hint">Measured {{ timer.active_seconds // 60 }} whole minutes. Only reduce if the timer included time you did not work; increases are not permitted. The original measured time and reason are retained.</p>{% endif %}
-<label for="rate">Actual internal hourly cost (£/hour, optional)</label>
+<details><summary>Optional internal cost and note</summary><label for="rate">Actual internal hourly cost (£/hour, optional)</label>
 <input name="hourly_cost_pounds" id="rate" type="number" inputmode="decimal" min="0" max="10000" step="0.01"
  value="{{ values.get('hourly_cost_pounds','') if 'hourly_cost_pounds' in values else ('%.2f'|format(values.get('hourly_cost_pence')|int/100) if values.get('hourly_cost_pence','').isdigit() else '') }}" placeholder="Leave blank if unknown">
 <p class="hint">For example, 18.00 means £18.00 per hour. This is your verified internal cost, not your customer hourly charge. Blank means unknown, never £0.</p>
@@ -186,13 +186,13 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <label for="note">Internal activity note (optional)</label>
 <textarea name="note" id="note" maxlength="160" rows="2">{{ values.get('note','') }}</textarea>
 <p class="hint">Recording a time entry advances the canonical HQ job revision. Replaying the same submitted form cannot duplicate an entry.</p>
-<button type="submit">Save actual time</button>
+</details><button type="submit">Save actual time</button>
 </form>
 {% else %}
 <div class="panel">{% if not work.can_edit_time %}<p>New time entries and corrections require approved or in-progress jobs. Existing records remain visible.</p>{% else %}<p>Finish and review the active timer before saving its minutes.</p>{% endif %}</div>
 {% endif %}
 {% if timer_history is defined %}
-<section class="panel" id="sessionHistory"><h2>Persistent timer audit history</h2>
+<details class="panel" id="sessionHistory"><summary>Persistent timer audit history</summary>
 <p>Server UTC timestamps. Session totals show accumulated seconds at the last timing transition; the running clock above includes elapsed time since then.</p>
 {% if timer_history.sessions %}
 <ol>{% for item in timer_history.sessions %}
@@ -205,9 +205,9 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% endfor %}</ol></details>
 {% else %}<p>No persistent timer sessions recorded for this job.</p>{% endif %}
 {% if timer_history.truncated %}<p>Showing up to 100 recent sessions and 100 recent actions. Older evidence is retained.</p>{% endif %}
-</section>
+</details>
 {% endif %}
-<section class="panel" id="timeHistory"><h2>Time entry history</h2>
+<details class="panel" id="timeHistory"><summary>Time entry history</summary>
 {% if work.entries %}
 <ol>
 {% for entry in work.entries %}
@@ -258,5 +258,5 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% if work.history_offset > 0 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=[0, work.history_offset-100]|max) }}#timeHistory">Newer time entries</a>{% endif %}
 {% if work.history_has_next and work.history_offset < 1000000 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=work.history_offset+100) }}#timeHistory">Older time entries</a>{% endif %}
 </nav>{% endif %}
-</section>
+</details>
 </main></body></html>
