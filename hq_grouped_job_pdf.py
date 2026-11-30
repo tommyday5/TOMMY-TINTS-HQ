@@ -104,7 +104,7 @@ def pdf_bytes(rows, materials, date):
         block_start=len(story)
         info=[para(f"{n:02d}  {r['vehicle'] or r['service']}",head),para(r['service']),para(r['reference'],small)]
         if r['description']:info.append(para(r['description']))
-        story.append(KeepTogether(info));story.append(Spacer(1,3*mm))
+        story.extend(info);story.append(Spacer(1,3*mm))
         details=[['Saved working time',f"{r['minutes']//60}h {r['minutes']%60}m" if r['has_time'] else 'Not recorded'],
                  ['Customer hourly rate',money(r['rate'])+'/hour' if r['rate'] is not None else 'Not recorded'],
                  ['Labour value at customer rate',money(r['labour'])]]
