@@ -32,6 +32,8 @@ def expense_review(ledger):
 
 def commitment_review(db, today):
     """Current recorded bill state, not a historical payable balance or bank proof."""
+    from hq_bill_allocations import active_by_bill
+    allocated = active_by_bill(db)
     start = today.replace(day=1)
     groups = {}
     details = []
@@ -41,6 +43,8 @@ def commitment_review(db, today):
         if type(amount) is not int or amount < 0:
             raise ValueError("Invalid recorded commitment amount.")
         state = row["status"]
+        paid = allocated.get(row['id'],{}).get('amount',0)
+        remaining = amount-paid if state=='planned' else None
         if state == "planned":
             group = ("archived_unpaid" if row["archived"] else
                      "overdue" if due < today else "due_today" if due == today
@@ -63,8 +67,10 @@ def commitment_review(db, today):
         bucket = groups.setdefault(group, dict(count=0, amount=0))
         bucket["count"] += 1
         bucket["amount"] += amount
+        if remaining is not None:
+            bucket['remaining'] = bucket.get('remaining',0)+remaining
         details.append(dict(id=row["id"], name=row["name"], amount=amount,
-                            due=row["due"], paid_date=row["status_date"],
+                            allocated=paid, remaining=remaining, due=row["due"], paid_date=row["status_date"],
                             archived=bool(row["archived"]), group=group))
     # Show actionable records first; aggregates always cover all recorded rows.
     order = ("overdue", "due_today", "archived_unpaid", "paid_date_review",

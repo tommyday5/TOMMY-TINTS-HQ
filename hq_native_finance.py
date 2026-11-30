@@ -24,6 +24,8 @@ def schema(db):
  db.execute('CREATE TABLE IF NOT EXISTS finance_bills (id TEXT PRIMARY KEY, name TEXT NOT NULL, amount INTEGER NOT NULL, due TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0)')
  db.execute('CREATE TABLE IF NOT EXISTS finance_transactions (id TEXT PRIMARY KEY, day TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0)')
  db.execute('CREATE TABLE IF NOT EXISTS finance_edit_audit (id TEXT PRIMARY KEY, entity TEXT NOT NULL, record_id TEXT NOT NULL, revision INTEGER NOT NULL, created TEXT NOT NULL)')
+ from hq_bill_allocations import tables as bill_allocation_tables
+ bill_allocation_tables(db)
  # Additive migration: preserve every existing bill, identity, value and revision.
  columns={r['name'] for r in db.execute('PRAGMA table_info(finance_bills)')}
  for name,definition in [('status',"TEXT NOT NULL DEFAULT 'planned'"),('status_date','TEXT'),('archived','INTEGER NOT NULL DEFAULT 0')]:
@@ -58,7 +60,7 @@ def planning_forecast(plan,bills,today):
  until=(today+timedelta(days=30)).isoformat()
  stamp=plan['balance_date']
  active=[b for b in bills if b['status']=='planned' and not b['archived'] and b['due']<=until]
- total=sum(b['amount'] for b in active) if bills else None
+ total=sum(b.get('remaining',b['amount']) for b in active) if bills else None
  reason=None
  if plan['balance'] is None or not stamp:
   reason='Reported balance and date required.'
@@ -66,6 +68,8 @@ def planning_forecast(plan,bills,today):
   reason='Balance date is in the future; correct the saved snapshot.'
  elif any(b['status']=='reported_paid' and (not b['status_date'] or b['status_date']>=stamp) for b in bills):
   reason='A reported payment is on or after the balance date; update the balance snapshot to a later date before using this estimate.'
+ elif any(b.get('allocation_last_date') and b['allocation_last_date']>=stamp for b in bills):
+  reason='A reported supplier instalment is on or after the balance date; update the balance snapshot to a later date before using this estimate.'
  elif not bills:
   reason='No commitment records entered; actual commitments unknown.'
  return dict(as_of=today.isoformat(),through=until,planned_pence=total,
@@ -109,6 +113,13 @@ def snapshot():
   plan=dict(plan) if plan else dict(balance=None,balance_date=None,target=None,revision=0)
   plan_history=[dict(revision=r['revision'],snapshot=json.loads(r['snapshot']),capture_kind=r['capture_kind'],captured_at=r['captured_at']) for r in db.execute('SELECT * FROM finance_plan_history ORDER BY revision DESC LIMIT 100')]
   bills=[dict(r) for r in db.execute('SELECT * FROM finance_bills ORDER BY archived,due,id')]
+  from hq_bill_allocations import active_by_bill
+  allocated=active_by_bill(db)
+  for b in bills:
+   payment=allocated.get(b['id'],{})
+   b['allocated']=payment.get('amount',0)
+   b['remaining']=b['amount']-b['allocated'] if b['status']=='planned' else None
+   b['allocation_last_date']=payment.get('last_date')
   bill_history=[dict(id=r['id'],bill_id=r['bill_id'],revision=r['revision'],snapshot=json.loads(r['snapshot']),created=r['created']) for r in db.execute('SELECT * FROM finance_bill_history ORDER BY created DESC,id DESC LIMIT 250')]
   transactions=[dict(r) for r in db.execute('SELECT t.* FROM finance_transactions t WHERE '+ACTIVE_TRANSACTION_SQL+' ORDER BY day DESC,id LIMIT 200')]
   count=db.execute('SELECT COUNT(*) FROM finance_transactions t WHERE '+ACTIVE_TRANSACTION_SQL).fetchone()[0]
@@ -157,6 +168,10 @@ def api():
      if status not in ('planned','reported_paid','cancelled'):raise ValueError('Unknown bill status')
      archived=d.get('archived',bool(row['archived']) if row else False)
      if type(archived) is not bool:raise ValueError('Archive flag must be boolean')
+     from hq_bill_allocations import active_total
+     allocated=active_total(db,ref)
+     if allocated and (amount<allocated or status!='planned'):
+      return jsonify(error='Reverse active supplier allocations before changing status or reducing the amount below payments.'),409
      # Owner-reported paid is NOT a verified bank settlement.
      status_date=day(d.get('status_date')) if status=='reported_paid' else None
      db.execute('INSERT OR REPLACE INTO finance_bills (id,name,amount,due,revision,status,status_date,archived) VALUES(?,?,?,?,?,?,?,?)',
@@ -267,3 +282,6 @@ register_transfer_pairs(finance)
 
 from hq_receipt_statement_links import register as register_receipt_statement_links
 register_receipt_statement_links(finance)
+
+from hq_bill_allocations import register as register_bill_allocations
+register_bill_allocations(finance)
