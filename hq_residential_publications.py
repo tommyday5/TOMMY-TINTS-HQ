@@ -4,6 +4,7 @@ import re
 import secrets
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
@@ -54,6 +55,9 @@ def current(db, p):
     return bool(q and q["customer_id"]==p["customer_id"] and link
         and link["source_id"]==p["source_id"] and link["revision"]==p["source_revision"]
         and secrets.compare_digest(link["digest"],p["source_digest"]))
+
+def event_time():
+    return datetime.now(timezone.utc).isoformat()
 
 def valid_id(value):
     return bool(ID.fullmatch(value or ""))
@@ -121,12 +125,12 @@ def register(bp):
                                  address,film_description,total,published_by,published_at)
                                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(pid,quote_id,quote["customer_id"],
                                 link["source_id"],link["revision"],link["digest"],public["address"],
-                                public["film_description"],public["total"],actor,_now()))
+                                public["film_description"],public["total"],actor,event_time()))
                     elif action=="withdraw":
                         if not prior or prior["quote_id"]!=quote_id:
                             abort(404)
                         db.execute("""UPDATE hq_residential_publications SET withdrawn_at=?,withdrawn_by=?
-                            WHERE id=? AND withdrawn_at IS NULL""",(_now(),actor,pid))
+                            WHERE id=? AND withdrawn_at IS NULL""",(event_time(),actor,pid))
                     else:
                         abort(400)
                     return redirect(target,303)
@@ -182,7 +186,7 @@ def register(bp):
                     else:
                         db.execute("""UPDATE hq_residential_publications SET decision=?,decided_at=?,decision_operation=?
                             WHERE id=? AND customer_id=? AND decision IS NULL""",
-                            (decision,_now(),operation,pid,customer_id))
+                            (decision,event_time(),operation,pid,customer_id))
                     return redirect("/customer/residential-estimates",303)
                 # Explicit allowlist: no private provenance, actor, costs or source details.
                 items=[dict({k:p[k] for k in ("id","quote_id","address","film_description","total",
