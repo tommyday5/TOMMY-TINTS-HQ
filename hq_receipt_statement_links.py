@@ -66,6 +66,9 @@ def context(db, allocation, ref, reason, *, group_total=None):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
             if db.execute("SELECT 1 FROM "+table+" WHERE allocation_id=?",(allocation,)).fetchone():
                 raise ValueError("Use the existing source-specific allocation workflow.")
+    from hq_supplier_statement_links import reserved
+    if reserved(db,ref=ref):
+        raise ValueError("Withdraw the supplier evidence link before reusing this movement.")
     record = native(db,ref)
     if (not record or record["category"] != "customer_income" or not record["reviewed"]
             or record["amount"] <= 0 or split_active(db,ref)
