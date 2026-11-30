@@ -43,3 +43,46 @@ class ResidentialTests(unittest.TestCase):
   rid=create_request({'kind':'quote','service':'Residential Window Tinting','name':'Synthetic Owner','email':'home@example.invalid','phone':'07700900111','notes':'House windows and address to review','privacy_acknowledged':True},'synthetic')
   with connect() as db:self.assertEqual(db.execute('SELECT vehicle_make FROM customer_requests WHERE id=?',(rid,)).fetchone()[0],'')
   public=self.c.get('/static/customer-booking-preview.html');self.assertIn(b'Residential window tinting',public.data)
+
+ def test_saved_estimate_exact_enquiry_link_and_reversible_history(self):
+  url='/hq/residential-tinting'
+  with patch('hq_residential.rules',return_value=P):
+   preview=self.c.post(url,data=self.form); stamp=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+   saved=self.c.post(url,data={**self.form,'action':'save','confirm':'yes','stamp':stamp})
+  self.assertEqual(saved.status_code,303)
+  quote_id=saved.location.split('quote=')[1]
+  with connect() as db:
+   person=dict(db.execute('SELECT name,email,phone FROM hq_customers WHERE id=?',(self.cid,)).fetchone())
+   counts=lambda: tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_customers','hq_vehicles','hq_work_records','hq_residential_quotes'))
+   before=counts()
+  data={'kind':'quote','service':'Residential Window Tinting',**person,'notes':'Synthetic property windows','privacy_acknowledged':True}
+  rid=create_request(data,'link-test')
+  other=create_request({**data,'name':'Different customer'},'other-test')
+  page=self.c.get(saved.location)
+  self.assertIn(rid.encode(),page.data); self.assertNotIn(other.encode(),page.data)
+  token=re.search(rb'<option value="('+rid.encode()+rb':[a-f0-9]{64})"',page.data)[1].decode()
+  op={'csrf':'test','operation':uuid.uuid4().hex,'revision':'0','action':'link','source':token,'basis':'Reviewed synthetic enquiry','confirm':'yes'}
+  path=url+'/'+quote_id+'/source'
+  self.assertEqual(app.test_client().post(path,data=op).status_code,302)
+  self.assertEqual(self.c.post(path,data={**op,'csrf':'bad'}).status_code,403)
+  self.assertEqual(self.c.post(path,data={**op,'source':other+':'+token.split(':')[1]}).status_code,409)
+  with connect() as db: db.execute('UPDATE customer_requests SET notes=? WHERE id=?',('Changed windows',rid))
+  self.assertEqual(self.c.post(path,data=op).status_code,409)
+  page=self.c.get(saved.location)
+  op['source']=re.search(rb'<option value="('+rid.encode()+rb':[a-f0-9]{64})"',page.data)[1].decode()
+  self.assertEqual(self.c.post(path,data=op).status_code,303)
+  self.assertEqual(self.c.post(path,data=op).status_code,303)
+  self.assertEqual(self.c.post(path,data={**op,'operation':uuid.uuid4().hex}).status_code,409)
+  self.assertIn(b'Source still matches',self.c.get(saved.location).data)
+  with connect() as db: db.execute('UPDATE customer_requests SET status=? WHERE id=?',('closed',rid))
+  self.assertIn(b'Source changed',self.c.get(saved.location).data)
+  withdraw={**op,'operation':uuid.uuid4().hex,'revision':'1','action':'unlink','source':'','basis':'Withdraw obsolete match'}
+  self.assertEqual(self.c.post(path,data=withdraw).status_code,303)
+  self.assertEqual(self.c.post(path,data=withdraw).status_code,303)
+  self.assertIn(b'No active enquiry link',self.c.get(saved.location).data)
+  with connect() as db:
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_source_events').fetchone()[0],2)
+   after=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_customers','hq_vehicles','hq_work_records','hq_residential_quotes'))
+   self.assertEqual(before,after)
+   self.assertEqual(db.execute('SELECT status FROM customer_requests WHERE id=?',(rid,)).fetchone()[0],'closed')
+  self.assertTrue(self.c.get(saved.location+'&format=pdf').data.startswith(b'%PDF-'))
