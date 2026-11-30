@@ -51,6 +51,21 @@
 {% if e.proceed_state.handover_state == 'recorded' %}
 <p role="status"><strong>Handover recorded by Tommy Tints on {{ e.proceed_state.handover_date }}</strong>. This is owner-entered handover evidence, not independently confirmed delivery or proof of payment.</p>
 {% if e.proceed_state.handover_note %}<p>Handover update: {{ e.proceed_state.handover_note }}</p>{% endif %}
+{% if e.proceed_state.handover_response == 'issue' %}
+<p role="status">Your handover issue has been reported to Tommy Tints for review.</p>
+{% else %}
+{% if e.proceed_state.handover_response == 'received' %}<p role="status">You reported receiving these products.</p>{% endif %}
+{% if e.proceed_state.order_status != 'cancelled' %}
+<form method="post" action="/customer/basket-requests/{{ e.id }}/respond-handover">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="order_id" value="{{ e.proceed_state.order_id }}">
+<input type="hidden" name="handover_revision" value="{{ e.proceed_state.handover_revision }}">
+{% if e.proceed_state.handover_response != 'received' %}<button name="decision" value="received" type="submit">Confirm products received</button>{% endif %}
+<button name="decision" value="issue" type="submit">Report a handover issue</button>
+</form>
+{% endif %}
+{% endif %}
+<p>Your response is a customer report, not proof of payment, stock movement or independent delivery verification.</p>
 {% elif e.proceed_state.handover_state == 'disputed' %}
 <p role="status"><strong>Handover under review.</strong> The earlier owner record has been flagged for investigation; please contact Tommy Tints if you have concerns.</p>
 {% if e.proceed_state.handover_note %}<p>Handover review update: {{ e.proceed_state.handover_note }}</p>{% endif %}

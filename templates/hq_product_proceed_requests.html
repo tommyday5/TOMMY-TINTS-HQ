@@ -98,6 +98,13 @@
 </form>
 {% else %}<p>Handover recording is available only for open orders. A closed, cancelled or held order cannot be marked handed over.</p>
 {% endif %}
+{% if item.customer_handover_history %}
+<h4>Customer-reported receipt and issues</h4>
+<ul>{% for event in item.customer_handover_history %}
+<li>Handover revision {{ event.handover_revision }} · {{ 'Issue reported — review required' if event.decision == 'issue' else 'Customer reported receiving products' }} · {{ event.occurred_at }}</li>
+{% endfor %}</ul>
+<p>Customer reports do not change the order, payment or stock. Review any issue using the existing owner handover dispute workflow.</p>
+{% endif %}
 {% if item.handover_history %}
 <details><summary>Handover audit history ({{ item.handover_history|length }} events)</summary>
 <ul>{% for event in item.handover_history %}

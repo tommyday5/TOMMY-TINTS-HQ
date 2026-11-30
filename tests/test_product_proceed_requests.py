@@ -512,5 +512,57 @@ class ProductProceedTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],5)
 
 
+    def test_customer_handover_receipt_issue_and_owner_history(self):
+        ident = request_to_proceed(self.basket,self.cid,uuid.uuid4().hex)
+        self.owner_login()
+        self.login_customer(self.mine,self.cid)
+        self.login_customer(self.other,self.stranger)
+        today = datetime.now(timezone.utc).date().isoformat()
+        with app.app_context():
+            owner_review_proceed(ident,0,"approved","","owner")
+            order_id = owner_create_product_order(ident,1,"owner")
+            owner_save_product_handover(ident,0,"record","collection_confirmation",
+                                       "private-synthetic-proof",today,"","owner")
+        path = "/customer/basket-requests/"+self.basket+"/respond-handover"
+        with self.mine.session_transaction() as sess:
+            csrf = sess["customer_portal_csrf"]
+        with self.other.session_transaction() as sess:
+            other_csrf = sess["customer_portal_csrf"]
+        form = dict(csrf=csrf,order_id=order_id,handover_revision="1",decision="received")
+        self.assertIn(b"Confirm products received",self.mine.get("/customer/basket-requests").data)
+        self.assertNotIn(b"Confirm products received",self.other.get("/customer/basket-requests").data)
+        self.assertEqual(self.other.post(path,data=dict(form,csrf=other_csrf)).status_code,404)
+        self.assertEqual(self.mine.post(path,data=dict(form,csrf="bad")).status_code,403)
+        self.assertEqual(self.mine.post(path,data=dict(form,order_id=uuid.uuid4().hex)).status_code,404)
+        self.assertEqual(self.mine.post(path,data=dict(form,handover_revision="2")).status_code,409)
+        self.assertEqual(self.mine.post(path,data=form).status_code,303)
+        self.assertEqual(self.mine.post(path,data=form).status_code,303)
+        self.assertEqual(customer_proceed_state(self.basket,self.cid)["handover_response"],"received")
+        self.assertIn(b"Report a handover issue",self.mine.get("/customer/basket-requests").data)
+        issue = dict(form,decision="issue")
+        self.assertEqual(self.mine.post(path,data=issue).status_code,303)
+        self.assertEqual(self.mine.post(path,data=issue).status_code,303)
+        self.assertEqual(customer_proceed_state(self.basket,self.cid)["handover_response"],"issue")
+        self.assertIn(b"Your handover issue has been reported",self.mine.get("/customer/basket-requests").data)
+        owner_page = self.owner.get("/hq/product-proceed-requests").data
+        self.assertIn(b"Issue reported",owner_page)
+        self.assertIn(b"Customer reported receiving products",owner_page)
+        self.assertNotIn(b"private-synthetic-proof",self.mine.get("/customer/basket-requests").data)
+        with app.app_context():
+            owner_save_product_handover(ident,1,"dispute","","","","Customer issue needs review.","owner")
+        self.assertEqual(self.mine.post(path,data=issue).status_code,409)
+        self.assertIn(b"Handover under review",self.mine.get("/customer/basket-requests").data)
+        self.assertIn(b"Issue reported",self.owner.get("/hq/product-proceed-requests").data)
+        with connect() as db:
+            self.assertEqual({tuple(r) for r in db.execute(
+                "SELECT order_id,handover_revision,customer_id,decision FROM hq_product_handover_responses")},
+                {(order_id,1,self.cid,"received"),(order_id,1,self.cid,"issue")})
+            self.assertEqual(tuple(db.execute("SELECT status,revision FROM hq_product_orders WHERE id=?",
+                                              (order_id,)).fetchone()),("open",0))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0],0)
+        with commerce_db() as db:
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],5)
+
+
 if __name__ == "__main__":
     unittest.main()
