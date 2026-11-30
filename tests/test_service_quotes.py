@@ -506,6 +506,97 @@ class ServiceQuoteTests(unittest.TestCase):
         self.assertNotIn(b"Approved itemised services", self.customer_client.get(customer_url).data)
         self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
 
+    def test_revised_service_quote_to_confirmed_appointment_and_cancellation(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from hq_core_records import set_draft_financials
+        from hq_appointment_requests import owner_availability_snapshot
+        self.login_owner()
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        other_csrf = self.login_customer(self.other_client, self.customer_b)
+        customer_url = "/customer/service-enquiries"
+        owner_url = "/hq/service-enquiries"
+        availability = "/customer/availability"
+        inbox = "/hq/availability-requests"
+        form = {"csrf": csrf, "operation_id": uuid.uuid4().hex,
+                "vehicle_id": self.vehicle_a, "requested_tier": "retail",
+                "services": SERVICE, "notes": "PRIVATE synthetic enquiry"}
+        self.assertEqual(self.customer_client.post("/book/services", data=form).status_code, 303)
+        ident = customer_requests(self.customer_a)[0]["id"]
+        self.assertEqual(self.owner_client.post(owner_url, data={
+            "csrf": "owner-csrf", "request_id": ident, "revision": "0",
+            "status": "quoted", "approved_pounds": "150.00", "public_note": "Initial quote"
+        }).status_code, 303)
+        created = self.owner_client.post(owner_url + "/" + ident + "/create-work", data={
+            "csrf": "owner-csrf", "revision": "1", "customer_tier": "retail"})
+        self.assertEqual(created.status_code, 303)
+        work_id = created.headers["Location"].split("/")[3]
+        set_draft_financials(work_id, 16500, 2000, expected_revision=0)
+        self.assertEqual(self.owner_client.post(owner_url + "/" + ident + "/lines", data={
+            "csrf": "owner-csrf", "revision": "1", "revised": "1",
+            "price_0": "165.00", "description_0": "PRIVATE owner costs"
+        }).status_code, 303)
+        self.assertEqual(self.owner_client.post(owner_url, data={
+            "csrf": "owner-csrf", "action": "publish_native", "request_id": ident,
+            "revision": "2", "public_note": "Revised service terms"
+        }).status_code, 303)
+        self.assertNotIn(b"Request an appointment preference", self.customer_client.get(customer_url).data)
+        self.assertEqual(self.customer_client.post(customer_url, data={
+            "csrf": csrf, "action": "native_response", "request_id": ident,
+            "revision": "2", "decision": "accepted"
+        }).status_code, 303)
+        self.assertNotIn(b"Request an appointment preference", self.customer_client.get(customer_url).data)
+        change_work_status(work_id, "approved", expected_revision=2)
+        page = self.customer_client.get(customer_url)
+        self.assertIn(("work_id=" + work_id).encode(), page.data)
+        self.assertIn(b"Request an appointment preference", page.data)
+        self.assertNotIn(work_id.encode(), self.other_client.get(customer_url).data)
+        self.assertEqual(self.customer_client.get(customer_url + "/" + ident + "/quote.pdf").status_code, 200)
+        day = (datetime.now(ZoneInfo("Europe/London")).date() + timedelta(days=10)).isoformat()
+        request_form = {"csrf": csrf, "action": "request", "work_id": work_id,
+                        "operation_id": uuid.uuid4().hex, "date": day, "time": "11:00",
+                        "note": "Synthetic preference"}
+        self.assertEqual(self.customer_client.post(availability, data=request_form).status_code, 303)
+        self.assertEqual(self.customer_client.post(availability, data=request_form).status_code, 303)
+        self.assertEqual(len(owner_availability_snapshot()), 1)
+        record = owner_availability_snapshot()[0]
+        self.assertEqual(record["work_id"], work_id)
+        ref = record["id"]
+        self.assertIn(b"awaiting owner review", self.customer_client.get(customer_url).data)
+        offer = {"csrf": "owner-csrf", "request_id": ref, "revision": "0",
+                 "decision": "offered", "date": day, "time": "13:00"}
+        self.assertEqual(self.owner_client.post(inbox, data=offer).status_code, 303)
+        self.assertIn(b"proposed a tentative appointment", self.customer_client.get(customer_url).data)
+        confirm = {"csrf": "owner-csrf", "request_id": ref, "revision": "1",
+                   "decision": "confirm", "duration_hours": "2", "external_checked": "yes",
+                   "message": "Synthetic confirmation"}
+        self.assertEqual(self.owner_client.post(inbox, data=confirm).status_code, 409)
+        reply = {"csrf": csrf, "action": "respond", "request_id": ref,
+                 "revision": "1", "decision": "accepted"}
+        self.assertEqual(self.other_client.post(availability, data={**reply, "csrf": other_csrf}).status_code, 404)
+        self.assertEqual(self.customer_client.post(availability, data=reply).status_code, 303)
+        self.assertIn(b"awaiting owner confirmation", self.customer_client.get(customer_url).data)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0], 0)
+        self.assertEqual(self.owner_client.post(inbox, data=confirm).status_code, 303)
+        self.assertEqual(self.owner_client.post(inbox, data=confirm).status_code, 303)
+        page = self.customer_client.get(customer_url)
+        self.assertIn(b"Appointment confirmed in HQ", page.data)
+        self.assertIn(day.encode(), page.data)
+        self.assertNotIn(b"PRIVATE owner costs", page.data)
+        self.assertNotIn(b"Appointment confirmed in HQ", self.other_client.get(customer_url).data)
+        self.assertNotIn(b"Request an appointment preference", page.data)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_events").fetchone()[0], 1)
+        cancel = {"csrf": "owner-csrf", "request_id": ref, "decision": "cancel",
+                  "booking_revision": "0", "cancel_reason": "Synthetic cancellation"}
+        self.assertEqual(self.owner_client.post(inbox, data=cancel).status_code, 303)
+        self.assertIn(b"previous HQ appointment was cancelled", self.customer_client.get(customer_url).data)
+        self.assertNotIn(b"Appointment confirmed in HQ", self.customer_client.get(customer_url).data)
+        self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
+
     def test_parallel_conversion_replays_one_work_record(self):
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
                                "retail", [SERVICE], "Synthetic enquiry")
