@@ -93,6 +93,13 @@ def _db():
         decision TEXT CHECK(decision IN ('accepted','declined')),
         response_at TEXT, PRIMARY KEY(work_id,work_revision)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_native_quote_publication_lines (
+        work_id TEXT NOT NULL, work_revision INTEGER NOT NULL,
+        position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+        service TEXT NOT NULL, amount_pence INTEGER NOT NULL CHECK(amount_pence BETWEEN 1 AND 100000000),
+        PRIMARY KEY(work_id,work_revision,position),
+        FOREIGN KEY(work_id,work_revision) REFERENCES hq_native_quote_publications(work_id,work_revision)
+    )""")
     return db
 
 
@@ -317,6 +324,64 @@ def _linked_native_quote(db, ident):
         WHERE l.request_id=? AND COALESCE(a.is_archived,0)=0""", (ident,)).fetchone()
 
 
+def _balanced_public_lines(db, work_id, services, total):
+    """Only public category and allocated selling price; never private scope."""
+    rows = db.execute("""SELECT position,service,amount_pence
+        FROM hq_service_quote_lines WHERE work_id=? ORDER BY position""", (work_id,)).fetchall()
+    if (not isinstance(services, list) or not 1 <= len(services) <= 5
+            or any(not isinstance(x, str) or x not in SERVICES for x in services)
+            or len(set(services)) != len(services) or len(rows) != len(services)
+            or any(x["position"] != i or x["service"] != services[i]
+                   or type(x["amount_pence"]) is not int
+                   or not 1 <= x["amount_pence"] <= 100000000 for i, x in enumerate(rows))
+            or sum(x["amount_pence"] for x in rows) != total):
+        return []
+    return [{"service": x["service"], "amount_pence": x["amount_pence"]} for x in rows]
+
+
+def _published_lines(db, work_id, revision):
+    return [dict(x) for x in db.execute("""SELECT service,amount_pence
+        FROM hq_native_quote_publication_lines WHERE work_id=? AND work_revision=?
+        ORDER BY position""", (work_id, revision))]
+
+
+def approved_service_terms(db, ident):
+    """Shared customer page/PDF reconciliation, within the caller's read snapshot.
+
+    Revised terms require accepted, immutable itemised publication evidence.
+    Legacy original-price quotes retain the previously supported manual path.
+    """
+    work = _linked_native_quote(db, ident)
+    if not work or work["kind"] != "job" or work["status"] not in ("approved", "in_progress", "completed"):
+        return None
+    original = db.execute("""SELECT services_json,approved_total_pence,public_note,status
+        FROM hq_service_quote_requests WHERE id=?""", (ident,)).fetchone()
+    if original["status"] != "quoted" or not work["price_pence"]:
+        return None
+    lines = _balanced_public_lines(db, work["work_id"], json.loads(original["services_json"]), work["price_pence"])
+    if not lines:
+        return None
+    pub = db.execute("""SELECT * FROM hq_native_quote_publications WHERE work_id=?
+        ORDER BY work_revision DESC LIMIT 1""", (work["work_id"],)).fetchone()
+    note = original["public_note"]
+    if pub:
+        if (pub["decision"] != "accepted" or pub["customer_id"] != work["customer_id"]
+                or pub["vehicle_id"] != work["vehicle_id"]
+                or pub["price_pence"] != work["price_pence"]
+                or pub["deposit_pence"] != work["deposit_pence"]
+                or pub["work_revision"] >= work["revision"]):
+            return None
+        saved = _published_lines(db, work["work_id"], pub["work_revision"])
+        if saved and saved != lines:
+            return None
+        if not saved and original["approved_total_pence"] != work["price_pence"]:
+            return None  # Never reconstruct a revised itemised publication from later data.
+        note = pub["public_note"]
+    elif original["approved_total_pence"] != work["price_pence"]:
+        return None
+    return {"total_pence": work["price_pence"], "public_note": note, "lines": lines}
+
+
 def publish_native_quote(ident, revision, public_note, actor="owner"):
     """Explicitly publish current native draft terms, never private work notes."""
     _id(ident, "service request")
@@ -347,6 +412,13 @@ def publish_native_quote(ident, revision, public_note, actor="owner"):
             (work_id,work_revision,customer_id,vehicle_id,price_pence,deposit_pence,public_note,published_at)
             VALUES (?,?,?,?,?,?,?,?)""", (row["work_id"], revision,row["customer_id"],row["vehicle_id"],
             row["price_pence"],row["deposit_pence"],note,now))
+        services = json.loads(db.execute("SELECT services_json FROM hq_service_quote_requests WHERE id=?",
+                                         (ident,)).fetchone()[0])
+        lines = _balanced_public_lines(db, row["work_id"], services, row["price_pence"])
+        db.executemany("""INSERT INTO hq_native_quote_publication_lines
+            (work_id,work_revision,position,service,amount_pence) VALUES (?,?,?,?,?)""",
+            [(row["work_id"], revision, i, line["service"], line["amount_pence"])
+             for i, line in enumerate(lines)])
         db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
                    (uuid.uuid4().hex,ident,revision,"native_quote_published",str(actor)[:100],now))
 
@@ -391,6 +463,7 @@ def _publication_view(db, ident):
     current = None
     if pub:
         current = dict(pub)
+        current["lines"] = _published_lines(db, row["work_id"], pub["work_revision"])
         current["current"] = (row["kind"] == "quote" and row["status"] == "ready_for_review"
             and row["revision"] == pub["work_revision"]
             and (row["price_pence"],row["deposit_pence"]) == (pub["price_pence"],pub["deposit_pence"]))
@@ -511,7 +584,6 @@ def linked_quote_lines(ident):
         data["lines"] = lines
         data["fully_allocated"] = (all(x["amount_pence"] is not None for x in lines)
                                    and sum(x["amount_pence"] or 0 for x in lines)
-                                   == row["approved_total_pence"]
                                    == row["work_price_pence"])
         data["editable"] = (row["kind"] == "quote"
                             and row["work_status"] in ("draft", "ready_for_review")
@@ -519,11 +591,11 @@ def linked_quote_lines(ident):
         return data
 
 
-def save_linked_quote_lines(ident, expected_revision, entries, actor="owner"):
+def save_linked_quote_lines(ident, expected_revision, entries, actor="owner", *, revised=False):
     """Allocate a confirmed customer quote to its original services atomically.
 
-    The sum MUST equal both the customer-visible approved amount and the
-    current native draft amount. No implicit repricing, new job, sheet sync,
+    The sum MUST equal the current native draft amount. A changed total
+    requires explicit revised-draft acknowledgement. No implicit repricing, new job, sheet sync,
     stock reservation, payment or customer communication is performed.
     """
     _id(ident, "service request")
@@ -561,10 +633,10 @@ def save_linked_quote_lines(ident, expected_revision, entries, actor="owner"):
             proposed.append({"position": i, "service": service,
                              "description": description.strip(), "amount_pence": amount})
         total = sum(item["amount_pence"] for item in proposed)
-        if total != row["approved_total_pence"]:
-            raise ValueError("Service line total must match the original owner-approved quote")
-        if row["price_pence"] != row["approved_total_pence"]:
-            raise ValueError("HQ work amount differs from the customer quote; reconcile before allocating lines")
+        if row["price_pence"] != row["approved_total_pence"] and revised is not True:
+            raise ValueError("HQ work amount differs from the customer quote; explicitly confirm revised draft allocation")
+        if total != row["price_pence"]:
+            raise ValueError("Service line total must match the current native quote amount")
         previous = [dict(x) for x in db.execute("""SELECT position,service,description,amount_pence
             FROM hq_service_quote_lines WHERE work_id=? ORDER BY position""",
             (row["work_id"],))]
@@ -616,6 +688,8 @@ def customer_requests(customer_id):
             FROM hq_service_quote_requests q JOIN hq_vehicles v ON v.id=q.vehicle_id
             LEFT JOIN hq_service_quote_work_links l ON l.request_id=q.id
             LEFT JOIN hq_work_records w ON w.id=l.work_id
+                AND w.customer_id=q.customer_id AND w.vehicle_id=q.vehicle_id
+                AND NOT EXISTS (SELECT 1 FROM hq_work_archive_state a WHERE a.work_id=w.id AND a.is_archived=1)
             LEFT JOIN hq_service_quote_responses r ON r.request_id=q.id
                 AND r.quote_revision=q.revision AND r.customer_id=q.customer_id
             WHERE q.customer_id=? AND v.customer_id=q.customer_id ORDER BY q.created_at DESC,q.id DESC LIMIT 100""",
@@ -624,19 +698,9 @@ def customer_requests(customer_id):
         for raw in rows:
             item = {**dict(raw), "services": json.loads(raw["services_json"]),
                     "approved_lines": []}
-            # The customer sees item prices ONLY once the native quote is
-            # approved into work, and only when allocations reconcile exactly.
-            if item["linked_status"] in ("approved", "in_progress", "completed"):
-                items = [dict(x) for x in db.execute("""SELECT li.service,li.amount_pence
-                    FROM hq_service_quote_work_links l
-                    JOIN hq_service_quote_lines li ON li.work_id=l.work_id
-                    WHERE l.request_id=? ORDER BY li.position""", (item["id"],))]
-                if (len(items) == len(item["services"])
-                        and [x["service"] for x in items] == item["services"]
-                        and all(x["amount_pence"] is not None for x in items)
-                        and sum(x["amount_pence"] for x in items)
-                        == item["linked_price_pence"] == item["approved_total_pence"]):
-                    item["approved_lines"] = items
+            terms = approved_service_terms(db, item["id"])
+            if terms:
+                item["approved_lines"] = terms["lines"]
             _, item["native_publication"] = _publication_view(db, item["id"])
             result.append(item)
         return result
@@ -836,7 +900,8 @@ def owner_service_lines(ident):
                 for i, item in enumerate(quote["lines"])
             ]
             save_linked_quote_lines(ident, int(raw_revision), entries,
-                                    session.get("google_sub", "owner"))
+                                    session.get("google_sub", "owner"),
+                                    revised=request.form.get("revised") == "1")
             return redirect("/hq/service-enquiries/" + ident + "/lines?saved=1", code=303)
         except (ValueError, StaleWorkRecordError) as exc:
             error = str(exc)
