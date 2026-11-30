@@ -24,7 +24,7 @@ def report(start,end):
     import json
     with connect() as db:
         schema(db);tables(db);statement_schema(db);db.commit();db.execute('BEGIN')
-        rows=db.execute('SELECT t.* FROM finance_transactions t WHERE '+ACTIVE_TRANSACTION_SQL+' AND day BETWEEN ? AND ? ORDER BY day,id',(start,end)).fetchall()
+        rows=db.execute('SELECT t.* FROM finance_transactions t WHERE '+ACTIVE_TRANSACTION_SQL+' AND day BETWEEN ? AND ? ORDER BY day,id LIMIT 10001',(start,end)).fetchall()
         if len(rows)>10000:raise ValueError('Narrow the date range to at most 10,000 entries.')
         spending={};reviewed_income=drawings=funding=transfers=pending=0;months={}
         for r in rows:
@@ -68,6 +68,7 @@ def money_visual():
     try:
         start,end=period(mode,today,request.args.get('start'),request.args.get('end'));data=report(start,end);native=snapshot()
     except (ValueError,KeyError):abort(400,'Financial source or period needs review.')
-    response=current_app.make_response(render_template('finance_visual.html',data=data,native=native,start=start,end=end,mode=mode,today=today.isoformat()))
+    upcoming=[b for b in native['bills'] if b['status']=='planned' and not b['archived'] and b['due']<=(today+timedelta(days=7)).isoformat()]
+    response=current_app.make_response(render_template('finance_visual.html',upcoming=upcoming,data=data,native=native,start=start,end=end,mode=mode,today=today.isoformat()))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response
