@@ -189,3 +189,24 @@ class ResidentialTests(unittest.TestCase):
    after=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
    self.assertEqual(before,after)
    self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_publications').fetchone()[0],1)
+
+
+ def test_legacy_publication_scope_migration_keeps_accepted_record(self):
+  import sqlite3
+  from hq_residential_publications import setup
+  with sqlite3.connect(':memory:') as db:
+   db.row_factory=sqlite3.Row
+   db.execute("""CREATE TABLE hq_residential_publications(
+     id TEXT PRIMARY KEY, quote_id TEXT NOT NULL, customer_id TEXT NOT NULL,
+     source_id TEXT NOT NULL, source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL,
+     address TEXT NOT NULL, film_description TEXT NOT NULL, total TEXT NOT NULL,
+     published_by TEXT NOT NULL, published_at TEXT NOT NULL, withdrawn_at TEXT, withdrawn_by TEXT,
+     decision TEXT, decided_at TEXT, decision_operation TEXT UNIQUE)""")
+   db.execute("INSERT INTO hq_residential_publications VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+     ('p','q','c','s',1,'digest','Synthetic property','Film','100.00','actor','2026-11-29',
+      None,None,'accepted','2026-11-30','op'))
+   setup(db)
+   setup(db)
+   row=db.execute('SELECT * FROM hq_residential_publications WHERE id=?',('p',)).fetchone()
+   self.assertEqual((row['decision'],row['total'],row['decision_operation']),('accepted','100.00','op'))
+   self.assertIsNone(row['public_scope'])
