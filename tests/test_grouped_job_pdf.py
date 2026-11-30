@@ -1,0 +1,115 @@
+"""Synthetic grouped PDF/security tests; never write to the production workbook."""
+import os
+import tempfile
+import unittest
+import uuid
+from unittest.mock import patch
+from app import app
+from customer_request_store import connect
+from hq_auth import issue_session
+from hq_auth_store import auth_db
+from hq_core_records import create_test_job
+from hq_native_work import _tables
+from hq_work_time import append_work_time, void_work_time
+from hq_work_materials import append_work_material
+from hq_grouped_job_pdf import grouped_snapshot, pdf_bytes, signer
+
+class GroupedJobPDFTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        env=patch.dict(os.environ,HQ_DATA_DIR=self.tmp.name,HQ_SESSION_SECRET='synthetic',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid');env.start();self.addCleanup(env.stop)
+        ctx=app.app_context();ctx.push();self.addCleanup(ctx.pop)
+        self.client=app.test_client();self.job=create_test_job();self.second=create_test_job()
+        with connect() as db:
+            _tables(db)
+            cid=db.execute('SELECT customer_id FROM hq_work_records WHERE id=?',(self.job,)).fetchone()[0]
+            db.execute('UPDATE hq_work_records SET customer_id=? WHERE id=?',(cid,self.second))
+            db.execute("UPDATE hq_work_records SET status='in_progress',price_pence=55000,notes='PRIVATE SECRET INTERNAL COST' WHERE id IN (?,?)",(self.job,self.second))
+            db.execute('INSERT INTO hq_native_workshop_plans(work_id,planned_sale_rate_pence,planned_material_pence) VALUES(?,?,?)',(self.job,7000,5400))
+        with self.client.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+    def preview(self,ids=None,materials=False):
+        return self.client.post('/hq/jobs/breakdown',data={'csrf':'test','jobs':ids or [self.job,self.second],'materials':'yes' if materials else ''})
+    def token(self,response):
+        import re
+        return re.search(rb'name="preview" value="([^"]+)"',response.data)[1].decode()
+    def test_preview_customer_rates_material_opt_in_and_no_private_notes(self):
+        append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'343','stage':'repair','hourly_cost_pence':'1234'},0,'owner')
+        r=self.preview(materials=True);self.assertEqual(r.status_code,200)
+        self.assertIn(b'5h 43m',r.data);self.assertIn(b'400.17',r.data);self.assertIn(b'54.00',r.data)
+        self.assertIn(b'Not recorded',r.data);self.assertNotIn(b'PRIVATE SECRET',r.data);self.assertNotIn(b'1234',r.data)
+        self.assertIn('no-store',r.headers['Cache-Control'])
+        rows=grouped_snapshot([self.job],False);self.assertEqual(rows[0]['labour'],40017)
+        self.assertNotIn('hourly_cost_pence',rows[0]);self.assertNotIn('actual_materials',rows[0])
+    def test_download_real_branded_multipage_pdf_and_stale_preview(self):
+        r=self.preview();token=self.token(r)
+        result=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token})
+        self.assertEqual(result.status_code,200);self.assertEqual(result.mimetype,'application/pdf');self.assertTrue(result.data.startswith(b'%PDF-'))
+        self.assertIn('no-store',result.headers['Cache-Control']);result.close()
+        with connect() as db:db.execute('UPDATE hq_work_records SET revision=revision+1 WHERE id=?',(self.job,))
+        self.assertEqual(self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token}).status_code,409)
+    def test_mixed_customers_duplicate_limits_missing_cancelled_and_escaping(self):
+        other=create_test_job()
+        for ids in ([self.job,other],[self.job,self.job],['bad'],['f'*32],[uuid.uuid4().hex for _ in range(21)]):
+            with self.assertRaises(ValueError):grouped_snapshot(ids)
+        with connect() as db:db.execute("UPDATE hq_work_records SET status='cancelled' WHERE id=?",(self.job,))
+        with self.assertRaises(ValueError):grouped_snapshot([self.job])
+    def test_owner_only_csrf_tamper_expiry_and_session_binding(self):
+        stranger=app.test_client()
+        with stranger.session_transaction() as s:s.update(customer_id='customer',google_sub='owner')
+        self.assertEqual(stranger.get('/hq/jobs/breakdown').status_code,302)
+        self.assertEqual(stranger.post('/hq/jobs/breakdown',data={'jobs':self.job}).status_code,302)
+        self.assertEqual(self.client.post('/hq/jobs/breakdown',data={'csrf':'wrong','jobs':self.job}).status_code,403)
+        token=self.token(self.preview());payload=signer().loads(token);payload['actor']='other-session'
+        self.assertEqual(self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':signer().dumps(payload)}).status_code,403)
+        r=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token+'tampered'})
+        self.assertNotEqual(r.mimetype,'application/pdf');self.assertIn(b'invalid',r.data)
+    def test_unknown_actual_costs_and_saved_time_only(self):
+        rows=grouped_snapshot([self.job]);self.assertFalse(rows[0]['has_time']);self.assertIsNone(rows[0]['labour']);self.assertNotIn('actual_materials',rows[0])
+        append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'60','stage':'repair'},0,'owner')
+        rows=grouped_snapshot([self.job],True);self.assertEqual(rows[0]['minutes'],60);self.assertEqual(rows[0]['labour'],7000)
+        with connect() as db:
+            db.execute("UPDATE hq_work_time_entries SET voided_at='test' WHERE work_id=?",(self.job,))
+        self.assertEqual(grouped_snapshot([self.job])[0]['minutes'],0)
+
+    def test_actual_materials_unknowns_and_no_ledger_writes_on_preview(self):
+        from hq_core_records import read_work_record
+        payload=dict(operation_id=uuid.uuid4().hex,material_name='Paint',quantity='150',unit='ml',actual_cost_pence='1234',source_note='PRIVATE SUPPLIER')
+        append_work_material(self.job,payload,0,'owner')
+        self.assertEqual(grouped_snapshot([self.job],True)[0]['actual_materials'],1234)
+        before=read_work_record(self.job)['revision']
+        self.preview(materials=True)
+        self.assertEqual(read_work_record(self.job)['revision'],before)
+        payload.update(operation_id=uuid.uuid4().hex,material_name='Clearcoat',actual_cost_pence='')
+        append_work_material(self.job,payload,before,'owner')
+        row=grouped_snapshot([self.job],True)[0]
+        self.assertIsNone(row['actual_materials']);self.assertEqual(row['missing_materials'],1)
+
+    def test_expired_token_and_session_secret_not_exposed(self):
+        import time
+        r=self.preview();token=self.token(r)
+        payload=signer().loads(token)
+        with self.client.session_transaction() as s:self.assertNotEqual(payload['actor'],s['hq_sid'])
+        with patch('itsdangerous.timed.time.time',return_value=time.time()+1000):
+            r=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token})
+        self.assertNotEqual(r.mimetype,'application/pdf');self.assertIn(b'expired',r.data)
+
+    def test_pdf_escapes_customer_text_and_long_multi_job_document(self):
+        from hq_customer_documents import save_public_description
+        save_public_description(self.job,'Repair <bonnet> & paint. '+('Preparation and refinish. '*40),0)
+        rows=grouped_snapshot([self.job,self.second],True)
+        self.assertIn('<bonnet>',rows[0]['description'])
+        output=pdf_bytes(rows,True,'Synthetic layout check')
+        self.assertTrue(output.getvalue().startswith(b'%PDF-'))
+
+    def test_material_unknowns_and_expired_preview_do_not_become_zero(self):
+        append_work_material(self.job,{'operation_id':uuid.uuid4().hex,'material_name':'Synthetic clearcoat','quantity':'100','unit':'ml','actual_cost_pence':'2500'},0,'owner')
+        self.assertEqual(grouped_snapshot([self.job],True)[0]['actual_materials'],2500)
+        append_work_material(self.job,{'operation_id':uuid.uuid4().hex,'material_name':'Synthetic primer','quantity':'100','unit':'ml','actual_cost_pence':''},1,'owner')
+        row=grouped_snapshot([self.job],True)[0]
+        self.assertIsNone(row['actual_materials']);self.assertEqual(row['missing_materials'],1)
+        token=self.token(self.preview())
+        from itsdangerous import SignatureExpired
+        with patch('hq_grouped_job_pdf.signer') as sign:
+            sign.return_value.loads.side_effect=SignatureExpired('expired')
+            r=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token})
+        self.assertNotEqual(r.mimetype,'application/pdf');self.assertIn(b'expired',r.data)
