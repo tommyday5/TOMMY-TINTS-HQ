@@ -42,7 +42,7 @@ test('invalid stored data cannot inflate time; unknown allowance stays unknown',
 function persistentClock({seconds=0,recorded=0,running='yes',allowance=100,paused='no',breakSeconds=0,live=false,reply=null}={}) {
   let now=1000000,foreground,fetches=0;
   const ticks={},button={disabled:false};
-  const nodes={serverTimer:{dataset:{seconds:String(seconds),recorded:String(recorded),running,allowance:String(allowance),paused,break:String(breakSeconds),statusUrl:live?'/hq/test/status':'',workRevision:'2',timerRevision:'0',sessionId:'synthetic'},querySelectorAll:()=>[button]},serverClock:{},serverAllowanceNotice:{},serverSyncNotice:{},serverReload:{hidden:true},serverTotalClock:{},serverBreakClock:{},serverPercent:{},serverAllowanceRing:{style:{setProperty(){}},setAttribute(){},removeAttribute(){}}};
+  const nodes={serverTimer:{dataset:{seconds:String(seconds),recorded:String(recorded),running,allowance:String(allowance),paused,break:String(breakSeconds),statusUrl:live?'/hq/test/status':'',workRevision:'2',timerRevision:'0',sessionId:'synthetic'},querySelectorAll:()=>[button]},serverClock:{},serverAllowanceNotice:{},serverSyncNotice:{},serverReload:{hidden:true},serverTotalClock:{},serverBreakClock:{},serverPercent:{},serverAllowanceRing:{dataset:{},properties:{},style:{setProperty(key,value){nodes.serverAllowanceRing.properties[key]=value}},setAttribute(){},removeAttribute(){}}};
   vm.runInNewContext(source,{document:{getElementById:id=>nodes[id],hidden:false,addEventListener:(_,fn)=>{foreground=fn}},performance:{now:()=>now},window:{addEventListener(){}},setInterval:(fn,delay)=>{ticks[delay]=fn},fetch:async()=>{fetches++;if(reply instanceof Error)throw reply;return {ok:true,json:async()=>reply}}});
   return {nodes,button,wake(seconds){now+=seconds*1000;foreground()},tick(){ticks[1000]()},poll(){ticks[15000]()},setReply(value){reply=value},fetchCount:()=>fetches};
 }
@@ -123,6 +123,7 @@ test('foreground verification refreshes clock and stops stale display after anot
   assert.match(t.nodes.serverSyncNotice.textContent,/changed on another screen/);
   assert.equal(t.nodes.serverReload.hidden,false);
   assert.equal(t.button.disabled,true);
+  assert.equal(t.nodes.serverAllowanceRing.dataset.motion,'stale');
   const frozen=t.nodes.serverClock.textContent;
   t.wake(600);t.tick();assert.equal(t.nodes.serverClock.textContent,frozen);
   assert.equal(t.fetchCount(),2);
@@ -133,8 +134,28 @@ test('failed live verification identifies estimate and retries without changing 
   await flush();
   assert.match(t.nodes.serverSyncNotice.textContent,/estimated from the last known/);
   assert.equal(t.button.disabled,false);
+  assert.equal(t.nodes.serverAllowanceRing.dataset.motion,'unverified');t.tick();assert.equal(t.nodes.serverAllowanceRing.dataset.motion,'unverified');
   t.setReply({work_revision:2,timer_revision:0,session_id:'synthetic',saved_minutes:0,active_seconds:42,break_seconds:0});
   t.poll();await flush();
   assert.equal(t.nodes.serverClock.textContent,'00:00:42');
   assert.match(t.nodes.serverSyncNotice.textContent,/checked against server/);
+});
+
+
+test('rev counter includes earlier hours, caps pointer on overrun and only pulses for working state',()=>{
+  const t=persistentClock({recorded:343,allowance:390,running:'no'}),r=t.nodes.serverAllowanceRing;
+  assert.equal(t.nodes.serverTotalClock.textContent,'05:43:00');
+  assert.equal(r.dataset.motion,'standby');assert.equal(r.dataset.level,'warning');
+  assert.ok(Math.abs(Number(r.properties['--arc'])-343/390*75)<.001);
+  const paused=persistentClock({recorded:343,allowance:390,running:'no',paused:'yes'});
+  const before=paused.nodes.serverAllowanceRing.properties['--angle'];paused.wake(600);
+  assert.equal(paused.nodes.serverAllowanceRing.properties['--angle'],before);
+  assert.equal(paused.nodes.serverAllowanceRing.dataset.motion,'paused');
+  const over=persistentClock({recorded:400,allowance:390});
+  assert.equal(over.nodes.serverAllowanceRing.properties['--arc'],'75');
+  assert.equal(over.nodes.serverAllowanceRing.properties['--angle'],'135deg');
+  assert.equal(over.nodes.serverAllowanceRing.dataset.level,'over');
+  assert.equal(over.nodes.serverAllowanceRing.dataset.motion,'running');
+  const unknown=persistentClock({allowance:0,running:'no'});
+  assert.equal(unknown.nodes.serverAllowanceRing.dataset.level,'unknown');
 });
