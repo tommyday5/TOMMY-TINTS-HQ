@@ -39,6 +39,25 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <p class="notice">The sale rate is not an internal labour cost. These comparisons do not establish final profit, cash received or reconciled costs. Missing actual entries are not zero.</p>
 <p class="no-print">{% if work.status in ('draft','ready_for_review') %}<a href="/hq/work/{{ work.id }}/review">Edit workshop estimates</a> · {% endif %}<a href="/hq/work/{{ work.id }}/time">Record or correct saved labour</a> · <a href="/hq/work/{{ work.id }}/materials">Record materials</a></p>
 </section>{% endif %}
+{% if work.kind == 'job' %}{% set x=work.customer_cost_explanation %}
+{% macro amount(pence) %}{% if pence is none %}Unknown / not recorded{% else %}£{{ '%.2f'|format(pence/100) }}{% endif %}{% endmacro %}
+<section class="panel" id="customerCostExplanation">
+<h2>Customer Cost Explanation — private review</h2>
+<p>Native equivalent of the workbook calculation, using saved active labour and recorded material / consumable usage only. The customer rate is separate from your internal labour rate.</p>
+<dl>
+<dt>Saved active labour</dt><dd>{{ x.minutes if x.minutes is not none else 'Not recorded' }}{% if x.minutes is not none %} minutes{% endif %}</dd>
+<dt>Saved customer rate per hour</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
+<dt>Labour charge-out value</dt><dd>{{ amount(x.labour_value_pence) }}</dd>
+<dt>Recorded materials / consumables combined</dt><dd>{{ amount(x.recorded_direct_pence) }}</dd>
+<dt>Calculated recorded work value</dt><dd><strong>{{ amount(x.calculated_value_pence) }}</strong></dd>
+<dt>Recorded customer price ({{ 'approved' if work.approved_sale_price is not none else 'not approved' }})</dt><dd>{{ amount(x.recorded_price_pence) }}</dd>
+<dt>Calculated value minus recorded price</dt><dd>{{ amount(x.difference_pence) }}</dd>
+<dt>Recorded price less recorded direct materials</dt><dd>{{ amount(x.contribution_pence) }}</dd>
+<dt>Effective hourly contribution on those recorded inputs</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
+</dl>
+<p class="notice">Not final profit, cash received or an invoice. Direct usage entries are not proof of full material or consumable coverage; internal labour, VAT, overhead and other expenses are excluded. Historical baselines and unsaved timer time are excluded. Unknown amounts remain unknown. Review before any separate customer disclosure.</p>
+<p class="no-print"><a href="/hq/work/{{ work.id }}/labour-breakdown">Review or save customer hourly rate</a> · <a href="/hq/work/{{ work.id }}/time">Correct actual labour</a> · <a href="/hq/work/{{ work.id }}/materials">Correct actual materials</a></p>
+</section>{% endif %}
 <div class="grid">
 <section class="panel">
 <h2>Workshop labour</h2>

@@ -310,6 +310,12 @@ class NativeWorkTests(unittest.TestCase):
         self.assertIsNone(plan["saved_minutes_minus_plan"])
         self.assertIsNone(plan["recorded_material_minus_plan_pence"])
         self.assertIsNone(missing["final_profit_pence"])
+        explanation = missing["customer_cost_explanation"]
+        for key in ("minutes", "labour_value_pence", "recorded_direct_pence",
+                    "calculated_value_pence", "difference_pence", "contribution_pence",
+                    "hourly_contribution_pence"):
+            self.assertIsNone(explanation[key])
+        self.assertEqual(explanation["recorded_price_pence"], 55000)
         # Synthetic stored ledger entries only: use the existing schema, without any provider.
         with connect() as db:
             db.execute("""INSERT INTO hq_work_time_entries
@@ -330,14 +336,35 @@ class NativeWorkTests(unittest.TestCase):
         self.assertIsNone(actual["labour_recorded_total_pence"])
         self.assertIsNone(actual["final_profit_pence"])
         self.assertFalse(actual["payment_verified"])
+        x = actual["customer_cost_explanation"]
+        self.assertEqual((x["minutes"], x["sale_rate_pence"], x["labour_value_pence"],
+                          x["recorded_direct_pence"], x["calculated_value_pence"],
+                          x["difference_pence"], x["contribution_pence"],
+                          x["hourly_contribution_pence"]),
+                         (420, 7000, 49000, 0, 49000, -6000, 55000, 7857))
         page = self.client.get(costs_url)
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Workshop plan versus recorded work", page.data)
         self.assertIn(b"+30 minutes", page.data)
         self.assertIn(b"-54.00 GBP", page.data)
+        self.assertIn(b"Customer Cost Explanation", page.data)
+        self.assertIn("£78.57".encode(), page.data)
+        with connect() as db:
+            db.execute("UPDATE hq_work_material_entries SET actual_cost_pence=60000 WHERE work_id=?", (work_id,))
+        x = cost_overview_snapshot(work_id)["customer_cost_explanation"]
+        self.assertEqual((x["calculated_value_pence"], x["difference_pence"],
+                          x["contribution_pence"], x["hourly_contribution_pence"]),
+                         (109000, 54000, -5000, -714))
         with connect() as db:
             db.execute("UPDATE hq_work_material_entries SET actual_cost_pence=NULL WHERE work_id=?", (work_id,))
-        self.assertIsNone(cost_overview_snapshot(work_id)["workshop_plan_comparison"]["recorded_material_minus_plan_pence"])
+        unknown = cost_overview_snapshot(work_id)
+        self.assertIsNone(unknown["workshop_plan_comparison"]["recorded_material_minus_plan_pence"])
+        for key in ("recorded_direct_pence", "calculated_value_pence", "difference_pence",
+                    "contribution_pence", "hourly_contribution_pence"):
+            self.assertIsNone(unknown["customer_cost_explanation"][key])
+        with connect() as db:
+            db.execute("UPDATE hq_work_time_entries SET voided_at='2026-11-30' WHERE work_id=?", (work_id,))
+        self.assertIsNone(cost_overview_snapshot(work_id)["customer_cost_explanation"]["labour_value_pence"])
 
     def test_native_workshop_plan_distinguishes_zero_and_unknown(self):
         self.login()

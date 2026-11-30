@@ -24,7 +24,7 @@ def valuation(work_id):
     plan = costs.get('workshop_plan_comparison') or {}
     rate = plan.get('planned_sale_rate_pence')
     minutes = work['minutes_total']
-    value = int((Decimal(minutes) * rate / 60).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) if rate is not None else None
+    value = int((Decimal(minutes) * rate / 60).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) if rate is not None and work['entry_count'] else None
     return work, rate, value
 
 
@@ -66,9 +66,9 @@ def labour_breakdown(work_id):
         'Customer: '+work['customer_name'],
         'Vehicle: '+' '.join(str(work.get(k) or '') for k in ('make','model','registration')),
         'HQ job reference: '+work_id,
-        'Saved actual working time: %d hours %d minutes' % divmod(work['minutes_total'],60),
+        'Saved actual working time: '+('%d hours %d minutes' % divmod(work['minutes_total'],60) if work['entry_count'] else 'Not recorded'),
         'Customer hourly charge: '+('£%.2f/hour'%(rate/100) if rate is not None else 'Not configured on this job'),
-        'Labour value at recorded customer rate: '+('£%.2f'%(value/100) if value is not None else 'Unknown until customer rate is recorded'),
+        'Labour value at recorded customer rate: '+('£%.2f'%(value/100) if value is not None else 'Unknown until actual time and customer rate are recorded'),
         'Calculated from saved active labour only; excludes unsaved timer time and reversed entries.',
         'Labour valuation only. Materials, other charges and discounts are separate. This is not an agreed quotation, invoice, payment demand or evidence of customer acceptance. Existing job price is unchanged.']
     if request.args.get('format') == 'pdf':

@@ -1280,6 +1280,22 @@ class PersistentTimerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             append_work_time(self.job,{**payload,'earlier_confirm':'no'},1,'owner')
 
+    def test_customer_labour_valuation_does_not_infer_zero_from_missing_time(self):
+        from hq_labour_breakdown import valuation
+        from hq_native_work import _tables
+        with connect() as db:
+            _tables(db)
+            db.execute("INSERT INTO hq_native_workshop_plans(work_id,planned_sale_rate_pence) VALUES(?,?)",
+                       (self.job,7000))
+        self.assertIsNone(valuation(self.job)[2])
+        client=app.test_client()
+        with client.session_transaction() as s,auth_db() as db:
+            s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+        page=client.get('/hq/work/'+self.job+'/labour-breakdown')
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b'Saved actual working time: Not recorded',page.data)
+        self.assertIn(b'Unknown until actual time and customer rate are recorded',page.data)
+
     def test_customer_labour_valuation_uses_job_rate_not_internal_cost_and_private_pdf(self):
         from hq_labour_breakdown import valuation
         from hq_native_work import save_workshop_plan
