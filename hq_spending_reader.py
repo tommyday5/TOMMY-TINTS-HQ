@@ -144,16 +144,12 @@ def _review(category, payee, previously_seen):
                 previous_pence=payee["previous_pence"], baseline=baseline, reason=reason, action=action)
 
 
-def source_bill_payments(entries, start, end):
-    """Keep originally labelled bills discoverable after categorisation, outside the spending totals."""
+def _source_bill_payments(debits):
+    """Keep originally labelled bills discoverable among the selected non-pot debits."""
     payments = {}
     total = count = 0
     reclassified = False
-    for row in entries:
-        if not (start <= row["day"] <= end and row["pence"] < 0):
-            continue
-        if _label(row.get("kind")).casefold() == "pot transfer":
-            continue
+    for row in debits:
         if not any(_label(row.get(key)).casefold() == "bills" for key in ("category", "legacy_category")):
             continue
         current = _category(row)
@@ -166,7 +162,8 @@ def source_bill_payments(entries, start, end):
         item = payments.setdefault(key, dict(name=payee, purpose=purpose, basis=basis, pence=0, count=0, last_day=row["day"]))
         item["count"] += 1
         item["pence"] -= row["pence"]
-        item["last_day"] = max(item["last_day"], row["day"])
+        item["last_day"], item["name"], item["purpose"] = max(
+            (item["last_day"], item["name"], item["purpose"]), (row["day"], payee, purpose))
         total -= row["pence"]
         count += 1
     return dict(count=count, pence=total, reclassified=reclassified,
@@ -358,7 +355,8 @@ def build_spending_report(entries, start, end, *, mode=None, allow_reviews=True)
     return dict(
         total_pence=sum(group["pence"] for group in groups), count=sum(group["count"] for group in groups),
         previous_pence=sum(previous_totals.values()) if available else None,
-        categories=groups, source_bills=source_bill_payments(entries, start, end), review_items=review_items,
+        categories=groups, source_bills=_source_bill_payments(row for rows in selected.values() for row in rows),
+        review_items=review_items,
         ai_facts=ai_facts,
         comparison=dict(start=previous_start, end=previous_end, available=available),
         coverage=dict(first_day=first, last_day=last, observed_in_period=observed_in_period,
