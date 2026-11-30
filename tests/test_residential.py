@@ -122,15 +122,30 @@ class ResidentialTests(unittest.TestCase):
   self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
   self.assertIn(customer_path.encode(),customer.get('/customer/account').data)
   pid=re.search(rb'name="publication" value="([a-f0-9]+)"',self.c.get(path).data)[1].decode()
-  op={'csrf':'test','action':'publish','publication':pid,'revision':'1','confirm':'yes'}
+  op={'csrf':'test','action':'publish','publication':pid,'revision':'1','confirm':'yes','scope':'Two front windows; rear excluded <reviewed>'}
+  self.assertEqual(self.c.post(path,data={**op,'scope':''}).status_code,400)
+  self.assertEqual(self.c.post(path,data={**op,'scope':'x'*1001}).status_code,400)
   self.assertEqual(self.c.post(path,data={**op,'csrf':'bad'}).status_code,403)
   self.assertEqual(self.c.post(path,data={**op,'revision':'2'}).status_code,409)
   self.assertEqual(self.c.post(path,data=op).status_code,303)
   self.assertEqual(self.c.post(path,data=op).status_code,303)
   self.assertEqual(self.c.post(path,data={**op,'publication':uuid.uuid4().hex}).status_code,409)
+  self.assertEqual(self.c.post(path,data={**op,'scope':'Different scope'}).status_code,409)
+  pdf_path=customer_path+'?document='+pid
+  owner_pdf=path+'?document='+pid
+  self.assertEqual(app.test_client().get(pdf_path).status_code,302)
+  self.assertEqual(other.get(pdf_path).status_code,404)
+  self.assertEqual(app.test_client().get(owner_pdf).status_code,302)
+  self.assertEqual(self.c.get(path+'?document='+uuid.uuid4().hex).status_code,404)
+  pdf=customer.get(pdf_path)
+  self.assertEqual(pdf.status_code,200)
+  self.assertTrue(pdf.data.startswith(b'%PDF-'))
+  self.assertIn('no-store',pdf.headers['Cache-Control'])
+  self.assertIn('attachment',pdf.headers['Content-Disposition'])
   page=customer.get(customer_path)
   self.assertIn(b'Synthetic property',page.data)
   self.assertIn(b'217.60',page.data)
+  self.assertIn(b'Two front windows; rear excluded &lt;reviewed&gt;',page.data)
   self.assertIn('no-store',page.headers['Cache-Control'])
   self.assertNotIn(b'PRIVATE ENQUIRY DETAILS',page.data)
   self.assertNotIn(b'170.00',page.data)
@@ -146,15 +161,52 @@ class ResidentialTests(unittest.TestCase):
   self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
   self.assertEqual(customer.post(customer_path,data={**reply,'decision':'declined'}).status_code,409)
   self.assertIn(b'accepted',self.c.get(path).data)
+  self.assertTrue(customer.get(pdf_path).data.startswith(b'%PDF-'))
+  from hq_residential_publications import public_document_lines
+  with connect() as db:
+   p=dict(db.execute('SELECT * FROM hq_residential_publications WHERE id=?',(pid,)).fetchone())
+   lines=' '.join(public_document_lines(p))
+   self.assertIn('Two front windows; rear excluded <reviewed>',lines)
+   self.assertIn('Response: accepted',lines)
+   self.assertNotIn('PRIVATE ENQUIRY DETAILS',lines)
+   self.assertNotIn('170.00',lines)
+   self.assertNotIn(p['source_id'],lines)
+   self.assertNotIn(p['published_by'],lines)
+   self.assertIn('Not separately recorded', ' '.join(public_document_lines({**p,'public_scope':None})))
   with connect() as db: db.execute('UPDATE customer_requests SET notes=? WHERE id=?',('Revised scope',rid))
   self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,404)
+  self.assertEqual(customer.get(pdf_path).status_code,404)
+  self.assertTrue(self.c.get(owner_pdf).data.startswith(b'%PDF-'))
   self.assertIn(b'Source changed',self.c.get(path).data)
   self.assertEqual(self.c.post(path,data={**op,'action':'withdraw'}).status_code,303)
   self.assertIn(b'previous response retained',self.c.get(path).data)
+  self.assertEqual(customer.get(pdf_path).status_code,404)
+  self.assertTrue(self.c.get(owner_pdf).data.startswith(b'%PDF-'))
   with connect() as db:
    row=db.execute('SELECT decision,withdrawn_at FROM hq_residential_publications WHERE id=?',(pid,)).fetchone()
    self.assertEqual(row['decision'],'accepted');self.assertTrue(row['withdrawn_at'])
    after=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
    self.assertEqual(before,after)
    self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_publications').fetchone()[0],1)
+
+
+ def test_legacy_publication_scope_migration_keeps_accepted_record(self):
+  import sqlite3
+  from hq_residential_publications import setup
+  with sqlite3.connect(':memory:') as db:
+   db.row_factory=sqlite3.Row
+   db.execute("""CREATE TABLE hq_residential_publications(
+     id TEXT PRIMARY KEY, quote_id TEXT NOT NULL, customer_id TEXT NOT NULL,
+     source_id TEXT NOT NULL, source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL,
+     address TEXT NOT NULL, film_description TEXT NOT NULL, total TEXT NOT NULL,
+     published_by TEXT NOT NULL, published_at TEXT NOT NULL, withdrawn_at TEXT, withdrawn_by TEXT,
+     decision TEXT, decided_at TEXT, decision_operation TEXT UNIQUE)""")
+   db.execute("INSERT INTO hq_residential_publications VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+     ('p','q','c','s',1,'digest','Synthetic property','Film','100.00','actor','2026-11-29',
+      None,None,'accepted','2026-11-30','op'))
+   setup(db)
+   setup(db)
+   row=db.execute('SELECT * FROM hq_residential_publications WHERE id=?',('p',)).fetchone()
+   self.assertEqual((row['decision'],row['total'],row['decision_operation']),('accepted','100.00','op'))
+   self.assertIsNone(row['public_scope'])
