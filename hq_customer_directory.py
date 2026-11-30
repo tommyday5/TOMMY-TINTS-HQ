@@ -3,6 +3,7 @@
 Read-only views of HQ's existing SQLite records. Search never queries Sheets,
 touches providers, or exposes customer data to public bookings clients.
 """
+import os
 import re
 import secrets
 import sqlite3
@@ -283,7 +284,7 @@ def create_standalone_customer(payload, owner_identity):
 def new_customer():
     """Owner-facing contact creation without forcing a fictional vehicle or job."""
     if request.method == "GET":
-        return render_template("hq_customer_create.html", csrf=session["csrf"],
+        return render_template("hq_customer_create.html", browser_key=os.environ.get("HQ_GOOGLE_MAPS_BROWSER_KEY", ""), csrf=session["csrf"],
                                operation_id=uuid.uuid4().hex, values={}, error=None)
     if request.content_length is None or request.content_length > 8192:
         abort(413)
@@ -294,7 +295,7 @@ def new_customer():
     try:
         customer_id = create_standalone_customer(payload, session.get("google_sub"))
     except (ValueError, CustomerCreationConflict) as exc:
-        return render_template("hq_customer_create.html", csrf=session["csrf"],
+        return render_template("hq_customer_create.html", browser_key=os.environ.get("HQ_GOOGLE_MAPS_BROWSER_KEY", ""), csrf=session["csrf"],
             operation_id=payload.get("operation_id", ""),
             values=payload, error=str(exc)), (409 if isinstance(exc, CustomerCreationConflict) else 400)
     except (OSError, sqlite3.Error):

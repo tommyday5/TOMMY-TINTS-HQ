@@ -37,8 +37,8 @@
                     if (!place.formattedAddress || !component?.longText) {
                         throw new Error("This result has no full address and postcode.");
                     }
-                    document.getElementById("customerAddress").value = place.formattedAddress;
-                    document.getElementById("customerPostcode").value = component.longText;
+                    (document.getElementById("customerAddress") || document.getElementById("address")).value = place.formattedAddress;
+                    (document.getElementById("customerPostcode") || document.getElementById("postcode")).value = component.longText;
                     status.textContent = "Address selected. Check it and tap Save customer.";
                 } catch (error) {
                     status.textContent = "Could not fill that address. Try another result or type it below.";
