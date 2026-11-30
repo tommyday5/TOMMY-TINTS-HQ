@@ -88,6 +88,54 @@ class CustomerBreakdownPricingTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual(self.client.get("/customer-breakdown/invalid/part").status_code, 400)
 
+    def test_pdf_download_uses_verified_reference_price_and_brand(self):
+        from customer_request_store import connect
+        from reportlab.pdfgen.canvas import Canvas
+
+        self.sign_in()
+        work = create_test_job()
+        set_draft_financials(work, 35000, 0, expected_revision=0)
+        log = self.log("9753.22")
+        log["stages"] = "\n".join(f"Stage {index}: " + "Surface preparation and finishing. " * 4
+                                  for index in range(1, 26))
+        write_log("cost-owner", work, log, expected_revision=0)
+        url = "/customer-breakdown/" + work
+        self.assertEqual(self.client.get(url + "?format=pdf").status_code, 409)
+        change_work_status(work, "ready_for_review", expected_revision=1)
+        change_work_status(work, "approved", expected_revision=2)
+        with connect() as db:
+            db.execute("CREATE TABLE hq_historical_created_work(work_id TEXT UNIQUE, job_ref TEXT, reversed_at TEXT)")
+            db.execute("INSERT INTO hq_historical_created_work VALUES(?,?,NULL)", (work, "J9800"))
+        pages = []
+        show_page = Canvas.showPage
+
+        def capture(canvas):
+            pages.append(canvas.getCurrentPageContent())
+            return show_page(canvas)
+
+        with patch.object(Canvas, "showPage", capture):
+            response = self.client.get(url + "?format=pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertIn("J9800", response.headers["Content-Disposition"])
+        self.assertIn(b"/Subtype /Image", response.data)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all("Work summary" in page and "/FormXob." in page for page in pages))
+        document = " ".join(pages)
+        self.assertIn("J9800", document)
+        self.assertIn("Stage 25", document)
+        self.assertIn("350.00", document)
+        self.assertNotIn("9753.22", document)
+        self.assertNotIn("PRIVATE MATERIAL", document)
+        labour = self.client.get(f"/hq/work/{work}/labour-breakdown").get_data(as_text=True)
+        self.assertIn("J9800", labour)
+        self.assertIn(f"/hq/work/{work}/time", labour)
+        with connect() as db:
+            db.execute("UPDATE hq_historical_created_work SET reversed_at='2026-01-01'")
+        html = self.client.get(url).get_data(as_text=True)
+        self.assertIn("HQ-" + work.upper(), html)
+        self.assertNotIn("J9800", html)
+
     def test_unknown_internal_id_and_cross_owner_are_not_printed(self):
         work = create_test_job()
         set_draft_financials(work, 10000, 0, expected_revision=0)

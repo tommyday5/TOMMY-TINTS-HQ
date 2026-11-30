@@ -1,7 +1,18 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow"><title>HQ actual job costs — Tommy Tints</title>
-<style>
+<link rel="stylesheet" href="/static/hq-mobile-nav.css"><style>
+.cost-brand{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.4rem 0;border-bottom:3px solid #e42d3c}
+.cost-brand img{display:block;width:115px;height:68px;object-fit:contain}
+.cost-classification{font-size:.78rem;font-weight:750;letter-spacing:.08em;text-transform:uppercase}
+.cost-subtitle{margin-top:-.6rem}.cost-summary{border-top:3px solid #ff6b79}
+.cost-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,148px),1fr));gap:.65rem 1.2rem;margin:0}
+.cost-metrics>div{min-width:0}.cost-metrics dt{color:#c2c6d0;font-size:.9rem}.cost-metrics dd{margin:.2rem 0;font-size:1.2rem;font-weight:700}
+.cost-overrun{color:#ffac8b}.cost-nav{display:flex;flex-wrap:wrap;gap:4px 1rem;margin:.6rem 0}
+.cost-nav a{display:inline-flex;align-items:center;min-height:44px}
+@page{size:A4;margin:14mm}
+@media print{.hq-mobile-dock,.hq-mobile-nav{display:none!important}.cost-classification,.cost-metrics dt,.cost-overrun{color:#23191b}.cost-brand img{width:32mm;height:18mm}.cost-metrics{grid-template-columns:repeat(3,1fr)}.cost-summary{border-top:3px solid #ae1525!important}h2{break-after:avoid-page}}
+
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#090a0f;color:#f4f5f7}
 *{box-sizing:border-box}body{margin:0;padding:clamp(14px,4vw,32px)}main{max-width:850px;margin:auto}
 h1{font-size:clamp(23px,4vw,32px)}p,li{line-height:1.5}p,.hint{color:#bdc1ca}
@@ -14,18 +25,39 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 @media(max-width:600px){.grid{grid-template-columns:1fr}}
 @media print{body{background:white;color:black;padding:0}.panel{background:white;color:black;border:1px solid #555;break-inside:avoid}.number{color:black}p,.hint{color:#333}.no-print{display:none}.notice{background:white;color:black;border-color:#888}}
 </style></head><body><main>
-<nav class="no-print"><a href="/hq/work/{{ work.id }}/edit">← HQ work</a> · <a href="/hq/work/{{ work.id }}/time">Edit time ledger</a> · <a href="/hq/work/{{ work.id }}/materials">Edit material ledger</a> · <a href="/hq/work/{{ work.id }}/expenses">Edit expense ledger</a> · <a href="/hq/work/{{ work.id }}/price-resolution">Private price resolution</a> · <a href="/?page=jobs">Job cards</a></nav>
-<h1>Recorded job costs · {{ work.id[:10] }}</h1>
-<section class="panel">
-<p><strong>{{ work.customer_name }}</strong> · {{ work.make }} {{ work.model }} · {{ work.registration }}</p>
-<p>{{ work.service }} · {{ work.kind }} · {{ work.status.replace('_',' ') }} · HQ revision {{ work.revision }}</p>
-<p>Canonical HQ work reference: <code>{{ work.id }}</code></p>
-{% if work.approved_sale_price is not none %}
-<p>Approved customer selling price: <strong>£{{ '%.2f'|format(work.approved_sale_price/100) }}</strong> (not a verified receipt).</p>
-{% elif work.price_pence is not none %}
-<p>Unapproved draft selling price: £{{ '%.2f'|format(work.price_pence/100) }}. This is not agreed revenue.</p>
-{% else %}<p>Customer selling price: <strong>not recorded or approved</strong>.</p>{% endif %}
-<p class="notice">Private internal review only. These figures represent manually recorded labour, materials and additional expense allocations, not final job costs or profit. Supplier evidence, coverage of overhead and subcontractors, historical manual logs and VAT treatment remain unreconciled. A completed job does not mean paid.</p>
+<header class="cost-brand"><img src="/static/company-logo-approved.webp" alt="Tommy Tints"><span class="cost-classification">Private · Internal costs</span></header>
+<nav class="no-print cost-nav"><a href="/?page=jobs&amp;job_id={{ work.id }}">← Job card</a><a href="/hq/work/{{ work.id }}/time">Job timer</a></nav>
+<h1 id="actual-time-costs">Recorded job costs</h1>
+<p class="cost-subtitle"><strong>{{ work.make }} {{ work.model }}{% if work.registration %} · {{ work.registration }}{% endif %}</strong><br>{{ work.customer_name }} · {{ work.service }}</p>
+{% set actual=work.actual_time_costs %}
+{% macro duration(minutes) -%}{{ minutes // 60 }}h {{ minutes % 60 }}m{%- endmacro %}
+{% macro money(pence) -%}£{{ '%.2f'|format(pence/100) }}{%- endmacro %}
+<section class="panel cost-summary">
+<h2>Time and revised costs</h2>
+<dl class="cost-metrics">
+  <div><dt>{{ actual.expected_source or 'Expected time' }}</dt><dd>{{ duration(actual.expected_minutes) if actual.expected_minutes is not none else 'No estimate saved' }}</dd></div>
+  <div><dt>Saved working time</dt><dd>{{ duration(actual.saved_minutes) if actual.saved_minutes is not none else 'No saved time' }}</dd></div>
+  <div><dt>Against estimate</dt><dd{% if actual.variance_minutes and actual.variance_minutes > 0 %} class="cost-overrun"{% endif %}>{% if actual.variance_minutes is none %}Awaiting {{ 'estimate' if actual.expected_minutes is none else 'saved time' }}{% elif actual.variance_minutes > 0 %}{{ duration(actual.variance_minutes) }} over{% elif actual.variance_minutes < 0 %}{{ duration(-actual.variance_minutes) }} remaining{% else %}At estimate{% endif %}</dd></div>
+  <div><dt>Internal labour cost</dt><dd>{{ money(actual.labour_cost_pence) if actual.labour_cost_pence is not none else ('Rate needed' if actual.missing_rate_count else 'No saved time') }}</dd></div>
+  <div><dt>Approved customer price</dt><dd>{{ money(actual.approved_price_pence) if actual.approved_price_pence is not none else 'No approved price' }}</dd></div>
+  <div><dt>{{ 'Recorded job costs' if actual.recorded_cost_pence is not none else 'Known costs so far' }}</dt><dd>{{ money(actual.known_cost_pence) if actual.known_cost_pence is not none else 'No amounts recorded' }}</dd></div>
+</dl>
+{% if actual.timer_allowance_minutes is not none and actual.timer_allowance_minutes != actual.expected_minutes %}
+<p>Timer allowance <strong>{{ duration(actual.timer_allowance_minutes) }}</strong>{% if actual.variance_against_timer_minutes is not none %} · {% if actual.variance_against_timer_minutes > 0 %}{{ duration(actual.variance_against_timer_minutes) }} over the timer allowance{% elif actual.variance_against_timer_minutes < 0 %}{{ duration(-actual.variance_against_timer_minutes) }} of timer allowance remaining{% else %}timer allowance reached{% endif %}{% endif %}.</p>
+{% endif %}
+{% if actual.open_timer_state %}<p class="notice">A timer is {{ {'review':'awaiting review','running':'running','paused':'paused'}[actual.open_timer_state] }}. Its time appears here after you save the session. <a class="no-print" href="/hq/work/{{ work.id }}/time">Open timer</a></p>{% endif %}
+{% if actual.missing_rate_count %}<p>{{ actual.missing_rate_count }} saved {{ 'entry needs' if actual.missing_rate_count == 1 else 'entries need' }} an internal hourly rate.{% if actual.known_labour_cost_pence is not none %} Entries with rates total {{ money(actual.known_labour_cost_pence) }}.{% endif %} <a class="no-print" href="/hq/work/{{ work.id }}/time?rates=missing#saved-time-entries">{{ 'Add missing rates' if actual.can_edit_time else 'View saved time entries' }}</a></p>{% endif %}
+{% if actual.variance_minutes and actual.variance_minutes > 0 %}
+  {% if actual.overrun_labour_cost_pence is not none %}<p>Extra time at the recorded internal rate of {{ money(actual.internal_rate_pence) }}/h is valued at <strong>{{ money(actual.overrun_labour_cost_pence) }}</strong>.</p>{% endif %}
+  {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the saved customer rate of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
+{% endif %}
+{% if actual.recorded_contribution_pence is not none %}<p>Approved price less recorded labour, materials and expenses <strong>{{ money(actual.recorded_contribution_pence) }}{% if actual.recorded_margin_percent is not none %} ({{ actual.recorded_margin_percent }}% of price){% endif %}</strong>. This comparison covers entered costs only.</p>
+{% elif work.labour_entry_count or work.material_entry_count or work.expense_entry_count %}<p>The price comparison needs an approved price and costed entries for labour, materials and expenses, with any historical baseline reviewed separately.</p>{% endif %}
+</section>
+<section class="panel"><h2>Job details</h2>
+<p>{{ work.kind|capitalize }} · {{ work.status.replace('_',' ') }} · HQ revision {{ work.revision }}<br>HQ work reference <code>{{ work.id }}</code></p>
+{% if work.approved_sale_price is none and work.price_pence is not none %}<p>Proposed customer price <strong>{{ money(work.price_pence) }}</strong>.</p>{% endif %}
+<nav class="no-print cost-nav"><a href="/hq/work/{{ work.id }}/materials">Materials</a><a href="/hq/work/{{ work.id }}/expenses">Expenses</a><a href="/hq/work/{{ work.id }}/price-resolution">Private price resolution</a></nav>
 </section>
 {% if work.workshop_plan_comparison is not none %}{% set plan=work.workshop_plan_comparison %}
 <section class="panel" id="workshopPlanComparison"><h2>Workshop plan versus recorded work</h2>
@@ -126,8 +158,8 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 {% else %}<p>Not determinable without verified allocated costs.</p>{% endif %}
 <h3>Still requiring reconciliation</h3>
 <ul>{% for source in work.missing_sources %}<li>{{ source }}</li>{% endfor %}</ul>
-<p>Final job cost, contribution, profit, margin, invoices, cash receipts and bank balance are not calculated or verified here. This view excludes the existing manual profitability log to prevent double counting.</p>
+<p>The price comparison above covers recorded allocations. Final profit and cash receipts require reconciliation. This view excludes the existing manual profitability log to prevent double counting.</p>
 </section>
 <p class="no-print"><button type="button" onclick="window.print()">Print / save private review as PDF</button></p>
 <p class="hint">Read-only report sourced from one consistent HQ SQLite snapshot. Corrections are made in the versioned time, material and expense editors. No Sheets, payments, bookings or notifications are changed.</p>
-</main></body></html>
+</main>{% set hq_mobile_section="jobs" %}{% include "_hq_mobile_nav.html" %}</body></html>

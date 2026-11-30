@@ -1,22 +1,19 @@
 """Owner-reviewed, same-customer grouped job PDF; no ledger or external writes."""
 import hashlib
-import io
 import json
 import re
 import secrets
 import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from xml.sax.saxutils import escape
 from flask import abort, current_app, render_template, request, send_file, session
 from itsdangerous import URLSafeTimedSerializer, BadSignature
-from reportlab.lib import colors
-from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, KeepTogether
+from reportlab.platypus import KeepTogether, Spacer
+from hq_pdf_brand import amounts, build_pdf, metadata, p
 from customer_request_store import connect
 from hq_auth import required
-from hq_core_records import _schema, search_work_records
+from hq_core_records import _schema, search_work_records, customer_job_reference
 from hq_native_work import native_work
 from hq_customer_documents import _tables as document_tables
 from hq_work_time import _tables as time_tables
@@ -61,11 +58,7 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None):
             stages = [dict(label=WORK_STAGES.get(r['stage'],'Recorded work'), minutes=r['minutes'])
                       for r in db.execute('''SELECT stage,SUM(minutes) minutes FROM hq_work_time_entries
                       WHERE work_id=? AND voided_at IS NULL GROUP BY stage ORDER BY stage''',(ident,))]
-            ref = 'HQ-' + ident.upper()  # Full native identifier, never an invented J reference.
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_historical_created_work'").fetchone():
-                historical = db.execute('SELECT job_ref FROM hq_historical_created_work WHERE work_id=? AND reversed_at IS NULL',(ident,)).fetchone()
-                if historical:
-                    ref = historical['job_ref']
+            ref = customer_job_reference(db, ident)
             item = dict(id=ident, revision=c['revision'], reference=ref, customer=c['customer_name'],
                 vehicle=' '.join(filter(None, (c['make'], c['model'], c['registration']))), service=c['service'],
                 description=row['description'], status=c['status'].replace('_',' '),
@@ -88,47 +81,48 @@ def signer():
     return URLSafeTimedSerializer(current_app.secret_key, salt='hq-grouped-job-pdf-v1')
 
 
+def _duration(minutes):
+    hours, remainder = divmod(minutes, 60)
+    return f"{hours}h {remainder:02d}m"
+
+
 def pdf_bytes(rows, materials, date):
-    out=io.BytesIO()
-    black=colors.HexColor('#17191e');red=colors.HexColor('#c51b32');gold=colors.HexColor('#d6aa28')
-    body=ParagraphStyle('Body',fontName='Helvetica',fontSize=10,leading=15,textColor=black)
-    head=ParagraphStyle('Head',parent=body,fontName='Helvetica-Bold',fontSize=14,leading=19,textColor=red)
-    small=ParagraphStyle('Small',parent=body,fontSize=8,leading=12,textColor=colors.HexColor('#5b5c62'))
-    para=lambda text,style=body:Paragraph(escape(str(text)).replace('\n','<br/>'),style)
-    story=[]
-    story.extend([para('TOMMY TINTS  |  WORK BREAKDOWN',head),para(rows[0]['customer']),para(date,small),Spacer(1,6*mm)])
-    logo=Image(str(current_app.root_path)+'/static/company-logo-approved.webp')
-    logo._restrictSize(60*mm,38*mm)
-    logo.hAlign='LEFT'
-    story.insert(0,logo)
-    for n,r in enumerate(rows,1):
-        block_start=len(story)
-        info=[para(f"{n:02d}  {r['vehicle'] or r['service']}",head),para(r['service']),para(r['reference'],small)]
-        if r['description']:info.append(para(r['description']))
-        story.extend(info);story.append(Spacer(1,3*mm))
-        details=[['Saved working time',f"{r['minutes']//60}h {r['minutes']%60}m" if r['has_time'] else 'Not recorded'],
-                 ['Customer hourly rate',money(r['rate'])+'/hour' if r['rate'] is not None else 'Not recorded'],
-                 ['Labour value at customer rate',money(r['labour'])]]
+    overview = [("Customer", rows[0]["customer"]), ("Prepared", date)]
+    if len(rows) > 1:
+        total = sum(row["price"] for row in rows) if all(row["price"] is not None for row in rows) else None
+        overview.append(("Combined job prices", money(total)))
+    story = [metadata(overview), Spacer(1, 6 * mm)]
+
+    for index, row in enumerate(rows, 1):
+        reference = f"Job  {row['reference']}"
+        if len(rows) > 1:
+            reference = f"{index} of {len(rows)}   /   {reference}"
+        block = [p(reference, "label"), p(row["vehicle"] or row["service"], "heading")]
+        if row["vehicle"]:
+            block.append(p(row["service"], "subheading"))
+        if row["description"]:
+            block.append(p(row["description"]))
+        block.append(Spacer(1, 4 * mm))
+        values = [
+            ("Saved working time", _duration(row["minutes"]) if row["has_time"] else "Not recorded"),
+            ("Customer hourly rate", money(row["rate"]) + " / hour" if row["rate"] is not None else "Not recorded"),
+            ("Labour value at customer rate", money(row["labour"])),
+        ]
         if materials:
-            details.extend([['Estimated materials (planning figure)',money(r['estimated_materials'])],
-                ['Recorded actual materials',money(r['actual_materials']) if not r['missing_materials'] else 'Incomplete — some costs unknown']])
-        details.append(['Recorded job price — agreement separate',money(r['price'])])
-        table=Table([[para(k),para(v)] for k,v in details],colWidths=[103*mm,67*mm],hAlign='LEFT')
-        table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),colors.HexColor('#f3f3f5')),('LINEBEFORE',(0,0),(0,-1),3,red),('LINEBELOW',(0,-1),(-1,-1),1,gold),('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),10),('TOPPADDING',(0,0),(-1,-1),8),('BOTTOMPADDING',(0,0),(-1,-1),8)]))
-        story.extend([table,Spacer(1,3*mm)])
-        for stage in r['stages']:story.append(para(f"{stage['label']}: {stage['minutes']//60}h {stage['minutes']%60}m",small))
-        story.extend([para('Saved labour only. Breaks, reversed entries and unsaved timer sessions are excluded. Labour value and material figures explain recorded work; they do not replace the recorded job price. Missing information remains unknown.',small),Spacer(1,7*mm)])
-        story[block_start:]=[KeepTogether(story[block_start:])]
-    total=sum(r['price'] for r in rows) if all(r['price'] is not None for r in rows) else None
-    story.extend([para('Combined recorded job prices: '+money(total),head),para('This breakdown is not an invoice, payment request, receipt or proof of customer agreement. It does not establish that all costs or working time have been recorded.',small)])
-    def frame(canvas,doc):
-        canvas.saveState();canvas.setFillColor(black);canvas.rect(0,285*mm,210*mm,12*mm,fill=1,stroke=0)
-        canvas.setFillColor(red);canvas.rect(0,284*mm,210*mm,1*mm,fill=1,stroke=0)
-        canvas.setFillColor(colors.white);canvas.setFont('Helvetica-Bold',9);canvas.drawString(20*mm,289*mm,'TOMMY TINTS  /  VEHICLE CUSTOMISATION')
-        canvas.setFillColor(gold);canvas.rect(20*mm,15*mm,170*mm,.5*mm,fill=1,stroke=0)
-        canvas.setFillColor(black);canvas.setFont('Helvetica',8);canvas.drawString(20*mm,11*mm,'CUSTOMER WORK BREAKDOWN');canvas.drawRightString(190*mm,11*mm,f'Page {doc.page}');canvas.restoreState()
-    SimpleDocTemplate(out,leftMargin=20*mm,rightMargin=20*mm,topMargin=22*mm,bottomMargin=23*mm,pagesize=(210*mm,297*mm),title='Tommy Tints - Customer Work Breakdown',author='Tommy Tints Ltd').build(story,onFirstPage=frame,onLaterPages=frame)
-    out.seek(0);return out
+            recorded = "Incomplete - some costs unknown" if row["missing_materials"] else money(row["actual_materials"])
+            values.extend([("Estimated materials", money(row["estimated_materials"])),
+                           ("Recorded material cost", recorded)])
+        values.append(("Recorded job price", money(row["price"])))
+        block.append(amounts(values, highlight_last=True))
+        if row["stages"]:
+            stages = "    /    ".join(f"{stage['label']}  {_duration(stage['minutes'])}" for stage in row["stages"])
+            block.extend([Spacer(1, 3 * mm), p("Saved time by stage", "label"), p(stages, "muted")])
+        story.extend([KeepTogether(block), Spacer(1, 6 * mm)])
+
+    story.append(p("Time covers saved active work. Breaks, reversed entries and unsaved sessions are excluded. "
+                   "Labour values and any material figures explain the work and do not change its recorded price. "
+                   "This breakdown is not a quotation, invoice, receipt or record of customer agreement.", "muted"))
+    return build_pdf("Work breakdown", story)
 
 
 @native_work.route('/hq/jobs/breakdown', methods=['GET', 'POST'])

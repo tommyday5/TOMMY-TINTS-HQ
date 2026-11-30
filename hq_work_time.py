@@ -146,8 +146,12 @@ def _validate_revision(revision):
         raise ValueError("Invalid expected work revision")
 
 
+def can_edit_time(work):
+    return work["kind"] == "job" and work["status"] in _ALLOWED and not work["is_archived"]
+
+
 def _read_work(db, work_id):
-    work = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.service,
+    work = db.execute("""SELECT w.id,w.customer_id,w.kind,w.status,w.revision,w.service,
         w.price_pence,c.name AS customer_name,v.make,v.model,v.registration,
         COALESCE(a.is_archived,0) AS is_archived
         FROM hq_work_records w
@@ -159,7 +163,7 @@ def _read_work(db, work_id):
     return dict(work)
 
 
-def time_ledger_snapshot(work_id, history_offset=0):
+def time_ledger_snapshot(work_id, history_offset=0, *, saved_entry_id=None, missing_rates=False):
     """Read all active totals and one bounded page of immutable history."""
     _validate_id(work_id)
     if type(history_offset) is not int or not 0 <= history_offset <= 1000000 or history_offset % 100:
@@ -186,7 +190,18 @@ def time_ledger_snapshot(work_id, history_offset=0):
         for stage in stage_totals:
             stage["actual_labour_cost_pence"] = (
                 stage["known_cost_subtotal_pence"] if not stage["unknown_rate_count"] else None)
-        history_count = db.execute("SELECT COUNT(*) FROM hq_work_time_entries WHERE work_id=?", (work_id,)).fetchone()[0]
+        saved_entry = None
+        if saved_entry_id:
+            _validate_id(saved_entry_id)
+            saved_entry = db.execute("""SELECT operation_id,minutes,stage,hourly_cost_pence
+                FROM hq_work_time_entries
+                WHERE work_id=? AND entry_id=? AND voided_at IS NULL""",
+                (work_id, saved_entry_id)).fetchone()
+        history_filter = " WHERE e.work_id=?"
+        if missing_rates:
+            history_filter += " AND e.voided_at IS NULL AND e.hourly_cost_pence IS NULL"
+        history_count = db.execute("SELECT COUNT(*) FROM hq_work_time_entries e" + history_filter,
+                                   (work_id,)).fetchone()[0]
         history_offset = min(history_offset, max(0, (history_count - 1) // 100 * 100))
         entries = [dict(row) for row in db.execute("""SELECT
             e.entry_id,e.minutes,e.stage,e.note,e.hourly_cost_pence,e.created_at,e.voided_at,
@@ -201,8 +216,8 @@ def time_ledger_snapshot(work_id, history_offset=0):
             LEFT JOIN hq_work_time_rate_corrections n ON n.original_entry_id=e.entry_id
             LEFT JOIN hq_work_time_minute_corrections m ON m.replacement_entry_id=e.entry_id
             LEFT JOIN hq_work_time_minute_corrections x ON x.original_entry_id=e.entry_id
-            WHERE e.work_id=?
-            ORDER BY e.created_at DESC,e.entry_id DESC LIMIT 100 OFFSET ?""", (work_id, history_offset))]
+            """ + history_filter + " ORDER BY e.created_at DESC,e.entry_id DESC LIMIT 100 OFFSET ?",
+            (work_id, history_offset))]
     for entry in entries:
         entry["rate_operation"] = uuid.uuid5(uuid.NAMESPACE_OID,
             f'hq-rate-correction:{entry["entry_id"]}:{work["revision"]}').hex
@@ -210,6 +225,7 @@ def time_ledger_snapshot(work_id, history_offset=0):
             f'hq-minute-correction:{entry["entry_id"]}:{work["revision"]}').hex
     unknown = totals["unknown_rates"] or 0
     work.update({
+        "saved_entry": dict(saved_entry) if saved_entry else None,
         "entry_count": totals["entry_count"],
         "minutes_total": totals["minutes_total"],
         "unknown_rate_count": unknown,
@@ -222,8 +238,9 @@ def time_ledger_snapshot(work_id, history_offset=0):
         "history_truncated": history_count > 100,
         "history_count": history_count,
         "history_offset": history_offset,
+        "missing_rates_view": missing_rates,
         "history_has_next": history_offset + len(entries) < history_count,
-        "can_edit_time": work["kind"] == "job" and work["status"] in _ALLOWED and not work["is_archived"],
+        "can_edit_time": can_edit_time(work),
         "payment_verified": False,
     })
     return work

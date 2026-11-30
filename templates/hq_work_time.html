@@ -17,14 +17,55 @@ button{background:#da132b;border:1px solid #ff314a;border-radius:8px;color:white
 button.secondary{background:#262b33;border-color:#666}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f2cb24;outline-offset:3px}
 summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type=checkbox]{width:auto;min-width:24px;min-height:24px;vertical-align:middle}button{min-height:48px}.entry-actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}.entry-actions a{border:1px solid #555962;border-radius:8px;padding:12px;text-decoration:none}.time-parts{display:grid;grid-template-columns:1fr 1fr;gap:12px}li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
-@media(max-width:600px){.grid{grid-template-columns:1fr}}
+#timerReview h2{margin:.15rem 0 .4rem}#timerReview p{margin:.4rem 0}
+#timerReview .time-parts label{margin-top:.4rem}
+#timerReview #labourCostPreview{font-size:.9rem;padding:6px 10px;margin:10px 0}
+#timerReview button[type=submit]{width:100%;margin:5px 0}
+@media(max-width:600px){.grid{grid-template-columns:1fr}#timerReview .grid{gap:0}}
 </style><link rel="stylesheet" href="/static/job-timer.css?v=rev-counter-1"><script defer src="/static/job-timer.js?v=material-parallel-1"></script><script defer src="/static/time-entry.js"></script><link rel="stylesheet" href="/static/hq-mobile-nav.css"></head><body><main>
-<p><a href="/hq/work/{{ work.id }}/progress">← Workshop progress</a> · <a href="/?page=jobs">HQ job cards</a> · <a href="/hq/work/{{ work.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ work.id }}/expenses">Expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Combined job costs</a></p>
-<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1><nav class="entry-actions" aria-label="Timer actions"><a href="#serverTimer">Track now</a><a href="/hq/work/{{ work.id }}/price-room" target="_blank" rel="noopener">Price &amp; negotiation</a><a href="#earlierEntry">Add earlier hours</a><a href="/hq/work/{{ work.id }}/labour-breakdown">Rate &amp; PDF</a><a href="/hq/work/{{ work.id }}/materials/calculate" target="_blank" rel="noopener">Add materials</a><a href="/hq/jobs/breakdown">Group jobs &amp; PDF</a></nav>
+<p><a href="/hq/work/{{ work.id }}/progress">← Workshop progress</a> · <a href="/?page=jobs&amp;job_id={{ work.id }}">Open job card</a> · <a href="/hq/work/{{ work.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ work.id }}/expenses">Expenses / overhead</a> · <a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a></p>
+<header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1>
+{% set reviewing = timer and timer.state == 'review' %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if request.args.get("voided") == "1" %}<p class="success" role="status">Time entry reversed and retained in the audit history.</p>{% endif %}
+{% if request.args.get("rate_corrected") == "1" %}<p id="rateResult" class="success" role="status">Internal hourly cost corrected. Recorded minutes are unchanged; original entry retained. <a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a></p>{% endif %}
+{% if request.args.get("rate_invalid") == "1" %}<p id="rateResult" class="error" role="alert">Rate correction not saved. Confirm an active entry, a changed rate (up to two decimal places, or blank for unknown), and a reason.</p>{% endif %}
+{% if request.args.get("minutes_corrected") == "1" %}<p class="success" role="status">Saved minutes reduced. The original entry, measured timer evidence and hourly cost are retained.</p>{% endif %}
+{% if request.args.get("minutes_invalid") == "1" %}<p class="error" role="alert">Minutes correction not saved. Enter fewer positive whole minutes and a reason on an active entry.</p>{% endif %}
+{% if request.args.get("conflict") == "1" %}<p id="rateResult" class="error" role="alert">This job changed. Review the latest revision before correcting an entry.</p>{% endif %}
+{% if work.saved_entry is defined and work.saved_entry %}
+{% set posted = work.saved_entry %}
+<section class="success" id="savedTime" aria-label="Saved job time">
+<p role="status"><strong>Saved {{ posted.minutes // 60 }}h {{ posted.minutes % 60 }}m to {{ work.make }} {{ work.model }}</strong>{% if work.registration %} · {{ work.registration }}{% endif %}</p>
+<p>{{ stages.get(posted.stage, 'Workshop activity') }} · {% if posted.hourly_cost_pence is not none %}£{{ '%.2f'|format(((posted.minutes * posted.hourly_cost_pence + 30) // 60)/100) }} internal labour for this entry{% else %}hourly cost missing for this entry{% endif %}.</p>
+<p>Total saved on this job: <strong>{{ work.minutes_total // 60 }}h {{ work.minutes_total % 60 }}m</strong>{% if work.actual_labour_cost_pence is not none %} · <strong>£{{ '%.2f'|format(work.actual_labour_cost_pence/100) }}</strong> internal labour{% else %} · internal labour total unknown{% endif %}.</p>
+<div class="entry-actions"><a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a>{% if work.unknown_rate_count and work.can_edit_time %}<a href="{{ url_for('.edit_work_time', work_id=work.id, rates='missing', _anchor='saved-time-entries') }}">Review missing hourly costs</a>{% endif %}</div>
+</section>
+{% endif %}
+{% if reviewing %}
+<section id="timerReview" aria-label="Review stopped timer">
+{% if work.can_edit_time %}
+{% if timer.active_seconds >= 60 %}
+{% if timer.active_seconds // 60 > 1440 %}<p class="notice">Above the 1440-minute entry limit. Review the measured time and record any correction reason.</p>{% endif %}
+{% include '_hq_time_entry_form.html' %}
+{% else %}<p class="notice">Less than one whole minute. Retain the session as corrected without posting labour.</p>{% endif %}
+<details{% if timer.active_seconds < 60 %} open{% endif %}><summary>Discard this session</summary><form method="post" action="/hq/work/{{ work.id }}/timer">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="timer_revision" value="{{ timer.revision }}">
+<input type="hidden" name="timer_session" value="{{ timer.id }}">
+<input type="hidden" name="operation_id" value="{{ timer_operation }}">
+<label>Correction reason (only if discarding this timer without posting labour)<input name="reason" maxlength="160" required></label>
+<button class="secondary" name="action" value="discard">Retain timer as corrected, do not post labour</button>
+</form></details>
+{% else %}<p class="notice">This job cannot accept time in its current status. The measured session is still in its history.</p>{% endif %}
+</section>
+{% endif %}
+<nav class="entry-actions" aria-label="Timer actions"><a href="#serverTimer">Track now</a><a href="/hq/work/{{ work.id }}/price-room" target="_blank" rel="noopener">Price &amp; negotiation</a><a href="#earlierEntry">Add earlier hours</a><a href="/hq/work/{{ work.id }}/labour-breakdown">Rate &amp; PDF</a><a href="/hq/work/{{ work.id }}/materials/calculate" target="_blank" rel="noopener">Add materials</a><a href="{{ url_for('.grouped_job_breakdown', customer_id=work.customer_id) }}">Group jobs &amp; PDF</a></nav>
 {% set total_allowance = timer.allowance_minutes if timer else (timer_history.previous_saved_allowance if timer_history is defined and timer_history.has_previous_saved_session else (timer_history.planned_allowance if timer_history is defined else none)) %}
 <section class="panel" id="serverTimer" data-work-state="{{ work.status }}" data-status-url="{{ url_for('.job_timer_live_status', work_id=work.id) }}" data-work-revision="{{ work.revision }}" data-session-id="{{ timer.id if timer else '' }}" data-timer-revision="{{ timer.revision if timer else -1 }}" data-has-session="{{ 'yes' if timer else 'no' }}" data-seconds="{{ timer.display_seconds if timer else 0 }}" data-running="{{ 'yes' if timer and timer.state == 'running' else 'no' }}" data-allowance="{{ total_allowance if total_allowance is not none else 0 }}" data-recorded="{{ work.minutes_total }}" data-break="{{ timer.display_break if timer else 0 }}" data-paused="{{ 'yes' if timer and timer.state == 'paused' else 'no' }}">
 <h2>{{ 'Working now' if timer and timer.state == 'running' else 'On a break' if timer and timer.state == 'paused' else 'Review this session' if timer and timer.state == 'review' else 'Ready to continue' if work.minutes_total else 'Ready to start' }}</h2>
 <article class="timer-job"><div><strong>{{ work.customer_name }} · {{ work.make }} {{ work.model }}</strong><p>{{ work.service }}{% if work.registration %} · {{ work.registration }}{% endif %}</p></div><a href="/hq/timer">Change job ›</a></article>
+{% if work.entry_count and not work.saved_entry and not reviewing %}<p><strong>Saved labour</strong> · {{ work.minutes_total // 60 }}h {{ work.minutes_total % 60 }}m · {% if work.actual_labour_cost_pence is not none %}£{{ '%.2f'|format(work.actual_labour_cost_pence/100) }} internal labour{% else %}hourly cost missing on {{ work.unknown_rate_count }} {{ 'entry' if work.unknown_rate_count == 1 else 'entries' }}{% endif %}. <a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a></p>{% endif %}
 <div class="rev-instrument">
 <div class="allowance-ring rev-dial" id="serverAllowanceRing" role="progressbar" aria-label="Estimated total labour allowance used" aria-valuemin="0" aria-valuemax="100">
 <svg class="rev-scale" viewBox="0 0 400 400" aria-hidden="true" focusable="false">
@@ -47,20 +88,9 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <input type="hidden" name="timer_session" value="{{ timer.id if timer else '' }}">
 <input type="hidden" name="operation_id" value="{{ timer_operation }}">
 {% if not timer %}{% set suggested_allowance = none %}{% if timer_history is defined %}{% if timer_history.has_previous_saved_session %}{% set suggested_allowance = timer_history.previous_saved_allowance %}{% else %}{% set suggested_allowance = timer_history.planned_allowance %}{% endif %}{% endif %}<details><summary>Review total time allowance</summary><label>Estimated total job minutes (optional)<input name="allowance_minutes" type="number" min="1" max="30000" step="1" placeholder="e.g. 390" value="{{ suggested_allowance if suggested_allowance is not none else '' }}"></label>{% if suggested_allowance is not none %}<p class="hint">{{ 'Previous saved session estimate' if timer_history.has_previous_saved_session else 'Saved workshop plan' }} suggested. Confirm or edit the total job allowance before starting; clear it if unknown.</p>{% endif %}</details><button name="action" value="start">{{ "Continue this job" if work.minutes_total else "Start work" }}</button>
-{% elif timer.state == 'running' %}<button name="action" value="pause">Take a break</button> <button name="action" value="finish">Finish this session</button>
-{% elif timer.state == 'paused' %}<button name="action" value="resume">Continue this job</button> <button name="action" value="finish">Finish this session</button>{% endif %}
+{% elif timer.state == 'running' %}<button name="action" value="pause">Take a break</button> <button name="action" value="finish">Stop &amp; review hours</button>
+{% elif timer.state == 'paused' %}<button name="action" value="resume">Continue this job</button> <button name="action" value="finish">Stop &amp; review hours</button>{% endif %}
 </form>
-{% elif timer and timer.state == 'review' %}<p class="notice">Review {{ timer.active_seconds // 60 }} measured whole minutes below and select the activity. You may reduce the posted minutes with a required correction reason; the original measured seconds and breaks remain in the audit history. Remaining seconds are retained in the session but not billed or posted. Save actual time to finish; the job status and price do not change.</p>{% endif %}
-{% if timer and timer.state == 'review' and work.can_edit_time %}
-<form method="post" action="/hq/work/{{ work.id }}/timer">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="timer_revision" value="{{ timer.revision }}">
-<input type="hidden" name="timer_session" value="{{ timer.id }}">
-<input type="hidden" name="operation_id" value="{{ timer_operation }}">
-<label>Correction reason (only if discarding this timer without posting labour)<input name="reason" maxlength="160" required></label>
-<button class="secondary" name="action" value="discard">Retain timer as corrected, do not post labour</button>
-</form>
-{% if timer.active_seconds // 60 < 1 %}<p class="notice">Less than one whole minute. Retain the session as corrected without posting labour.</p>{% elif timer.active_seconds // 60 > 1440 %}<p class="notice">Above the 1440-minute entry limit. If the timer genuinely overran, enter corrected minutes with a reason; otherwise retain the session with a correction reason and record reviewed manual entries as appropriate.</p>{% endif %}
 {% endif %}
 {% if timer and timer.state in ('running','paused') and work.can_edit_time %}
 <form method="post" action="/hq/work/{{ work.id }}/timer">
@@ -93,25 +123,27 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <section class="panel"><h2>Earlier work and customer labour value</h2>
 <p><a href="/hq/work/{{ work.id }}/labour-breakdown">Preview customer labour value / download PDF</a> · <a href="/hq/work/{{ work.id }}/review">Review job price and customer hourly rate</a></p>
 <p>The customer charge rate comes from this job's saved workshop plan. Trade and Retail classification alone never substitutes an internal cost or silently sets a selling price.</p>
-{% if work.can_edit_time %}<details id="earlierEntry"><summary>Add hours worked before this timer</summary>
+{% set earlier = earlier_values or {} %}
+{% if work.can_edit_time %}<details id="earlierEntry"{% if earlier %} open{% endif %}><summary>Add hours worked before this timer</summary>
 <p>Enter actual working minutes after breaks. Dates use UK local time, with GMT/BST handled automatically. This saves a separate audited entry; it does not backdate or reset the running timer.</p>
 <form method="post" action="/hq/work/{{ work.id }}/time">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ work.revision }}"><input type="hidden" name="operation_id" value="{{ timer_operation }}">
-<label>Earlier start (UK time)<input type="datetime-local" name="earlier_start" required></label>
-<label>Earlier finish (UK time)<input type="datetime-local" name="earlier_end" required></label>
-<label>Working minutes excluding breaks<input name="minutes" type="number" min="1" max="1440" required></label>
-<label>Activity<select name="stage" required>{% for key,label in stages.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
-<label>Work note<input name="note" maxlength="160"></label>
-<label><input type="checkbox" name="earlier_confirm" value="yes" required> These minutes exclude breaks and labour already saved, including any undated manual entries.</label>
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ work.revision }}"><input type="hidden" name="operation_id" value="{{ earlier.get('operation_id') or timer_operation }}">
+<label>Earlier start (UK time)<input type="datetime-local" name="earlier_start" value="{{ earlier.get('earlier_start', '') }}" required></label>
+<label>Earlier finish (UK time)<input type="datetime-local" name="earlier_end" value="{{ earlier.get('earlier_end', '') }}" required></label>
+<label>Working minutes excluding breaks<input name="minutes" value="{{ earlier.get('minutes', '') }}" type="number" min="1" max="1440" required></label>
+<label>Activity<select name="stage" required>{% for key,label in stages.items() %}<option value="{{ key }}"{% if earlier.get('stage') == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Internal labour cost per hour (£, optional)<input name="hourly_cost_pounds" value="{{ earlier.get('hourly_cost_pounds', '') }}" type="number" inputmode="decimal" min="0" max="10000" step="0.01" placeholder="Leave blank if unknown"></label>
+<label>Work note<input name="note" value="{{ earlier.get('note', '') }}" maxlength="160"></label>
+<label><input type="checkbox" name="earlier_confirm" value="yes"{% if earlier.get('earlier_confirm') == 'yes' %} checked{% endif %} required> These minutes exclude breaks and labour already saved, including any undated manual entries.</label>
 <button>Save earlier work to this job</button></form></details>{% endif %}</section>
 <details id="legacyTimer"><summary>Previous device-only timer (recovery only)</summary><p>Only use this to recover previously recorded local work. Do not run both timers or save overlapping time.</p>
-<section class="timer-cockpit" id="jobCockpit" data-work="{{ work.id }}" data-recorded="{{ work.minutes_total }}" data-editable="{{ 'yes' if work.can_edit_time else 'no' }}" data-saved="{{ 'yes' if request.args.get('saved') == '1' else 'no' }}">
+<section class="timer-cockpit" id="jobCockpit" data-work="{{ work.id }}" data-recorded="{{ work.minutes_total }}" data-editable="{{ 'yes' if work.can_edit_time else 'no' }}" data-saved-operation="{{ work.saved_entry.operation_id if work.saved_entry is defined and work.saved_entry else '' }}">
 <article class="timer-job"><div><strong>{{ work.service }}</strong><p>{{ work.customer_name }} · {{ work.make }} {{ work.model }} · {{ work.registration }}</p></div><a href="/hq/timer">Change job ›</a></article>
 <div class="timer-state" id="clockState">STANDBY</div><div class="allowance-ring" id="allowanceRing" role="progressbar" aria-label="Estimated labour allowance used" aria-valuemin="0" aria-valuemax="100"><div class="ring-inner"><strong id="clockPercent">—</strong><small>of time allowance used</small><output id="activeClock">00:00:00</output><span>Working time · saved + current</span></div></div>
 <div class="timer-budget"><label for="allowance">Estimated active hours<input id="allowance" type="number" min="0.01" max="500" step="0.25" placeholder="Enter allowance"></label><strong id="clockRemaining">Estimate not recorded</strong></div><p id="pauseClock">Current session paused time 00:00:00 · excluded</p>
 <p class="timer-storage">Running session is stored on this device until you review and save it to HQ. Keep this page available; no background notification is guaranteed.</p>
 {% if work.can_edit_time %}<div class="timer-actions"><button id="clockStart" type="button">▶ Start / resume</button><button id="clockPause" type="button" class="secondary">Ⅱ Pause job</button><button id="clockFinish" type="button" class="secondary">✓ Finish &amp; review</button></div>{% endif %}
-<p id="clockWarning" role="status">Enter the job's time allowance to track progress.</p><p id="clockNotice" role="status"></p>
+<p id="clockWarning" role="status">Enter the job's time allowance to track progress.</p><p id="clockNotice" role="status"></p><button id="clearLocalReview" type="button" class="secondary" hidden>Clear recovered time from this device</button>
 <a class="timer-log" href="#timeHistory">◷ Work log · View saved sessions ›</a>
 </section></details>
 <details class="panel"><summary>Saved labour summary</summary><section class="panel">
@@ -162,44 +194,9 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 {% else %}<p>Combined cost snapshot unavailable or job revision changed. Reload to review current amounts.</p>{% endif %}
 <p><a href="/hq/work/{{ work.id }}/materials">Record materials</a> · <a href="/hq/work/{{ work.id }}/expenses">Record expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Open full private cost report</a></p>
 </details>
-{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-{% if request.args.get("saved") == "1" %}<p class="success" role="status">Time entry saved to HQ. Reload to inspect its history.</p>{% endif %}
-{% if request.args.get("voided") == "1" %}<p class="success" role="status">Time entry reversed and retained in the audit history.</p>{% endif %}
-{% if request.args.get("rate_corrected") == "1" %}<p class="success" role="status">Internal hourly cost corrected. Recorded minutes are unchanged; original entry retained.</p>{% endif %}
-{% if request.args.get("rate_invalid") == "1" %}<p class="error" role="alert">Rate correction not saved. Confirm an active entry, a changed rate (up to two decimal places, or blank for unknown), and a reason.</p>{% endif %}
-{% if request.args.get("minutes_corrected") == "1" %}<p class="success" role="status">Saved minutes reduced. The original entry, measured timer evidence and hourly cost are retained.</p>{% endif %}
-{% if request.args.get("minutes_invalid") == "1" %}<p class="error" role="alert">Minutes correction not saved. Enter fewer positive whole minutes and a reason on an active entry.</p>{% endif %}
-{% if request.args.get("conflict") == "1" %}<p class="error" role="alert">This job changed. Review the latest revision before correcting an entry.</p>{% endif %}
-{% if work.can_edit_time and (not timer or (timer.state == "review" and 1 <= timer.active_seconds // 60)) %}
-<form id="timeEntryForm" class="panel" method="post" action="/hq/work/{{ work.id }}/time">
-<h2>Record actual time</h2>
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="revision" value="{{ work.revision }}">
-<input type="hidden" name="operation_id" value="{{ operation_id }}">
-<div class="grid">
-<div><label for="minutes">Actual minutes</label><input id="minutes" name="minutes" type="number" min="1" max="1440" step="1" required {% if timer and timer.state == "review" %}aria-describedby="timerCorrectionHint"{% endif %} value="{{ values.get('minutes','') }}"></div>
-<div><label for="stage">Activity</label><select name="stage" id="stage" required>
-<option value="" disabled {% if not values.get('stage') %}selected{% endif %}>Select workshop activity</option>
-{% for key,label in stages.items() %}<option value="{{ key }}" {% if values.get('stage') == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
-</select></div>
-</div>
-{% if timer and timer.state == "review" %}<label for="timerCorrection">Timer correction reason (required if reducing measured minutes)</label><textarea id="timerCorrection" name="timer_correction_reason" maxlength="160" rows="2">{{ values.get("timer_correction_reason","") }}</textarea><p id="timerCorrectionHint" class="hint">Measured {{ timer.active_seconds // 60 }} whole minutes. Only reduce if the timer included time you did not work; increases are not permitted. The original measured time and reason are retained.</p>{% endif %}
-<details><summary>Optional internal cost and note</summary><label for="rate">Actual internal hourly cost (£/hour, optional)</label>
-<input name="hourly_cost_pounds" id="rate" type="number" inputmode="decimal" min="0" max="10000" step="0.01"
- value="{{ values.get('hourly_cost_pounds','') if 'hourly_cost_pounds' in values else ('%.2f'|format(values.get('hourly_cost_pence')|int/100) if values.get('hourly_cost_pence','').isdigit() else '') }}" placeholder="Leave blank if unknown">
-<p class="hint">For example, 18.00 means £18.00 per hour. This is your verified internal cost, not your customer hourly charge. Blank means unknown, never £0.</p>
-<div class="notice" id="labourCostPreview" data-saved-cost="{{ work.known_cost_subtotal_pence if work.known_cost_subtotal_pence is not none else 0 }}" data-unknown-rates="{{ work.unknown_rate_count }}" data-max-minutes="{{ [1440, timer.active_seconds // 60]|min if timer and timer.state == 'review' else 1440 }}" hidden>
-<p>Preview for this entry: <strong id="entryCostPreview">Unknown</strong></p>
-<p>Projected recorded job labour cost after saving: <strong id="totalCostPreview">Unknown</strong></p>
-<p class="hint">Internal labour only, not customer price or profit. Unsaved estimate; the server validates and calculates the actual entry.</p>
-</div>
-<label for="note">Internal activity note (optional)</label>
-<textarea name="note" id="note" maxlength="160" rows="2">{{ values.get('note','') }}</textarea>
-<p class="hint">Recording a time entry advances the canonical HQ job revision. Replaying the same submitted form cannot duplicate an entry.</p>
-</details><button type="submit">Save actual time</button>
-</form>
-{% else %}
-<div class="panel">{% if not work.can_edit_time %}<p>New time entries and corrections require approved or in-progress jobs. Existing records remain visible.</p>{% else %}<p>Finish and review the active timer before saving its minutes.</p>{% endif %}</div>
+{% if work.can_edit_time and not timer %}
+{% include '_hq_time_entry_form.html' %}
+{% elif not work.can_edit_time %}<p>New time entries and corrections require approved or in-progress jobs. Existing records remain visible.</p>
 {% endif %}
 {% if timer_history is defined %}
 <details class="panel" id="sessionHistory"><summary>Persistent timer audit history</summary>
@@ -217,7 +214,8 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 {% if timer_history.truncated %}<p>Showing up to 100 recent sessions and 100 recent actions. Older evidence is retained.</p>{% endif %}
 </details>
 {% endif %}
-<details class="panel" id="timeHistory"><summary>Time entry history</summary>
+<section id="saved-time-entries"><details class="panel" id="timeHistory"{% if work.missing_rates_view %} open{% endif %}><summary>{{ 'Saved time missing an hourly cost' if work.missing_rates_view else 'Time entry history' }}</summary>
+{% if work.missing_rates_view %}<p><a href="{{ url_for('.edit_work_time', work_id=work.id, _anchor='saved-time-entries') }}">View all time entries</a></p>{% endif %}
 {% if work.entries %}
 <ol>
 {% for entry in work.entries %}
@@ -231,8 +229,8 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time>
 · {% if entry.hourly_cost_pence is none %}internal hourly cost unknown{% else %}£{{ '%.2f'|format(entry.hourly_cost_pence/100) }}/hour recorded{% endif %}</p>
 {% if work.can_edit_time and not entry.voided_at %}
-<details><summary>Correct internal hourly cost (keep minutes)</summary>
-<form method="post" action="/hq/work/{{ work.id }}/time/{{ entry.entry_id }}/rate">
+<details{% if work.missing_rates_view %} open{% endif %}><summary>Correct internal hourly cost (keep minutes)</summary>
+<form method="post" action="{{ url_for('.correct_time_entry_rate', work_id=work.id, entry_id=entry.entry_id, rates='missing' if work.missing_rates_view else none) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <input type="hidden" name="operation_id" value="{{ entry.rate_operation }}">
@@ -262,11 +260,11 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 </li>
 {% endfor %}
 </ol>
-{% else %}<p>No time entries recorded. Unrecorded work is unknown, not zero.</p>{% endif %}
+{% else %}<p>{{ 'All saved entries have an hourly cost.' if work.missing_rates_view and work.entry_count else 'No time entries recorded. Unrecorded work is unknown, not zero.' }}</p>{% endif %}
 <p class="hint">{% if work.history_truncated %}Showing entries {{ work.history_offset + 1 }}–{{ work.history_offset + work.entries|length }} of {{ work.history_count }}; totals include all active entries.{% else %}All recorded entries shown.{% endif %} Reversals retain historical evidence. This page is for the HQ owner only.</p>
 {% if work.history_truncated %}<nav aria-label="Labour history pages">
-{% if work.history_offset > 0 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=[0, work.history_offset-100]|max) }}#timeHistory">Newer time entries</a>{% endif %}
-{% if work.history_has_next and work.history_offset < 1000000 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=work.history_offset+100) }}#timeHistory">Older time entries</a>{% endif %}
+{% if work.history_offset > 0 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=[0, work.history_offset-100]|max, rates='missing' if work.missing_rates_view else none) }}#saved-time-entries">Newer time entries</a>{% endif %}
+{% if work.history_has_next and work.history_offset < 1000000 %}<a href="{{ url_for('.edit_work_time', work_id=work.id, history_offset=work.history_offset+100, rates='missing' if work.missing_rates_view else none) }}#saved-time-entries">Older time entries</a>{% endif %}
 </nav>{% endif %}
-</details>
+</details></section>
 </main>{% set hq_mobile_section='timer' %}{% include '_hq_mobile_nav.html' %}</body></html>

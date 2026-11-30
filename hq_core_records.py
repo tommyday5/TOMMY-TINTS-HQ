@@ -213,6 +213,18 @@ def search_work_records(query="", kind="", status="", limit=25, offset=0, archiv
             "offset": offset, "has_more": offset + len(records) < total}
 
 
+def customer_job_reference(db, work_id):
+    """A verified worksheet reference, or the full native identifier for this job."""
+    has_imports = db.execute("""SELECT 1 FROM sqlite_master
+                                WHERE type='table' AND name='hq_historical_created_work'""").fetchone()
+    if has_imports:
+        row = db.execute("""SELECT job_ref FROM hq_historical_created_work
+                            WHERE work_id=? AND reversed_at IS NULL""", (work_id,)).fetchone()
+        if row:
+            return row["job_ref"]
+    return "HQ-" + work_id.upper()
+
+
 def read_work_record(record_id):
     """One internal record with linked customer and vehicle, for owner-only review."""
     if not isinstance(record_id, str) or len(record_id) != 32 or any(

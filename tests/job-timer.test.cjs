@@ -6,10 +6,11 @@ const source = fs.readFileSync('static/job-timer.js', 'utf8');
 function timer(saved = null, justSaved = false) {
   let now = 1000000, tick;
   const ids = ['jobCockpit','allowance','activeClock','clockPercent','allowanceRing','clockRemaining','clockWarning','clockState','pauseClock','clockStart','clockPause','clockFinish','clockNotice','minutes','timeEntryForm'];
-  const nodes = Object.fromEntries(ids.map(id => [id, {dataset:{},style:{setProperty(){}},setAttribute(){},addEventListener(event, fn){this[event]=fn},scrollIntoView(){},focus(){}}]));
-  nodes.jobCockpit.dataset = {work:'job-1', recorded:'30', editable:'yes', saved:justSaved?'yes':'no'};
+  const nodes = Object.fromEntries(ids.map(id => [id, {dataset:{},style:{setProperty(){}},setAttribute(){},addEventListener(event, fn){this[event]=fn},dispatchEvent(){},scrollIntoView(){},focus(){}}]));
+  nodes.jobCockpit.dataset = {work:'job-1', recorded:'30', editable:'yes', savedOperation:justSaved?'review-operation':''};
+  nodes.timeEntryForm.elements = {operation_id:{value:'review-operation'}};
   let storage = saved;
-  vm.runInNewContext(source, {document:{getElementById:id=>nodes[id],addEventListener(){}},localStorage:{getItem:()=>storage,setItem:(_,value)=>{storage=value},removeItem:()=>{storage=null}},Date:{now:()=>now},setInterval:fn=>{tick=fn}});
+  vm.runInNewContext(source, {Event,document:{getElementById:id=>nodes[id],addEventListener(){}},localStorage:{getItem:()=>storage,setItem:(_,value)=>{storage=value},removeItem:()=>{storage=null}},Date:{now:()=>now},setInterval:fn=>{tick=fn}});
   return {nodes, advance(seconds){now+=seconds*1000;tick()}, stored:()=>JSON.parse(storage)};
 }
 test('counts saved work and active time, excludes breaks, reviews only current session',()=>{
@@ -31,6 +32,13 @@ test('restores running sessions and only clears after confirmed reviewed save',(
   const confirmed=timer(JSON.stringify({...restored.stored(),seconds:60}),true);
   assert.equal(confirmed.nodes.activeClock.textContent,'00:30:00');
   assert.equal(confirmed.nodes.clockState.textContent,'STANDBY');
+});
+test('saving another entry does not clear the local timer awaiting confirmation',()=>{
+  const pending=JSON.stringify({seconds:300,start:null,paused:0,pauseAt:null,estimate:'1',
+    pendingSave:true,pendingOperation:'other-operation'});
+  const t=timer(pending,true);
+  assert.equal(t.nodes.activeClock.textContent,'00:35:00');
+  assert.equal(t.stored().pendingOperation,'other-operation');
 });
 test('invalid stored data cannot inflate time; unknown allowance stays unknown',()=>{
   const t=timer(JSON.stringify({seconds:-100,start:null,paused:0,pauseAt:null}));

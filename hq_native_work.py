@@ -736,7 +736,9 @@ def edit_work_time(work_id):
         if offset > 1000000 or offset % 100:
             abort(400)
     try:
-        current = time_ledger_snapshot(work_id, offset)
+        saved_entry_id = request.args.get("entry") if request.method == "GET" and request.args.get("saved") == "1" else None
+        current = time_ledger_snapshot(work_id, offset, saved_entry_id=saved_entry_id,
+                                       missing_rates=request.args.get("rates") == "missing")
     except (ValueError, LookupError):
         abort(404)
     except (OSError, sqlite3.Error):
@@ -751,8 +753,8 @@ def edit_work_time(work_id):
         if not re.fullmatch(r"[0-9]{1,18}", revision):
             abort(400)
         try:
-            append_work_time(work_id, request.form.to_dict(flat=True), int(revision),
-                             session.get("google_sub"))
+            entry_id = append_work_time(work_id, request.form.to_dict(flat=True), int(revision),
+                                        session.get("google_sub"))
         except (StaleWorkRecordError, ValueError) as exc:
             latest = time_ledger_snapshot(work_id)
             timer = timer_snapshot(work_id)
@@ -762,7 +764,15 @@ def edit_work_time(work_id):
             error = str(exc)
             # Another device may have finished a different session while this
             # form was open. Never relabel the submitted minutes as that timer.
-            if timer and timer["state"] == "review" and operation != timer["id"]:
+            earlier_values = None
+            if "earlier_start" in request.form or "earlier_end" in request.form:
+                # An invalid dated entry must stay in its own form: reusing it as
+                # manual labour would lose its interval and overlap validation.
+                if not isinstance(exc, TimeEntryAlreadyUsedError):
+                    earlier_values = request.form
+                operation = timer["id"] if timer and timer["state"] == "review" else uuid.uuid4().hex
+                values = {"minutes": str(timer["active_seconds"] // 60)} if timer and timer["state"] == "review" else {}
+            elif timer and timer["state"] == "review" and operation != timer["id"]:
                 operation = timer["id"]
                 values = {"minutes": str(timer["active_seconds"] // 60)}
                 error = "A different timer is awaiting review. Your previous submission was not saved. Review the measured time and select the activity again."
@@ -776,13 +786,13 @@ def edit_work_time(work_id):
                 status = 409
             return render_template("hq_work_time.html", work=latest, stages=WORK_STAGES,
                 csrf=session["csrf"], operation_id=operation,
-                values=values, error=error, timer=timer,
+                values=values, earlier_values=earlier_values, error=error, timer=timer,
                 timer_operation=uuid.uuid4().hex, allowance_operation=uuid.uuid4().hex,
                 timer_history=timer_history(work_id)), status, {"Cache-Control": "no-store"}
         except (OSError, sqlite3.Error, RuntimeError):
             current_app.logger.exception("Work time write unavailable")
             abort(503)
-        return redirect(url_for(".edit_work_time", work_id=work_id, saved="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, saved="1", entry=entry_id, _anchor="savedTime"), 303)
     timer = timer_snapshot(work_id)
     review = timer and timer["state"] == "review"
     # Keep the timer usable if the optional combined-cost view is unavailable.
@@ -844,7 +854,8 @@ def change_job_timer(work_id):
                  timer_history=timer_history(work_id)), 400
     except (OSError, sqlite3.Error):
         abort(503)
-    return redirect(url_for(".edit_work_time", work_id=work_id), 303)
+    anchor = "timerReview" if request.form.get("action") == "finish" else "serverTimer"
+    return redirect(url_for(".edit_work_time", work_id=work_id, _anchor=anchor), 303)
 
 
 @native_work.route("/hq/work/<work_id>/time/<entry_id>/void", methods=["POST"])
@@ -879,17 +890,18 @@ def correct_time_entry_rate(work_id, entry_id):
     revision = request.form.get("revision", "")
     if not re.fullmatch(r"[0-9]{1,18}", revision):
         abort(400)
+    rate_filter = "missing" if request.args.get("rates") == "missing" else None
     try:
         correct_work_time_rate(work_id, entry_id, request.form.to_dict(flat=True),
                                int(revision), session.get("google_sub"))
     except StaleWorkRecordError:
-        return redirect(url_for(".edit_work_time", work_id=work_id, conflict="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, conflict="1", rates=rate_filter, _anchor="rateResult"), 303)
     except (ValueError, LookupError):
-        return redirect(url_for(".edit_work_time", work_id=work_id, rate_invalid="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, rate_invalid="1", rates=rate_filter, _anchor="rateResult"), 303)
     except (OSError, sqlite3.Error, RuntimeError):
         current_app.logger.exception("Work time rate correction unavailable")
         abort(503)
-    return redirect(url_for(".edit_work_time", work_id=work_id, rate_corrected="1"), 303)
+    return redirect(url_for(".edit_work_time", work_id=work_id, rate_corrected="1", rates=rate_filter, _anchor="rateResult"), 303)
 
 
 @native_work.post("/hq/work/<work_id>/time/<entry_id>/minutes")

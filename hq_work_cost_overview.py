@@ -6,11 +6,11 @@ legacy job-cost log. Both ledgers and the job revision are read in one SQLite
 snapshot to avoid displaying mismatched revisions. Never assume missing = 0.
 """
 import re
-import sqlite3
+from decimal import Decimal, ROUND_HALF_UP
 
 from customer_request_store import connect
 from hq_core_records import _schema
-from hq_work_time import _tables as _time_tables
+from hq_work_time import _tables as _time_tables, can_edit_time
 from hq_work_materials import _tables as _material_tables
 from hq_work_expenses import _tables as _expense_tables
 
@@ -28,22 +28,87 @@ def cost_overview_snapshot(work_id):
         _material_tables(db)
         _expense_tables(db)
         db.execute("BEGIN")
-        return cost_overview_in_snapshot(db, work_id)
+        work = cost_overview_in_snapshot(db, work_id)
+        work["actual_time_costs"] = _actual_time_costs(db, work)
+        return work
+
+
+def _actual_time_costs(db, work):
+    """Explain the effect of saved labour against the best job-specific allowance."""
+    optional_tables = {row[0] for row in db.execute("""SELECT name FROM sqlite_master
+        WHERE type='table' AND name IN ('hq_timer_sessions','hq_work_cost_estimates')""")}
+    timer = None
+    if "hq_timer_sessions" in optional_tables:
+        # An open timer controls the current whole-job allowance. Without one,
+        # use the latest saved session, matching the timer cockpit. A discarded
+        # session or explicitly cleared allowance cannot revive an older value.
+        timer = db.execute("""SELECT state,allowance_minutes FROM hq_timer_sessions
+            WHERE work_id=? AND state IN ('running','paused','review','saved')
+            ORDER BY CASE WHEN state='saved' THEN 1 ELSE 0 END,changed_at DESC,id DESC LIMIT 1""",
+            (work["id"],)).fetchone()
+    plan = work["workshop_plan_comparison"] or {}
+    timer_allowance = timer["allowance_minutes"] if timer else None
+    # The owner can revise a timer target during a long job. Evaluate the
+    # overrun against the documented job plan first, keeping that target visible.
+    expected = plan.get("planned_minutes")
+    source = "Workshop plan" if expected is not None else None
+    if expected is None and "hq_work_cost_estimates" in optional_tables:
+        estimate = db.execute("""SELECT hours_hundredths FROM hq_work_cost_estimates
+            WHERE work_id=? AND is_archived=0""", (work["id"],)).fetchone()
+        if estimate:
+            expected = (estimate["hours_hundredths"] * 60 + 50) // 100
+            source = "Cost estimate"
+    if expected is None and timer_allowance is not None:
+        expected, source = timer_allowance, "Timer allowance"
+
+    saved = work["labour_minutes"] if work["labour_entry_count"] else None
+    variance = saved - expected if saved is not None and expected is not None else None
+    over = max(variance, 0) if variance is not None else None
+    rate = work["labour_single_rate_pence"]
+    value = work["customer_cost_explanation"]
+    sale_rate = value["sale_rate_pence"]
+    price = work["approved_sale_price"]
+    recorded = work["recorded_three_ledger_total_pence"]
+    difference = margin = None
+    if price is not None and recorded is not None and work["historical_cost_baseline"] is None:
+        difference = price - recorded
+        if price:
+            margin = str((Decimal(difference) * 100 / price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    return {
+        "can_edit_time": can_edit_time(work),
+        "saved_minutes": saved, "expected_minutes": expected, "expected_source": source,
+        "timer_allowance_minutes": timer_allowance,
+        "variance_against_timer_minutes": saved - timer_allowance
+            if saved is not None and timer_allowance is not None else None,
+        "variance_minutes": variance, "internal_rate_pence": rate,
+        "labour_cost_pence": work["labour_recorded_total_pence"],
+        "known_labour_cost_pence": work["labour_known_pence"],
+        "missing_rate_count": work["labour_unknown_count"],
+        "overrun_labour_cost_pence": (over * rate + 30) // 60 if over is not None and rate is not None else None,
+        "overrun_sale_value_pence": (over * sale_rate + 30) // 60 if over is not None and sale_rate is not None else None,
+        "labour_sale_value_pence": value["labour_value_pence"], "sale_rate_pence": sale_rate,
+        "recorded_cost_pence": recorded, "known_cost_pence": work["partial_known_three_ledger_pence"],
+        "approved_price_pence": price, "recorded_contribution_pence": difference,
+        "recorded_margin_percent": margin,
+        "open_timer_state": timer["state"] if timer and timer["state"] != "saved" else None,
+    }
 
 
 def cost_overview_in_snapshot(db, work_id):
     """Read the same costing calculation inside the caller's read snapshot."""
     work = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.service,
         w.price_pence,w.deposit_pence,w.source_request_id,
-        c.name AS customer_name,v.make,v.model,v.registration
+        c.name AS customer_name,v.make,v.model,v.registration,COALESCE(a.is_archived,0) AS is_archived
         FROM hq_work_records w
         JOIN hq_customers c ON c.id=w.customer_id
         JOIN hq_vehicles v ON v.id=w.vehicle_id
+        LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
         WHERE w.id=?""", (work_id,)).fetchone()
     if work is None:
         raise LookupError("HQ work not found")
     time = db.execute("""SELECT COUNT(*) AS entries,
         COALESCE(SUM(minutes),0) AS minutes,
+        MIN(hourly_cost_pence) AS min_rate, MAX(hourly_cost_pence) AS max_rate,
         COALESCE(SUM(CASE WHEN hourly_cost_pence IS NULL THEN 1 ELSE 0 END),0) AS unknown,
         SUM(CASE WHEN hourly_cost_pence IS NOT NULL
             THEN (minutes * hourly_cost_pence + 30)/60 END) AS known_pence
@@ -96,6 +161,8 @@ def cost_overview_in_snapshot(db, work_id):
         "labour_minutes": time["minutes"],
         "labour_unknown_count": unknown_labour,
         "labour_known_pence": labour_known,
+        "labour_single_rate_pence": time["min_rate"]
+            if unknown_labour == 0 and time["min_rate"] == time["max_rate"] else None,
         "labour_recorded_total_pence": (labour_known or 0)
             if labour_count and unknown_labour == 0 else None,
         "material_entry_count": material_count,
