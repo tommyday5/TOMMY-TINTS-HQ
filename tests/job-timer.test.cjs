@@ -159,3 +159,20 @@ test('rev counter includes earlier hours, caps pointer on overrun and only pulse
   const unknown=persistentClock({allowance:0,running:'no'});
   assert.equal(unknown.nodes.serverAllowanceRing.dataset.level,'unknown');
 });
+
+
+test('material edits keep a verified active clock moving while stale ledger forms stay protected',async()=>{
+  const reply={work_revision:2,work_state:'in_progress',state:'running',timer_revision:0,session_id:'synthetic',saved_minutes:30,active_seconds:90,break_seconds:0};
+  const t=persistentClock({recorded:30,seconds:60,live:true,reply});
+  t.nodes.serverTimer.dataset.hasSession='yes';t.nodes.serverTimer.dataset.workState='in_progress';
+  const ledgerButton={disabled:false};
+  t.nodes.serverTimer.querySelectorAll=selector=>selector.includes('input')?[{closest:()=>({querySelectorAll:()=>[ledgerButton]})}]:[t.button];
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));await flush();
+  t.setReply({...reply,work_revision:3,active_seconds:150});t.poll();await flush();
+  assert.equal(t.nodes.serverClock.textContent,'00:02:30');
+  assert.equal(t.button.disabled,false);assert.equal(ledgerButton.disabled,true);
+  assert.match(t.nodes.serverSyncNotice.textContent,/continues/);
+  t.wake(60);await flush();t.tick();assert.equal(t.nodes.serverAllowanceRing.dataset.motion,'running');
+  t.setReply({...reply,work_revision:4,work_state:'completed'});t.poll();await flush();
+  assert.equal(t.button.disabled,true);assert.equal(t.nodes.serverAllowanceRing.dataset.motion,'stale');
+});

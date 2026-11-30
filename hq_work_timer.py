@@ -54,7 +54,7 @@ def live_status(work_id):
         checked_at = now()
     elapsed = max(0, checked_at - timer["changed_at"]) if timer else 0
     return {
-        "work_revision": work["revision"], "saved_minutes": saved,
+        "work_revision": work["revision"], "work_state": work["status"], "saved_minutes": saved,
         "session_id": timer["id"] if timer else None,
         "timer_revision": timer["revision"] if timer else -1,
         "state": timer["state"] if timer else "standby",
