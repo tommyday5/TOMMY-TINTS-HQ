@@ -38,7 +38,8 @@ def defaults(cost):
     if material is None:
         material=p.get('planned_material_pence');basis='Estimated workshop-plan materials, not actual usage.'
     values={k:'' for k in FIELDS}
-    values.update(hours=str(Decimal(minutes)/60) if minutes else '',materials=str(Decimal(material)/100) if material is not None else '',rate=str(Decimal(p.get('planned_sale_rate_pence') or 7000)/100),offer=str(Decimal(cost['price_pence'])/100) if cost['price_pence'] is not None else '')
+    saved_rate = p.get('planned_sale_rate_pence')
+    values.update(hours=str(Decimal(minutes)/60) if minutes else '',materials=str(Decimal(material)/100) if material is not None else '',rate=str(Decimal(saved_rate)/100) if saved_rate is not None else '',offer=str(Decimal(cost['price_pence'])/100) if cost['price_pence'] is not None else '')
     source='Monthly figures are not verified from Google Sheets. Enter reviewed, non-overlapping amounts. The previously reported £6,100 is not assumed current.'
     with connect() as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_creditor_capacity_scenarios'").fetchone():
@@ -84,15 +85,14 @@ def job_price_room(work_id):
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
         values={k:request.form.get(k,'') for k in FIELDS}
         try:
+            if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
             if request.form.get('action')=='refresh':
                 values.update(sheet_assumptions())
                 source='Fresh read-only Sheets Settings!B7 overheads and Settings!B8 productive hours. Planning assumptions, not verified actual capacity. Review additional commitments for overlap.'
-                raise StopIteration
-            if request.form.get('confirm')!='yes':raise ValueError('Confirm the monthly amounts exclude each other and job-specific costs.')
-            if amount(values['hours'])*60 < cost['labour_minutes']:raise ValueError('Total hours cannot be below already saved working time.')
-            if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
-            result=calculate(values)
-        except StopIteration:pass
+            else:
+                if request.form.get('confirm')!='yes':raise ValueError('Confirm the monthly amounts exclude each other and job-specific costs.')
+                if amount(values['hours'])*60 < cost['labour_minutes']:raise ValueError('Total hours cannot be below already saved working time.')
+                result=calculate(values)
         except ValueError as exc:error=str(exc)
         except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
     response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
