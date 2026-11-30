@@ -131,6 +131,49 @@ class BusinessAffordabilityHttpTests(unittest.TestCase):
             self.assertEqual(snapshot()[0][3]["state"]["requested_monthly"],40000)
             self.assertEqual(app.test_client().get(url).status_code,302)
 
+    def test_private_draft_pdf_uses_selected_saved_revision(self):
+        from hq_creditor_capacity import draft_statement_lines, saved_draft_revision
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp, "HQ_SESSION_SECRET":"synthetic",
+            "GOOGLE_CLIENT_ID":"test", "GOOGLE_CLIENT_SECRET":"test",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid",
+        }), patch("hq_creditor_capacity.storage_ready", return_value=True):
+            client=app.test_client()
+            url="/hq/finance/creditor-capacity"
+            pdf=url+"/draft/1.pdf"
+            self.assertEqual(client.get(pdf).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="test")
+            self.assertEqual(client.get(pdf).status_code,404)
+            values=CapacityFormulaTests().fixture()
+            form={k:str(v/100) for k,v in values.items() if k!="mode"}
+            form.update(mode=values["mode"],as_of="2026-01-30",csrf="test",
+                        revision="0",operation="a"*32,confirm="yes")
+            self.assertEqual(client.post(url,data=form).status_code,303)
+            self.assertEqual(client.post(url,data=dict(form,revision="1",operation="b"*32,
+                trading="1200.00",director_funding="200.00",requested_monthly="100.00")).status_code,303)
+            first=saved_draft_revision(1)
+            latest=saved_draft_revision(2)
+            original="\\n".join(draft_statement_lines(first))
+            current="\\n".join(draft_statement_lines(latest))
+            self.assertIn("PRIVATE DRAFT - NOT READY TO SEND - BANK DATA NOT VERIFIED",original)
+            self.assertIn("Net self-funded operating cash: £1,400.00",original)
+            self.assertIn("Requested additional monthly payment: Unknown / not entered",original)
+            self.assertIn("Critical owner-support dependency",current)
+            self.assertIn("Request exceeds modelled shared capacity by £100.00",current)
+            response=client.get(pdf)
+            self.assertEqual(response.status_code,200)
+            self.assertTrue(response.data.startswith(b"%PDF-"))
+            self.assertIn("PRIVATE-DRAFT-affordability-revision-1.pdf",response.headers["Content-Disposition"])
+            self.assertEqual(response.headers["Cache-Control"],"private, no-store")
+            self.assertEqual(client.get(url+"/draft/999.pdf").status_code,404)
+            page=client.get(url).data
+            self.assertIn(pdf.encode(),page)
+            self.assertIn((url+"/draft/2.pdf").encode(),page)
+            self.assertEqual(len(snapshot()[0]),2)
+            self.assertEqual(saved_draft_revision(1),first)
+            self.assertEqual(app.test_client().get(pdf).status_code,302)
+
 
 class PeriodObservationTests(unittest.TestCase):
     def form(self):
