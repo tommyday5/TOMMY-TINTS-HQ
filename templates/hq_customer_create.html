@@ -9,7 +9,7 @@ label{font-weight:650;display:block;margin:14px 0 5px}
 input{display:block;background:#0e131b;color:white;border:1px solid #667181;padding:12px;border-radius:8px;width:100%;max-width:600px;font:inherit}
 button{background:#d0142a;border:1px solid #fa3348;border-radius:8px;color:white;padding:13px 18px;cursor:pointer;font:inherit;font-weight:700;margin-top:18px}
 :focus-visible{outline:3px solid #ffdc44;outline-offset:2px}.alert{border-left:4px solid #f4cc29;background:#342a19;padding:12px}
-</style></head><body><main>
+</style><script defer src="/static/customer-address.js"></script></head><body><main id="customerEditor" data-browser-key="{{ browser_key }}">
 <nav><a href="/hq/customers">← Customer directory</a> · <a href="/hq/work/new">Create quote or job</a></nav>
 <h1>Create a customer in HQ</h1>
 <p>Save a customer independently of a job or vehicle. You can add vehicles and quotes later against the same HQ customer ID. This is a private, native contact — not a historical Google Sheets import or a customer portal registration.</p>
@@ -23,6 +23,7 @@ button{background:#d0142a;border:1px solid #fa3348;border-radius:8px;color:white
 <label for="phone">Telephone number</label><input id="phone" name="phone" type="tel" maxlength="40" autocomplete="tel" value="{{ values.get('phone','') }}">
 <p>Enter a known contact method, or explicitly record it as unknown. Existing email and phone numbers cannot be silently merged. <a href="/hq/customers">Check existing customers first</a>.</p>
 <label><input type="checkbox" style="display:inline;width:auto" name="contact_unknown" value="yes" {% if values.get("contact_unknown") == "yes" %}checked{% endif %}> Contact details are not recorded; save blank rather than inventing them.</label>
+{% if browser_key %}<button type="button" id="findAddress">Find a known service address on Google Maps</button><div id="addressSearch"></div><p id="addressStatus" role="status"></p>{% else %}<p>Google address suggestions are not configured. You can enter a known address manually.</p>{% endif %}
 <label for="address">Address (optional)</label><input id="address" name="address" maxlength="240" autocomplete="street-address" value="{{ values.get('address','') }}">
 <label for="postcode">Postcode (optional)</label><input id="postcode" name="postcode" maxlength="12" autocomplete="postal-code" value="{{ values.get('postcode','') }}">
 <p>Retail, Trade and Maintenance pricing must still be verified per quote. Creating a customer does not automatically grant discounts, book work, send messages, or change historical J-series IDs.</p>
