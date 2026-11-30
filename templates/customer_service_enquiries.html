@@ -39,5 +39,19 @@
 {% if e.linked_status %}
 <p><strong>HQ work status: {{ e.linked_status|replace('_',' ')|title }}</strong>{% if e.linked_price_pence is not none %} · Current owner-approved work amount £{{ '%.2f'|format(e.linked_price_pence/100) }}{% endif %}. This does not confirm an appointment or payment.</p>
 {% endif %}
+{% if e.booking and e.booking.booking_status == 'confirmed' %}
+<p role="status"><strong>Appointment confirmed in HQ:</strong> {{ e.booking.offered_date }} at {{ e.booking.offered_time }} ({{ e.booking.duration_hours }} hour(s)). This does not establish payment or external calendar synchronisation.</p>
+{% elif e.booking and e.booking.booking_status == 'cancelled' %}
+<p role="status">The previous HQ appointment was cancelled. Review your appointment history before requesting a replacement.</p>
+{% elif e.booking and e.booking.status == 'offered' and e.booking.customer_decision == 'accepted' %}
+<p role="status">You accepted the tentative appointment; awaiting owner confirmation. It is not booked yet.</p>
+{% elif e.booking and e.booking.status == 'offered' %}
+<p role="status">Tommy Tints has proposed a tentative appointment. Review and respond; it is not booked.</p>
+{% elif e.booking and e.booking.status == 'requested' %}
+<p role="status">Your preferred appointment date is awaiting owner review. No appointment is booked.</p>
+{% endif %}
+{% if e.booking or e.availability_eligible %}
+<p><a href="{{ url_for('availability_requests.customer_availability', work_id=e.linked_work_id) }}">{{ 'View appointment request / confirmation' if e.booking else 'Request an appointment preference' }}</a></p>
+{% endif %}
 </article>{% else %}<p>You have no service enquiries yet.</p>{% endfor %}
 </main></body></html>
