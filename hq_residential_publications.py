@@ -82,7 +82,8 @@ def register(bp):
                 setup(db)
                 db.commit()
                 db.execute("BEGIN IMMEDIATE" if request.method=="POST" else "BEGIN")
-                quote=db.execute("SELECT * FROM hq_residential_quotes WHERE id=?",(quote_id,)).fetchone()
+                quote=db.execute("""SELECT q.*,c.name AS customer_name FROM hq_residential_quotes q
+                    JOIN hq_customers c ON c.id=q.customer_id WHERE q.id=?""",(quote_id,)).fetchone()
                 if not quote:
                     abort(404)
                 details=json.loads(quote["details"])
@@ -137,7 +138,7 @@ def register(bp):
         except (sqlite3.Error,OSError):
             abort(503)
         return render_template("residential_publication.html",owner=True,quote_id=quote_id,
-            public=public,history=history,can_publish=can_publish,revision=link["revision"] if link else 0,
+            public=public,customer_name=quote["customer_name"],history=history,can_publish=can_publish,revision=link["revision"] if link else 0,
             publication=uuid.uuid4().hex,csrf=session["csrf"])
 
     @bp.route("/customer/residential-estimates",methods=["GET","POST"])
