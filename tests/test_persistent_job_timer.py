@@ -79,7 +79,7 @@ class PersistentTimerTests(unittest.TestCase):
         self.now.return_value+=60
         page=c.get("/hq/work/"+self.job+"/time")
         self.assertEqual(page.status_code,200)
-        self.assertIn(b'Pause / break',page.data)
+        self.assertIn(b'Take a break',page.data)
         self.assertIn(b'data-seconds="60"',page.data)
         self.assertIn(b'id="serverTotalClock"',page.data)
         self.assertIn(b'id="serverBreakClock"',page.data)
