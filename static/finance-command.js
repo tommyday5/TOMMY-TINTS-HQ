@@ -13,4 +13,4 @@ async function connected(){if(refreshingSource||document.hidden)return;refreshin
  }catch(error){box.replaceChildren();$('connectedStatus').textContent=error.message}finally{refreshingSource=false;$('refreshConnected').disabled=false}}
 $('refreshConnected').onclick=connected;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){$('connectedMetrics').replaceChildren();$('connectedSource').textContent='';$('connectedGaps').replaceChildren();$('connectedStatus').textContent='Private figures hidden while HQ is in the background.'}else connected()});
-updateBillStatusDate();connected();load().catch(e=>notice.textContent=e.message)})();
+updateBillStatusDate();connected();load().then(()=>{const query=new URLSearchParams(location.search),ref=query.get('bill');if(ref!==null||query.get('section')==='inputs'){document.querySelector('[data-tab="inputs"]').click();if(ref!==null){const row=data.bills.find(b=>b.id===ref);if(row)edit('bill',row);else notice.textContent='Requested commitment not found. No record changed.'}}}).catch(e=>notice.textContent=e.message)})();
