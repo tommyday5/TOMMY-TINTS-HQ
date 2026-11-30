@@ -434,6 +434,78 @@ class ServiceQuoteTests(unittest.TestCase):
         self.assertNotIn(work_id.encode(), self.other_client.get("/customer/availability").data)
         self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
 
+    def test_revised_itemisation_publication_and_approved_pdf(self):
+        from hq_core_records import set_draft_financials
+        from hq_quote_pdf import approved_quote_snapshot, QuoteNotPrintable
+        save_service_price("Bodywork & Paint", "250.00", "", "", True, 0)
+        ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                               "retail", [SERVICE, "Bodywork & Paint"], "Private enquiry")
+        review_request(ident, 0, "quoted", "350.00", "Original terms only")
+        work_id = convert_approved_service_quote(ident, 1, "retail")
+        set_draft_financials(work_id, 37500, 2500, expected_revision=0)
+        self.login_owner()
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        other_csrf = self.login_customer(self.other_client, self.customer_b)
+        path = "/hq/service-enquiries/" + ident + "/lines"
+        customer_url = "/customer/service-enquiries"
+        pdf = customer_url + "/" + ident + "/quote.pdf"
+        form = {"csrf": "owner-csrf", "revision": "1", "price_0": "155.00",
+                "price_1": "220.00", "description_0": "PRIVATE margin notes"}
+        self.assertEqual(self.owner_client.post(path, data=form).status_code, 409)
+        self.assertEqual(self.owner_client.post(path, data={**form, "revised": "1", "price_1": "219.99"}).status_code, 409)
+        self.assertEqual(self.owner_client.post(path, data={**form, "revised": "1"}).status_code, 303)
+        self.assertTrue(linked_quote_lines(ident)["fully_allocated"])
+        self.assertNotIn(b"155.00", self.customer_client.get(customer_url).data)
+        publication = {"csrf": "owner-csrf", "action": "publish_native",
+                       "request_id": ident, "revision": "2", "public_note": "Revised public terms"}
+        self.assertEqual(self.owner_client.post("/hq/service-enquiries", data=publication).status_code, 303)
+        customer_page = self.customer_client.get(customer_url).data
+        self.assertIn(b"155.00", customer_page)
+        self.assertIn(b"220.00", customer_page)
+        self.assertNotIn(b"PRIVATE margin", customer_page)
+        self.assertNotIn(b"155.00", self.other_client.get(customer_url).data)
+        self.assertEqual(self.customer_client.get(pdf).status_code, 404)
+        accept = {"csrf": csrf, "action": "native_response", "request_id": ident,
+                  "revision": "2", "decision": "accepted"}
+        self.assertEqual(self.other_client.post(customer_url, data={**accept, "csrf": other_csrf}).status_code, 404)
+        self.assertEqual(self.customer_client.post(customer_url, data=accept).status_code, 303)
+        # Reallocation after acceptance invalidates it even with an unchanged total.
+        self.assertEqual(self.owner_client.post(path, data={**form, "revision": "2",
+            "revised": "1", "price_0": "160.00", "price_1": "215.00"}).status_code, 303)
+        with self.assertRaisesRegex(ValueError, "requires customer acceptance"):
+            change_work_status(work_id, "approved", expected_revision=3)
+        stale = self.customer_client.get(customer_url).data
+        self.assertIn(b"155.00", stale)  # Original immutable publication, not live edited lines.
+        self.assertNotIn(b"215.00", stale)
+        self.assertEqual(self.owner_client.post("/hq/service-enquiries",
+            data={**publication, "revision": "3", "public_note": "Final public terms"}).status_code, 303)
+        self.assertEqual(self.customer_client.post(customer_url,
+            data={**accept, "revision": "3"}).status_code, 303)
+        change_work_status(work_id, "approved", expected_revision=3)
+        snapshot = approved_quote_snapshot(ident, customer_id=self.customer_a)
+        self.assertEqual(snapshot["total_pence"], 37500)
+        self.assertEqual(snapshot["public_note"], "Final public terms")
+        self.assertEqual([x["pence"] for x in snapshot["services"]], [16000, 21500])
+        self.assertNotIn("PRIVATE", str(snapshot))
+        result = self.customer_client.get(pdf)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.data.startswith(b"%PDF"))
+        self.assertIn("no-store", result.headers["Cache-Control"])
+        self.assertEqual(self.other_client.get(pdf).status_code, 404)
+        self.assertIn(b"Approved itemised services", self.customer_client.get(customer_url).data)
+        with connect() as db:
+            rows = db.execute("""SELECT work_revision,amount_pence FROM hq_native_quote_publication_lines
+                WHERE work_id=? ORDER BY work_revision,position""", (work_id,)).fetchall()
+            self.assertEqual([tuple(x) for x in rows], [(2,15500),(2,22000),(3,16000),(3,21500)])
+            # Simulate inconsistent storage; approved customer page and PDF must fail closed.
+            db.execute("UPDATE hq_service_quote_lines SET amount_pence=16100 WHERE work_id=? AND position=0", (work_id,))
+            db.execute("UPDATE hq_service_quote_lines SET amount_pence=21400 WHERE work_id=? AND position=1", (work_id,))
+        with self.assertRaises(QuoteNotPrintable):
+            approved_quote_snapshot(ident, customer_id=self.customer_a)
+        self.assertEqual(self.customer_client.get(pdf).status_code, 404)
+        self.assertNotIn(b"Approved itemised services", self.customer_client.get(customer_url).data)
+        self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
+
     def test_parallel_conversion_replays_one_work_record(self):
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
                                "retail", [SERVICE], "Synthetic enquiry")
