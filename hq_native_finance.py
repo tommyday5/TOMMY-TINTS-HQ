@@ -288,3 +288,5 @@ register_bill_allocations(finance)
 
 from hq_supplier_statement_links import register as register_supplier_statement_links
 register_supplier_statement_links(finance)
+
+import hq_money_visual  # noqa: E402,F401

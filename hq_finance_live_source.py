@@ -1,0 +1,71 @@
+"""Read-only existing Sheets feed bridge. Separate snapshots, never cash-ledger imports."""
+import json,time,threading
+from datetime import datetime,timedelta,timezone
+from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
+import requests
+from flask import current_app
+from customer_request_store import connect
+from hq_monzo_sheet_classifications import read_feed
+from hq_sheets_live import read_finance,SPREADSHEET_ID
+_LOCK=threading.Lock()
+
+def tables(db):
+ db.execute('''CREATE TABLE IF NOT EXISTS finance_live_source_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL,refreshed TEXT NOT NULL)''')
+
+def jobs(token):
+ r=requests.get('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/Jobs!A4:R10000',params={'valueRenderOption':'UNFORMATTED_VALUE','dateTimeRenderOption':'SERIAL_NUMBER'},headers={'Authorization':'Bearer '+token},timeout=(3,12));r.raise_for_status();rows=r.json().get('values',[])
+ if not rows or rows[0][:6]!=['Job ID','Date','Customer','Customer Type','Vehicle/Reg','Service 1'] or rows[0][16:18]!=['Quoted Price','Status'] or len(rows)>=9997:raise ValueError('Jobs schema or scan limit needs review')
+ result=[];seen=set()
+ for raw in rows[1:]:
+  if not raw or not raw[0]:continue
+  row=(raw+['']*18)[:18];ref=row[0]
+  if ref in seen:raise ValueError('Duplicate source job reference')
+  seen.add(ref)
+  if row[17].strip().lower() not in ('paid','completed'):continue
+  if type(row[1]) not in (int,float) or type(row[16]) not in (int,float):continue
+  price=Decimal(str(row[16]))*100
+  if not price.is_finite() or price<0 or price!=price.to_integral_value():raise ValueError('Invalid source job price')
+  day=(datetime(1899,12,30)+timedelta(days=row[1])).date().isoformat()
+  result.append(dict(ref=ref,day=day,tier=row[3] or 'Unknown',service=row[5] or 'Unspecified',pence=int(price)))
+ return result
+
+def get_source(force=False):
+ with connect() as db:
+  tables(db);row=db.execute('SELECT * FROM finance_live_source_snapshot WHERE id=1').fetchone()
+ cached=json.loads(row['data']) if row else None
+ if cached and not force and time.time()-datetime.fromisoformat(row['refreshed']).timestamp()<300:return dict(cached,cached=True,error=None)
+ if not _LOCK.acquire(blocking=False):return dict(cached or {},error='Refresh already running.',cached=True)
+ try:
+  provider=current_app.extensions['hq_sheets_connection']()
+  if not provider or provider[1]<=time.time():raise ValueError('Existing Sheets read-only authorisation required.')
+  token=provider[0]
+  with ThreadPoolExecutor(max_workers=3) as pool:
+   a=pool.submit(read_feed,token);b=pool.submit(read_finance,token);c=pool.submit(jobs,token)
+   feed=a.result();financial=b.result();jobrows=c.result()
+  # Store only the fields needed by this private dashboard, no OAuth tokens.
+  entries=[{k:e.get(k) for k in ('ref','day','kind','name','category','pence','legacy_category')} for e in feed.values()]
+  stamp=datetime.now(timezone.utc).isoformat()
+  data=dict(entries=entries,finance=financial,jobs=jobrows,refreshed=stamp,latest=max((e['day'] for e in entries),default=None))
+  with connect() as db:
+   tables(db);db.execute('INSERT INTO finance_live_source_snapshot VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,refreshed=excluded.refreshed',(json.dumps(data),stamp))
+  return dict(data,cached=False,error=None)
+ except (ValueError,requests.RequestException,KeyError,RuntimeError) as exc:
+  return dict(cached or {},cached=True,error='Unable to refresh existing Sheets source. Check its connection and source schemas; any retained data below is stale.')
+ finally:_LOCK.release()
+
+def summarise(source,start,end):
+ rows=[e for e in source.get('entries',[]) if start<=e['day']<=end]
+ external=[e for e in rows if e['kind'].casefold()!='pot transfer']
+ incoming=sum(max(e['pence'],0) for e in external);outgoing=sum(max(-e['pence'],0) for e in external)
+ spending={};monthly={};owner=0;owner_count=0
+ for e in external:
+  m=monthly.setdefault(e['day'][:7],dict(incoming=0,outgoing=0));m['incoming']+=max(e['pence'],0);m['outgoing']+=max(-e['pence'],0)
+  if e['pence']<0:
+   cat=e.get('legacy_category') or e.get('category') or 'Unclassified';spending[cat]=spending.get(cat,0)-e['pence']
+   if ' '.join(e['name'].casefold().split())=='tommy day':owner-=e['pence'];owner_count+=1
+ services={};tiers={}
+ for j in source.get('jobs',[]):
+  if start<=j['day']<=end:
+   services[j['service']]=services.get(j['service'],0)+j['pence'];tiers[j['tier']]=tiers.get(j['tier'],0)+j['pence']
+ return dict(count=len(rows),external=len(external),pots=len(rows)-len(external),incoming=incoming,outgoing=outgoing,owner=owner,owner_count=owner_count,spending=sorted(spending.items(),key=lambda x:-x[1]),months=sorted(monthly.items()),services=sorted(services.items(),key=lambda x:-x[1]),tiers=sorted(tiers.items(),key=lambda x:-x[1]))
