@@ -395,7 +395,7 @@ def owner_edit(plan_id):
                                record=record, values=record, customers=customers, vehicles=vehicles,
                                csrf=session["csrf"], frequencies=FREQUENCIES, statuses=STATUSES,
                                error=None, events=plan_history(plan_id),
-                               **_entitlement_view(plan_id))
+                               **_entitlement_view(plan_id), **_owner_response_view(plan_id))
     except (ValueError, LookupError) as exc:
         if request.method == "GET":
             abort(404)
@@ -407,10 +407,114 @@ def owner_edit(plan_id):
                                else request.form.to_dict(),
                                customers=customers, vehicles=vehicles, csrf=session["csrf"],
                                frequencies=FREQUENCIES, statuses=STATUSES, error=str(exc),
-                               events=plan_history(plan_id), **_entitlement_view(plan_id)), 409
+                               events=plan_history(plan_id), **_entitlement_view(plan_id), **_owner_response_view(plan_id)), 409
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Maintenance plan unavailable")
         abort(503)
+
+
+# Customer responses acknowledge only the displayed service/schedule, never price,
+# contract acceptance, completed work, payment or booking.
+def _response_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_maintenance_plan_responses (
+        plan_id TEXT NOT NULL REFERENCES hq_maintenance_plans(id),
+        customer_id TEXT NOT NULL REFERENCES hq_customers(id),
+        revision INTEGER NOT NULL, digest TEXT NOT NULL,
+        details_json TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK(decision IN ('correct','review')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(plan_id,customer_id,revision,digest))""")
+
+
+def _shared_details(row):
+    fields = ("id", "plan_name", "service", "frequency", "next_due", "status",
+              "visits_included", "make", "model", "registration", "revision")
+    details = {key: row[key] for key in fields}
+    stamp = hashlib.sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
+    return details, stamp
+
+
+def _shared_plan(db, plan_id, customer_id):
+    return db.execute("""SELECT p.*,v.make,v.model,v.registration
+        FROM hq_maintenance_plans p JOIN hq_vehicles v
+        ON v.id=p.vehicle_id AND v.customer_id=p.customer_id
+        WHERE p.id=? AND p.customer_id=? AND p.portal_visible=1 AND p.archived=0""",
+        (plan_id,customer_id)).fetchone()
+
+
+def _current_response(db, row):
+    _, stamp = _shared_details(row)
+    response = db.execute("""SELECT decision,created_at FROM hq_maintenance_plan_responses
+        WHERE plan_id=? AND customer_id=? AND revision=? AND digest=?""",
+        (row["id"], row["customer_id"], row["revision"], stamp)).fetchone()
+    return dict(response) if response else None, stamp
+
+
+def record_customer_plan_response(plan_id, customer_id, revision, stamp, decision):
+    _ref(plan_id)
+    _ref(customer_id)
+    if type(revision) is not int or revision < 0 or decision not in ("correct","review"):
+        raise ValueError("Invalid response")
+    if not storage_ready():
+        raise OSError("Persistent storage unavailable")
+    with connect() as db:
+        _schema(db)
+        _tables(db)
+        _response_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = _shared_plan(db,plan_id,customer_id)
+        if row is None:
+            raise LookupError("Plan not shared")
+        details, actual = _shared_details(row)
+        if row["status"] == "ended" or row["revision"] != revision or not secrets.compare_digest(actual,stamp):
+            raise ValueError("Plan changed; reload the current details")
+        existing, _ = _current_response(db,row)
+        if existing:
+            if existing["decision"] != decision:
+                raise ValueError("Response already recorded for these details")
+            return
+        db.execute("""INSERT INTO hq_maintenance_plan_responses
+            VALUES(?,?,?,?,?,?,?)""",
+            (plan_id,customer_id,revision,actual,json.dumps(details,sort_keys=True),decision,_now()))
+
+
+def _owner_response_view(plan_id):
+    with connect() as db:
+        _schema(db)
+        _tables(db)
+        _response_tables(db)
+        row = db.execute("SELECT customer_id FROM hq_maintenance_plans WHERE id=?", (plan_id,)).fetchone()
+        shared = _shared_plan(db,plan_id,row["customer_id"]) if row else None
+        current = _current_response(db,shared)[0] if shared is not None else None
+        history = [dict(r) for r in db.execute("""SELECT customer_id,revision,decision,created_at
+            FROM hq_maintenance_plan_responses WHERE plan_id=? ORDER BY created_at DESC LIMIT 50""",
+            (plan_id,))]
+        return dict(customer_plan_response=current, customer_plan_response_history=history)
+
+
+@maintenance_plans.post("/customer/maintenance/plans/<plan_id>/respond")
+def customer_respond(plan_id):
+    customer_id = active_customer()
+    if not customer_id:
+        return redirect("/customer/login")
+    if not request.content_length or request.content_length > 1600:
+        abort(400)
+    csrf = session.get("customer_portal_csrf")
+    if not csrf or not secrets.compare_digest(request.form.get("csrf",""),csrf):
+        abort(403)
+    raw = request.form.get("revision","")
+    stamp = request.form.get("stamp","")
+    if not re.fullmatch(r"[0-9]{1,10}",raw) or not re.fullmatch(r"[0-9a-f]{64}",stamp):
+        abort(400)
+    try:
+        record_customer_plan_response(plan_id,customer_id,int(raw),stamp,request.form.get("decision",""))
+    except LookupError:
+        abort(404)
+    except ValueError:
+        return "Plan or response changed. Return to My maintenance plans and reload.",409
+    except (OSError,sqlite3.Error):
+        abort(503)
+    return redirect("/customer/maintenance/plans",code=303)
 
 
 @maintenance_plans.get("/customer/maintenance/plans")
@@ -422,15 +526,17 @@ def customer_index():
         with connect() as db:
             _schema(db)
             _tables(db)
-            rows = [dict(row) for row in db.execute("""SELECT p.id,p.plan_name,p.service,p.visits_included,
+            rows = [dict(row) for row in db.execute("""SELECT p.id,p.customer_id,p.revision,p.plan_name,p.service,p.visits_included,
                 p.frequency,p.next_due,p.status,v.make,v.model,v.registration
                 FROM hq_maintenance_plans p JOIN hq_vehicles v
                 ON v.id=p.vehicle_id AND v.customer_id=p.customer_id
                 WHERE p.customer_id=? AND p.portal_visible=1 AND p.archived=0
                 ORDER BY p.updated_at DESC,p.id DESC LIMIT 100""", (customer_id,))]
+            _response_tables(db)
             for row in rows:
                 row["entitlement"] = entitlement_usage(db, row["id"])
-        return render_template("customer_maintenance_plans.html", plans=rows)
+                row["response"], row["stamp"] = _current_response(db,row)
+        return render_template("customer_maintenance_plans.html", plans=rows, csrf=session.get("customer_portal_csrf",""))
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Customer maintenance plans unavailable")
         abort(503)
