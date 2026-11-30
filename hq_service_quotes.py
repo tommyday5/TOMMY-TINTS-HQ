@@ -682,6 +682,8 @@ def customer_requests(customer_id):
             r.decision AS customer_decision,r.created_at AS response_at,
             l.work_id IS NOT NULL AS already_linked,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
+                THEN w.id ELSE NULL END AS linked_work_id,
+            CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
                 THEN w.status ELSE NULL END AS linked_status,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
                 THEN w.price_pence ELSE NULL END AS linked_price_pence
@@ -834,8 +836,24 @@ def customer_index():
             current_app.logger.exception("Customer quote response unavailable")
             abort(503)
     try:
+        enquiries = customer_requests(ident)
+        # Only use the canonical work ID from the customer/vehicle-scoped join.
+        # Appointment status remains owned by the existing availability ledger.
+        if any(e["linked_work_id"] for e in enquiries):
+            from hq_appointment_requests import customer_availability_snapshot
+            eligible_works, appointments = customer_availability_snapshot(ident)
+            eligible_ids = {work["id"] for work in eligible_works}
+            latest_by_work = {}
+            for appointment in appointments:
+                latest_by_work.setdefault(appointment["work_id"], appointment)
+            for entry in enquiries:
+                work_id = entry["linked_work_id"]
+                entry["availability_eligible"] = (
+                    entry["linked_status"] in ("approved", "in_progress")
+                    and work_id in eligible_ids)
+                entry["booking"] = latest_by_work.get(work_id) if work_id else None
         return render_template("customer_service_enquiries.html",
-                               enquiries=customer_requests(ident),
+                               enquiries=enquiries,
                                csrf=session.get("customer_portal_csrf"), error=error), (409 if error else 200)
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.exception("Customer service requests unavailable")
