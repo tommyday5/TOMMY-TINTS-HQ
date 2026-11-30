@@ -149,4 +149,27 @@ def cost_overview_in_snapshot(db, work_id):
                 if recorded_material is not None and material is not None else None,
         })
     work_data["workshop_plan_comparison"] = comparison
+    # Customer Cost Explanation B13, B16 and B18:B20: the charge-out
+    # value is not an internal cost. Use native active ledgers only and
+    # never silently combine a historical baseline or expense allocation.
+    rate = plan["planned_sale_rate_pence"] if plan is not None else None
+    minutes = time["minutes"] if labour_count else None
+    direct = work_data["material_recorded_total_pence"]
+    price = work["price_pence"]
+    labour_value = (minutes * rate + 30) // 60 if minutes is not None and rate is not None else None
+    # Preserve the exact fractional penny until the final display rounding.
+    # Negative contribution is valid; half-up rounding is symmetric.
+    def rounded_ratio(numerator, denominator):
+        return (1 if numerator >= 0 else -1) * ((2 * abs(numerator) + denominator) // (2 * denominator))
+
+    value = labour_value + direct if labour_value is not None and direct is not None else None
+    difference = rounded_ratio(minutes * rate + (direct - price) * 60, 60) if value is not None and price is not None else None
+    contribution = price - direct if price is not None and direct is not None else None
+    hourly = rounded_ratio(contribution * 60, minutes) if contribution is not None and minutes else None
+    work_data["customer_cost_explanation"] = dict(
+        minutes=minutes, sale_rate_pence=rate, labour_value_pence=labour_value,
+        recorded_direct_pence=direct, calculated_value_pence=value,
+        difference_pence=difference, recorded_price_pence=price,
+        contribution_pence=contribution, hourly_contribution_pence=hourly,
+    )
     return work_data
