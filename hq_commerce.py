@@ -2,6 +2,7 @@
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 import os
+import json
 import re
 from pathlib import Path
 import secrets
@@ -50,6 +51,12 @@ def database():
             note TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL)""")
         db.execute("""CREATE INDEX IF NOT EXISTS commerce_stock_movements_product
             ON commerce_stock_movements(product_id,created_at)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS commerce_order_stock_events (
+            order_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('reserve','release','fulfil')),
+            lines_json TEXT NOT NULL, order_revision INTEGER NOT NULL,
+            reason TEXT NOT NULL, actor TEXT NOT NULL, occurred_at TEXT NOT NULL,
+            PRIMARY KEY(order_id,revision))""")
         db.execute("PRAGMA foreign_keys=ON")
         yield db
 
@@ -136,6 +143,80 @@ def save_product(data):
                              "Manual catalogue quantity edit; evidence not verified", "owner")
         audit(db, "product_saved", ref)
     return ref
+
+
+def order_stock_history(order_id):
+    """Stock journal owns reservation state; canonical order is referenced by ID."""
+    with database() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT * FROM commerce_order_stock_events WHERE order_id=? ORDER BY revision DESC",
+            (order_id,))]
+
+
+def change_order_stock(order_id, order_revision, expected_revision, action, lines, reason, actor):
+    """Available stock is reduced on reserve, restored on release, never twice on fulfil.
+
+    Called only while the canonical order write lock is held. All stock changes and
+    the reservation event commit together in commerce.sqlite3. No canonical write.
+    """
+    if not re.fullmatch(r"[0-9a-f]{32}", order_id):
+        raise ValueError("Invalid order reference")
+    if action not in ("reserve", "release", "fulfil"):
+        raise ValueError("Invalid stock action")
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError("Invalid stock revision")
+    reason = text(reason, "stock action reason", 300)
+    if len(reason) < 5:
+        raise ValueError("Enter at least five characters of stock evidence")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        latest = db.execute("""SELECT * FROM commerce_order_stock_events
+            WHERE order_id=? ORDER BY revision DESC LIMIT 1""", (order_id,)).fetchone()
+        revision = latest["revision"] if latest else 0
+        if latest and revision == expected_revision + 1 and (
+            latest["action"], latest["reason"], latest["order_revision"]
+        ) == (action, reason, order_revision):
+            return revision
+        if revision != expected_revision:
+            raise ValueError("Stock reservation changed; reload before saving")
+        previous = latest["action"] if latest else None
+        if action == "reserve":
+            if previous not in (None, "release"):
+                raise ValueError("Order stock is already reserved or fulfilled")
+            if not isinstance(lines, list) or not 1 <= len(lines) <= 30:
+                raise ValueError("Approved product quantities required")
+            snapshot = {}
+            for product_id, quantity in lines:
+                if (not re.fullmatch(r"[0-9a-f]{32}", product_id)
+                        or type(quantity) is not int or not 1 <= quantity <= 100
+                        or product_id in snapshot):
+                    raise ValueError("Invalid approved product quantities")
+                snapshot[product_id] = quantity
+        else:
+            if previous != "reserve":
+                raise ValueError("An active reservation is required")
+            snapshot = json.loads(latest["lines_json"])
+        for product_id, quantity in snapshot.items():
+            row = db.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
+            if not row:
+                raise ValueError("Reserved product no longer exists")
+            if action == "fulfil":
+                continue
+            delta = -quantity if action == "reserve" else quantity
+            after = row["stock"] + delta
+            if not 0 <= after <= 100000:
+                raise ValueError("Insufficient available stock or maximum exceeded")
+            _ensure_stock_baseline(db, row)
+            db.execute("UPDATE products SET stock=?,version=version+1 WHERE id=?",
+                       (after, product_id))
+            _stock_event(db, "order:" + order_id + ":" + str(revision+1) + ":" + product_id,
+                         product_id, "order_" + action, delta, row["stock"], after,
+                         row["version"], row["version"]+1, reason, actor)
+        db.execute("""INSERT INTO commerce_order_stock_events
+            VALUES (?,?,?,?,?,?,?,?)""", (order_id,revision+1,action,
+            json.dumps(snapshot, sort_keys=True),order_revision,reason,actor,now()))
+        audit(db, "order_stock_" + action, order_id)
+        return revision+1
 
 
 def basket_quote(lines, fulfilment):
