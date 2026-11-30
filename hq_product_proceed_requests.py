@@ -413,6 +413,10 @@ def owner_save_product_order(ident, expected_revision, status, public_note, acto
             raise ValueError("Order changed; reload before saving")
         if row["status"] in ("closed", "cancelled"):
             raise ValueError("Closed or cancelled orders cannot be amended")
+        if status == "cancelled":
+            stock_history = order_stock_history(row["id"])
+            if stock_history and stock_history[0]["action"] == "reserve":
+                raise ValueError("Resolve the active stock reservation before cancelling this order")
         if status in ("open", "closed"):
             if row["request_status"] != "approved":
                 raise ValueError("Proceed approval no longer valid")
