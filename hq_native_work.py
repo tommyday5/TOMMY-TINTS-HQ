@@ -1291,3 +1291,5 @@ import hq_labour_breakdown  # noqa: E402,F401
 # Private versioned worksheet-equivalent price resolution scenarios.
 from hq_price_resolution import register as register_price_resolution
 register_price_resolution(native_work)
+
+import hq_grouped_job_pdf  # noqa: E402,F401
