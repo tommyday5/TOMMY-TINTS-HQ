@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-SERVICES = {"Window Tinting","Vehicle Wrapping","Bodywork & Paint","Wheel Refurbishment","Valeting & Detailing","Other / Bespoke Work","Interior & Leather Restoration"}
+SERVICES = {"Residential Window Tinting","Window Tinting","Vehicle Wrapping","Bodywork & Paint","Wheel Refurbishment","Valeting & Detailing","Other / Bespoke Work","Interior & Leather Restoration"}
 KINDS = {"booking","quote"}
 
 def storage_ready():
@@ -48,8 +48,8 @@ def create_request(payload,fingerprint):
     phone=_text(payload.get("phone",""),35,True)
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise ValueError("Invalid email address")
     if not re.fullmatch(r"[+0-9 ()-]{7,35}",phone): raise ValueError("Invalid telephone number")
-    make=_text(payload.get("make",""),60,True)
-    model=_text(payload.get("model",""),60,True)
+    make=_text(payload.get("make",""),60,service!="Residential Window Tinting")
+    model=_text(payload.get("model",""),60,service!="Residential Window Tinting")
     year=_text(payload.get("year",""),4)
     reg=_text(payload.get("registration",""),20)
     date=_text(payload.get("date",""),10)
@@ -62,6 +62,8 @@ def create_request(payload,fingerprint):
         except ValueError: raise ValueError("Choose a valid future date")
         if time not in {"09:00","10:00","11:00","12:00","13:00","14:00","15:00"}: raise ValueError("Choose a preferred time")
     if not payload.get("privacy_acknowledged"): raise ValueError("Please acknowledge the privacy notice")
+    if service=="Residential Window Tinting" and not notes:
+        raise ValueError("Describe the property windows and location")
     now=datetime.now(timezone.utc).isoformat()
     identifier=uuid.uuid4().hex
     with connect() as db:
