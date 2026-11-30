@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <title>{% if new %}Create HQ work{% else %}Edit HQ work{% endif %} — Tommy Tints</title>
 <style>
@@ -20,13 +20,13 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.fieldset{border:0;margin:0;padding:0}
 @media(max-width:600px){.grid{grid-template-columns:1fr}body{padding:12px}}
 </style>
-</head>
+<link rel="stylesheet" href="/static/hq-mobile-nav.css"></head>
 <body><main>
-<p><a href="/hq/services">Service tariffs</a> · <a href="/hq/service-enquiries">Customer service quote inbox</a> · <a href="/?page=jobs">← Back to HQ job cards</a> · <a href="/hq/customers">Browse HQ customers</a></p>
+<p><a href="/hq/services">Service tariffs</a> · <a href="/hq/service-enquiries">Customer service quote inbox</a> · {% if jobs_return %}<a href="{{ jobs_return }}">← Back to grouped jobs</a>{% else %}<a href="/?page=jobs">← Back to HQ job cards</a>{% endif %} · <a href="/hq/customers">Browse HQ customers</a></p>
 <p><a href="/hq/residential-tinting">Residential property quote (no vehicle required)</a></p><h1>{% if new %}Create a native HQ quote or job{% else %}Edit HQ work {{ record.id[:10] }}{% endif %}</h1>{% if not new %}<p><a href="/hq/work/{{ record.id }}/price-room" target="_blank" rel="noopener">Price &amp; negotiation →</a></p>{% endif %}
 <p>Saved directly to the private HQ database. The Google Sheets workbook stays unchanged. A preferred date is <strong>not</strong> a confirmed booking; a planned deposit is <strong>not</strong> a payment.</p>
 {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-{% if not new and request.args.get("created") == "1" %}<div class="success" role="status">Native HQ record created and saved. Reload this page to verify persistence.</div>{% endif %}
+{% if not new and request.args.get("created") == "1" %}<div class="success" role="status">HQ record created and saved. <a href="{{ url_for('.review_native_draft', work_id=record.id) }}#price">Check and save the proposed price</a>.</div>{% endif %}
 {% if not new and request.args.get("saved") == "1" %}<div class="success" role="status">Draft details saved successfully.</div>{% endif %}
 {% if new %}
 <div class="panel">
@@ -34,6 +34,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 <form action="/hq/work/new" method="get" class="actions">
 <label for="customerSearch">Search by name, email or telephone</label>
 <input type="hidden" name="kind" value="{{ values.get('kind','quote') }}">
+{% if jobs_return %}<input type="hidden" name="return_to" value="{{ jobs_return }}">{% endif %}
 <input id="customerSearch" name="q" maxlength="80" value="{{ search }}" placeholder="Search saved HQ customers">
 <button class="secondary" type="submit">Find customer</button>
 </form><p class="hint">Showing up to 100 matches. Existing customer and vehicle records are reused rather than duplicated. Search before creating a second contact. For another job on an existing registered vehicle, select that vehicle rather than adding it again.</p>
@@ -48,7 +49,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 <p><a href="/hq/customers/{{ record.customer_id }}/edit">Edit linked customer/contact/address</a> · <a href="/hq/vehicles/{{ record.vehicle_id }}/edit">Edit linked vehicle</a> · <a href="{{ url_for('.review_native_draft', work_id=record.id) }}">Review proposed price and approve this exact record</a> · <a href="/?page=jobs">All job cards</a> · <a href="/hq/work/{{ record.id }}/progress">Record or review work stages</a> · <a href="/hq/work/{{ record.id }}/time">Record actual workshop time</a> · <a href="/hq/work/{{ record.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ record.id }}/expenses">Record expenses / overhead</a> · <a href="/hq/work/{{ record.id }}/costs">Review combined actual costs</a> · <a href="/hq/work/{{ record.id }}/estimate">Plan costs from Cost Library</a> · <a href="/hq/work/{{ record.id }}/customer-document">Edit / print customer work document</a> · <a href="/hq/work/{{ record.id }}/archive">{% if record.is_archived %}Restore archived work{% else %}Archive / restore{% endif %}</a></p>
 </div>
 {% endif %}
-<form class="panel" method="post" action="{% if new %}/hq/work/new{% else %}/hq/work/{{ record.id }}/edit{% endif %}">
+<form class="panel" method="post" action="{{ url_for('.new_work', return_to=jobs_return) if new else url_for('.edit_work', work_id=record.id, return_to=jobs_return) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 {% if new %}
 <input type="hidden" name="operation_id" value="{{ operation_id }}">
@@ -151,4 +152,4 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 })();
 </script>
 {% endif %}
-</main></body></html>
+</main>{% set hq_mobile_section='jobs' %}{% include '_hq_mobile_nav.html' %}</body></html>

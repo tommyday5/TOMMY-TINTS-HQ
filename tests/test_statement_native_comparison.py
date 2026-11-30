@@ -70,6 +70,31 @@ class StatementNativeTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
 
+    def test_archived_duplicate_and_original_source_reservation(self):
+        from hq_statement_native import creation_preview, create_native
+        from hq_native_finance import transaction_archived
+        self.db.execute("INSERT INTO finance_transaction_archive VALUES(?,?,?,?,?)",
+                        (self.ref, 2, 1, "Synthetic archive", "now"))
+        self.assertTrue(transaction_archived(self.db, self.ref))
+        rows, _ = report(self.db, _statement_review(self.db, self.batch))
+        self.assertFalse(rows[0]["can_create"])
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.source, "Archived duplicate")
+        self.db.execute("DELETE FROM finance_transaction_archive WHERE transaction_id=?", (self.ref,))
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?", (self.ref,))
+        p = creation_preview(self.db, self.batch, self.source, "Synthetic movement")
+        ref = create_native(self.db, self.batch, self.source, "Synthetic movement",
+                            p["approval"], "8"*32, "owner")
+        self.db.execute("INSERT INTO finance_transaction_archive VALUES(?,?,?,?,?)",
+                        (ref, 2, 1, "Synthetic archive", "now"))
+        self.assertTrue(transaction_archived(self.db, ref))
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.source, "Do not recreate")
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.other, "Possible duplicate")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0], 1)
+
     def test_http_create_missing_native_requires_explicit_confirmation(self):
         import os
         import tempfile

@@ -1,15 +1,13 @@
 """Private customer-safe labour valuation; never an invoice or internal-cost PDF."""
-from io import BytesIO
 from decimal import Decimal, ROUND_HALF_UP
-from xml.sax.saxutils import escape
-from flask import abort, request, render_template_string, send_file, session, redirect
+from flask import abort, request, session, redirect
 import secrets
+import uuid
 from customer_request_store import connect
 from hq_core_records import _audit_work
 from hq_cost_library import _number, _id
 from hq_native_work import _tables
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
-from reportlab.lib.styles import getSampleStyleSheet
+from hq_single_job_document import job_document
 from hq_native_work import native_work
 from hq_auth import required
 from hq_work_cost_overview import cost_overview_snapshot
@@ -62,23 +60,23 @@ def labour_breakdown(work_id):
         abort(404)
     except ValueError:
         abort(409)
-    lines = ['Tommy Tints — recorded labour breakdown',
-        'Customer: '+work['customer_name'],
-        'Vehicle: '+' '.join(str(work.get(k) or '') for k in ('make','model','registration')),
-        'HQ job reference: '+work_id,
-        'Saved actual working time: '+('%d hours %d minutes' % divmod(work['minutes_total'],60) if work['entry_count'] else 'Not recorded'),
-        'Customer hourly charge: '+('£%.2f/hour'%(rate/100) if rate is not None else 'Not configured on this job'),
-        'Labour value at recorded customer rate: '+('£%.2f'%(value/100) if value is not None else 'Unknown until actual time and customer rate are recorded'),
-        'Calculated from saved active labour only; excludes unsaved timer time and reversed entries.',
-        'Labour valuation only. Materials, other charges and discounts are separate. This is not an agreed quotation, invoice, payment demand or evidence of customer acceptance. Existing job price is unchanged.']
-    if request.args.get('format') == 'pdf':
-        buffer=BytesIO();styles=getSampleStyleSheet()
-        SimpleDocTemplate(buffer).build([item for line in lines for item in (Paragraph(escape(line),styles['Normal']),Spacer(1,12))])
-        buffer.seek(0)
-        response=send_file(buffer,mimetype='application/pdf',as_attachment=True,download_name='Tommy-Tints-labour-'+work_id[:10]+'.pdf')
-    else:
-        import uuid
-        response=render_template_string('''<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Customer labour breakdown</title><body style="font:18px system-ui;max-width:720px;margin:auto;padding:20px;background:#101014;color:white"><h1>Customer labour breakdown</h1>{% for line in lines %}<p>{{ line }}</p>{% endfor %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="operation" value="{{ operation }}"><label>Customer charge (£/hour)<input name="rate" type="number" min="0" max="10000" step=".01" required value="{{ rate }}"></label><p>Enter the appropriate agreed or proposed Trade/Retail customer rate. This changes the labour valuation only, never the job selling price or internal cost.</p><button>Save customer rate and recalculate</button></form><p><a style="color:#ffd632" href="?format=pdf">Download customer PDF</a></p><p><a style="color:#ffd632" href="/hq/work/{{ wid }}/time">Back to timer</a> · <a style="color:#ffd632" href="/hq/work/{{ wid }}/review">Review rate and price</a></p></body></html>''',lines=lines,wid=work_id,csrf=session['csrf'],revision=work['revision'],operation=uuid.uuid4().hex,rate=('%.2f'%(rate/100) if rate is not None else ''))
-    from flask import make_response
-    response=make_response(response);response.headers['Cache-Control']='private, no-store'
-    return response
+    minutes = work['minutes_total']
+    hours, remainder = divmod(minutes, 60)
+    time_text = (f"{hours} {'hour' if hours == 1 else 'hours'} "
+                 f"{remainder} {'minute' if remainder == 1 else 'minutes'}"
+                 if work['entry_count'] else 'Not recorded')
+    vehicle = ' '.join(str(work[key]) for key in ('make', 'model', 'registration') if work.get(key))
+    return job_document(
+        'Labour breakdown', work_id,
+        [('Customer', work['customer_name']), ('Vehicle', vehicle or 'Not recorded')],
+        [('Saved actual working time', time_text),
+         ('Customer hourly charge', f'£{rate / 100:,.2f}/hour' if rate is not None else 'Not configured on this job'),
+         ('Labour value at recorded customer rate', f'£{value / 100:,.2f}' if value is not None
+          else 'Unknown until actual time and customer rate are recorded')],
+        ['This valuation uses saved active labour. Reversed entries and unsaved timer time are excluded.',
+         'Materials, other charges and discounts are separate. The agreed job price stays the same. '
+         'This document is a labour valuation only. It is not a quotation, invoice, request for payment '
+         'or evidence of customer acceptance.'],
+        native=True, rate_form={'csrf': session['csrf'], 'revision': work['revision'], 'operation': uuid.uuid4().hex,
+                   'rate': f'{rate / 100:.2f}' if rate is not None else ''},
+    )

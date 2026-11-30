@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101116">
+  <title>{% if selected and group_label %}{{ group_label }} · {% endif %}Jobs · Tommy Tints HQ</title>
+  <link rel="stylesheet" href="/static/hq-job-directory.css">
+  <link rel="stylesheet" href="/static/hq-mobile-nav.css">
+</head>
+{% set group_names = {'customer': 'customers', 'vehicle': 'vehicles', 'status': 'statuses'} %}
+{% macro pretty_status(value) -%}{{ value|replace('_', ' ')|capitalize }}{%- endmacro %}
+{% macro vehicle(job) -%}
+  {{- [job.make, job.model]|select|join(' ') -}}
+  {%- if job.registration %}{% if job.make or job.model %} · {% endif %}{{ job.registration }}{% endif -%}
+{%- endmacro %}
+<body class="jobs-page">
+  <div class="jobs-shell">
+    <header class="jobs-masthead">
+      <a class="jobs-brand" href="/?page=overview" aria-label="Tommy Tints HQ home">
+        <img src="/static/company-logo-header.webp" width="66" height="44" alt="">
+        <span>Tommy Tints <em>HQ</em></span>
+      </a>
+      <a class="jobs-btn jobs-primary" href="{{ new_job_url }}"><span aria-hidden="true">+</span> New job</a>
+    </header>
+    <main>
+      {% if selected %}
+      <a class="jobs-back" href="{{ back_url }}"><span aria-hidden="true">←</span> Back to {{ group_names[group_by] }}</a>
+      {% endif %}
+      <div class="jobs-titlebar">
+        <div>
+          <h1>{{ (group_label or 'Job group') if selected else 'Jobs' }}</h1>
+          {% if selected %}
+          <p>{{ total_jobs }} {% if q or status_filter %}matching {% endif %}job{{ '' if total_jobs == 1 else 's' }}{% if q %} for “{{ q }}”{% endif %}{% if status_filter and group_by != 'status' %} · {{ pretty_status(status_filter) }}{% endif %}</p>
+          {% endif %}
+        </div>
+        {% if not selected or group_by == 'customer' %}
+        <a class="jobs-btn jobs-pdf" href="{{ url_for('native_work.grouped_job_breakdown', customer_id=selected) if selected else url_for('native_work.grouped_job_breakdown') }}">
+          Group jobs for PDF <span aria-hidden="true">→</span>
+        </a>
+        {% endif %}
+      </div>
+      {% if not selected %}
+      <nav class="jobs-switch" aria-label="Group jobs by">
+        {% for mode, caption in [('customer', 'By customer'), ('vehicle', 'By vehicle'), ('status', 'By status')] %}
+        <a href="{{ url_for('native_work.job_directory', group_by=mode, q=q or none, status=status_filter or none) }}"{% if group_by == mode %} aria-current="page"{% endif %}>{{ caption }}</a>
+        {% endfor %}
+      </nav>
+      <form class="jobs-filters" method="get" action="{{ url_for('native_work.job_directory') }}" role="search" aria-label="Search jobs">
+        <input type="hidden" name="group_by" value="{{ group_by }}">
+        <label class="jobs-query" for="jobs-q"><span>Search jobs</span>
+          <input id="jobs-q" type="search" name="q" value="{{ q }}" maxlength="80" placeholder="J number, name, reg or service" autocomplete="off" enterkeyhint="search">
+        </label>
+        <label class="jobs-status" for="jobs-status"><span>Status</span>
+          <select id="jobs-status" name="status">
+            <option value="">All statuses</option>
+            {% for code in statuses %}<option value="{{ code }}"{% if code == status_filter %} selected{% endif %}>{{ pretty_status(code) }}</option>{% endfor %}
+          </select>
+        </label>
+        <button class="jobs-btn jobs-search" type="submit">Find jobs</button>
+      </form>
+      <div class="jobs-results-heading">
+        <h2>{{ total_jobs }} job{{ '' if total_jobs == 1 else 's' }} · {{ total_groups }} {{ group_by }} group{{ '' if total_groups == 1 else 's' }}</h2>
+        <a class="jobs-sheets" href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>
+      </div>
+      {% endif %}
+      {% if q or status_filter %}
+      <a class="jobs-clear" href="{{ url_for('native_work.job_directory', group_by=group_by, selected=selected or none, from_page=from_page if selected and from_page > 1 else none) }}">Clear filters</a>
+      {% endif %}
+      {% if not selected and groups %}
+      <ul class="jobs-list" aria-label="{{ group_by|capitalize }} groups">
+        {% for group in groups %}
+        <li>
+          <a class="jobs-group" href="{{ group.url }}">
+            <span class="jobs-group-copy">
+              <strong>{{ group.label }}</strong>
+              {% for job in group.preview %}
+              {% set vehicle_hint = job.registration or [job.make, job.model]|select|join(' ') %}
+              {% set preview = [
+                job.name if group_by == 'status' else '', job.job_ref,
+                vehicle_hint if group_by != 'vehicle' else '', job.service,
+                pretty_status(job.status) if group_by == 'vehicle' else ''
+              ] %}
+              <span class="jobs-preview">{{ preview|select|join(' · ') or 'View job' }}</span>
+              {% endfor %}
+            </span>
+            <span class="jobs-count">{{ group.count }} job{{ '' if group.count == 1 else 's' }}</span><span class="jobs-chevron" aria-hidden="true">›</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      {% elif selected and jobs %}
+      <ul class="jobs-list" aria-label="Jobs in this group">
+        {% for job in jobs %}
+        <li class="jobs-card">
+          <div class="jobs-card-head"><h2>{{ job.service or 'Job card' }}</h2>{% if group_by != 'status' %}<span class="jobs-state" data-status="{{ job.status }}">{{ pretty_status(job.status) }}</span>{% endif %}</div>
+          {% if job.job_ref or group_by == 'status' %}<p class="jobs-card-meta">{{ [job.job_ref, job.name if group_by == 'status' else '']|select|join(' · ') }}</p>{% endif %}
+          {% if group_by != 'vehicle' and vehicle(job) %}<p class="jobs-vehicle">{{ vehicle(job) }}</p>{% endif %}
+          <div class="jobs-card-actions">
+            <a href="{{ url_for('home', page='jobs', job_id=job.id, return_to=directory_url) }}">Open job card <span aria-hidden="true">→</span></a>
+            <a href="{{ url_for('native_work.edit_work_time', work_id=job.id) }}">Job timer</a>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <section class="jobs-empty">
+        {% if q or status_filter %}
+        <h2>No matching jobs</h2><p>Try a shorter name, registration or J number, or clear the filters to see all jobs{% if selected %} in this group{% endif %}.</p>
+        {% elif selected %}
+        <h2>No jobs in this group</h2><p>Return to the group list to find another job.</p>
+        {% else %}
+        <h2>No jobs saved in this directory yet</h2><p>Create a new HQ job to see it here, or open Older Sheets jobs for historical records.</p>
+        {% endif %}
+      </section>
+      {% endif %}
+      {% if pages > 1 %}
+      <nav class="jobs-pages" aria-label="Result pages">
+        {% if prev_url %}<a href="{{ prev_url }}" rel="prev">← Previous</a>{% endif %}
+        <span>Page {{ page }} of {{ pages }}</span>
+        {% if next_url %}<a href="{{ next_url }}" rel="next">Next →</a>{% endif %}
+      </nav>
+      {% endif %}
+      <aside class="jobs-tools" aria-label="More job records">
+        {% if selected %}<a href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>{% endif %}
+        <a href="/?page=jobs">Detailed HQ job list <span aria-hidden="true">→</span></a>
+      </aside>
+    </main>
+  </div>
+  {% set hq_mobile_section='jobs' %}{% include '_hq_mobile_nav.html' %}
+</body>
+</html>

@@ -1,10 +1,13 @@
 """Synthetic end-to-end tests for private, durable HQ native work."""
 import os
+import re
 import tempfile
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from app import app
@@ -43,6 +46,73 @@ class NativeWorkTests(unittest.TestCase):
             "notes": "Synthetic bonnet repaint", "preferred_date": "",
             "preferred_time": "",
         }
+
+    def test_job_directory_creation_prefill_and_return_after_save(self):
+        self.login()
+        with app.app_context():
+            original = native_work_record(create_native_work(dict(self.payload, kind="job")))
+        customer, vehicle = original["customer_id"], original["vehicle_id"]
+
+        def from_group(query):
+            response = self.client.get("/hq/jobs", query_string=query)
+            self.assertEqual(response.status_code, 200)
+            target = unescape(re.search(r'class="jobs-btn jobs-primary" href="([^"]+)"',
+                                        response.get_data(as_text=True))[1])
+            return target, parse_qs(urlsplit(target).query)
+
+        for group, key in (("customer", customer), ("vehicle", vehicle), ("status", "draft"), ("customer", "")):
+            target, args = from_group({"group_by": group, "selected": key})
+            self.assertEqual(args["kind"], ["job"])
+            self.assertEqual(args.get("customer_id"), [customer] if key and group != "status" else None)
+            self.assertEqual(args.get("vehicle_id"), [vehicle] if group == "vehicle" else None)
+            self.assertEqual(self.client.get(target).status_code, 200)
+
+        origin = dict(group_by="vehicle", selected=vehicle, q="AB22", status="draft", from_page="2")
+        target, args = from_group(origin)
+        back = args["return_to"][0]
+        self.assertEqual(parse_qs(urlsplit(back).query), {k: [v] for k, v in origin.items()})
+        form = self.client.get(target).get_data(as_text=True)
+        self.assertIn('value="job" selected', form)
+        self.assertIn(f'value="{customer}" selected', form)
+        self.assertIn(f'data-customer="{customer}" value="{vehicle}" selected', form)
+        self.assertIn(f'href="{back}">← Back to grouped jobs', unescape(form))
+
+        submit = unescape(re.search(r'<form class="panel" method="post" action="([^"]+)"', form)[1])
+        operation = re.search(r'name="operation_id" value="([^"]+)"', form)[1]
+        data = dict(operation_id=operation, csrf="test-csrf", kind="job", customer_id=customer,
+                    vehicle_id=vehicle, customer_tier="retail", service="Bodywork & Paint")
+        invalid = self.client.post(submit, data=dict(data, service=""))
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn(f'href="{back}">← Back to grouped jobs', unescape(invalid.get_data(as_text=True)))
+
+        saved = self.client.post(submit, data=data)
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(parse_qs(urlsplit(saved.location).query)["return_to"], [back])
+        record = native_work_record(urlsplit(saved.location).path.split("/")[-2])
+        self.assertEqual((record["kind"], record["customer_id"], record["vehicle_id"]),
+                         ("job", customer, vehicle))
+        edit = self.client.get(saved.location)
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn(f'href="{back}">← Back to grouped jobs', unescape(edit.get_data(as_text=True)))
+
+    def test_job_vehicle_prefill_requires_exact_customer_and_internal_return(self):
+        self.login()
+        with app.app_context():
+            first = native_work_record(create_native_work(self.payload))
+            other = dict(self.payload, operation_id=uuid.uuid4().hex, email="second@example.invalid", phone="", registration="OTHER")
+            second = native_work_record(create_native_work(other))
+        for customer, vehicle in ((first["customer_id"], "bad"),
+                                  (first["customer_id"], uuid.uuid4().hex),
+                                  (second["customer_id"], first["vehicle_id"]),
+                                  ("", first["vehicle_id"])):
+            with self.subTest(customer=customer, vehicle=vehicle):
+                resp = self.client.get("/hq/work/new", query_string=dict(customer_id=customer, vehicle_id=vehicle))
+                self.assertEqual(resp.status_code, 404)
+        for target in ("https://example.invalid/", "//example.invalid", "/hq/jobs/other", "/hq/jobs-extra"):
+            form = self.client.get("/hq/work/new", query_string={"return_to": target})
+            self.assertEqual(form.status_code, 200)
+            self.assertNotIn(b"Back to grouped jobs", form.data)
+            self.assertIn(b"Back to HQ job cards", form.data)
 
     def login(self):
         with self.client.session_transaction() as sess, auth_db() as db:

@@ -537,6 +537,59 @@ class PersistentTimerTests(unittest.TestCase):
         self.assertEqual(time_ledger_snapshot(self.job)["entry_count"], 0)
         self.assertEqual(history(self.job)["sessions"][0]["state"], "discarded")
 
+    def test_stopped_timer_opens_save_form_first_and_receipt_is_job_scoped(self):
+        client = app.test_client()
+        with client.session_transaction() as session, auth_db() as db:
+            session.update(hq_sid=issue_session(db, "owner"), google_sub="owner", csrf="test")
+        url = "/hq/work/" + self.job
+        self.command("start", allowance="90")
+        session_id = snapshot(self.job)["id"]
+        self.now.return_value += 7920   # 2h 12m of work
+        stopped = client.post(url + "/timer", data={"action": "finish", "timer_revision": 0,
+            "timer_session": session_id, "operation_id": uuid.uuid4().hex, "csrf": "test"})
+        self.assertTrue(stopped.location.endswith("/time#timerReview"))
+        page = client.get(stopped.location).get_data(as_text=True)
+        self.assertLess(page.index('id="timeEntryForm"'), page.index('id="serverTimer"'))
+        self.assertLess(page.index("Save hours to this job"), page.index("Discard this session"))
+        self.assertIn("2h 12m", page)
+        self.assertEqual(time_ledger_snapshot(self.job)["minutes_total"], 0)
+        fields = dict(csrf="test", operation_id=session_id, minutes="132", stage="repair",
+                      hourly_cost_pounds="18.00", revision="0")
+        saved = client.post(url + "/time", data=fields)
+        replay = client.post(url + "/time", data=fields)
+        self.assertEqual(saved.location, replay.location)
+        self.assertTrue(saved.location.endswith("#savedTime"))
+        receipt = client.get(saved.location).get_data(as_text=True)
+        self.assertIn("Saved 2h 12m", receipt)
+        self.assertIn("£39.60 internal labour for this entry", receipt)
+        self.assertIn(url + "/costs#actual-time-costs", receipt)
+        self.assertIn('data-saved-operation="'+session_id+'"', receipt)
+        second_job = create_test_job()
+        foreign_receipt = client.get(saved.location.replace(self.job, second_job)).get_data(as_text=True)
+        self.assertNotIn('id="savedTime"', foreign_receipt)
+        self.assertNotIn("£39.60", foreign_receipt)
+        entry_id = time_ledger_snapshot(self.job)["entries"][0]["entry_id"]
+        void_work_time(self.job, entry_id, 1, "owner")
+        self.assertNotIn(b'id="savedTime"', client.get(saved.location).data)
+
+    def test_missing_rates_view_finds_old_entries_and_preserves_all_job_totals(self):
+        missing = append_work_time(self.job, {"operation_id": uuid.uuid4().hex, "minutes": "15",
+            "stage":"repair", "hourly_cost_pence":""}, 0, "owner")
+        for revision in range(1, 102):
+            append_work_time(self.job, {"operation_id": uuid.uuid4().hex, "minutes":"2",
+                "stage":"repair", "hourly_cost_pence":"1200"}, revision, "owner")
+        filtered = time_ledger_snapshot(self.job, missing_rates=True)
+        self.assertEqual([row["entry_id"] for row in filtered["entries"]], [missing])
+        self.assertEqual((filtered["entry_count"], filtered["minutes_total"]), (102, 217))
+        client = app.test_client()
+        with client.session_transaction() as session, auth_db() as db:
+            session.update(hq_sid=issue_session(db, "owner"), google_sub="owner", csrf="test")
+        url = "/hq/work/" + self.job + "/time"
+        rendered = client.get(url+"?rates=missing").get_data(as_text=True)
+        self.assertIn('id="timeHistory" open', rendered)
+        self.assertIn(url+"/"+missing+"/rate?rates=missing", rendered)
+        self.assertIn("Correct internal hourly cost (keep minutes)", rendered)
+
     def test_timer_review_pounds_rate_posts_exact_pence_and_legacy_replay(self):
         self.command("start")
         sid = snapshot(self.job)["id"]
@@ -1293,7 +1346,7 @@ class PersistentTimerTests(unittest.TestCase):
             s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
         page=client.get('/hq/work/'+self.job+'/labour-breakdown')
         self.assertEqual(page.status_code,200)
-        self.assertIn(b'Saved actual working time: Not recorded',page.data)
+        self.assertIn(b'<dt>Saved actual working time</dt><dd>Not recorded</dd>',page.data)
         self.assertIn(b'Unknown until actual time and customer rate are recorded',page.data)
 
     def test_customer_labour_valuation_uses_job_rate_not_internal_cost_and_private_pdf(self):
@@ -1318,6 +1371,8 @@ class PersistentTimerTests(unittest.TestCase):
         pdf=client.get('/hq/work/'+self.job+'/labour-breakdown?format=pdf')
         self.assertEqual(pdf.status_code,200);self.assertTrue(pdf.data.startswith(b'%PDF-'))
         self.assertIn('no-store',pdf.headers['Cache-Control'])
+        self.assertIn(b'/Subtype /Image', pdf.data)
+        self.assertIn(('HQ-' + self.job.upper()).encode(), html.data)
 
         before_price=time_ledger_snapshot(self.job)['price_pence']
         form={'csrf':'test','revision':str(time_ledger_snapshot(self.job)['revision']),

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Service Enquiries · Tommy Tints HQ</title><link rel="stylesheet" href="/static/commerce.css"></head><body><main>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Service Enquiries · Tommy Tints HQ</title><link rel="stylesheet" href="/static/commerce.css"><link rel="stylesheet" href="/static/hq-mobile-nav.css"></head><body><main>
 <p><a href="/">← HQ dashboard</a> · <a href="/hq/services">Edit service tariffs</a> · <a href="/hq/shop/enquiries">Product enquiries</a></p>
 <h1>Customer service quote inbox</h1>
 <p>Requests use canonical HQ customer and vehicle IDs. Customer-selected tiers are unverified. Owner tariffs shown here are submission-time snapshots, not a guaranteed price; check vehicle, scope, current costs and entitlement before approving. After reviewing a price, explicitly create a native HQ quote linked to the existing customer and vehicle. The owner must then separately approve it as a job. Nothing here reserves an appointment, sends messages, collects payment or writes to Google Sheets.</p>
@@ -37,4 +37,4 @@
 <button type="submit">Save owner review</button></form>
 {% else %}<p>Final decision; audit preserved.</p>{% endif %}
 </article>{% else %}<p>No service enquiries received yet.</p>{% endfor %}
-</main></body></html>
+</main>{% set hq_mobile_section='more' %}{% include '_hq_mobile_nav.html' %}</body></html>

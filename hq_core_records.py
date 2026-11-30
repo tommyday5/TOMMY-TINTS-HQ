@@ -1,5 +1,6 @@
 """Durable internal customer, vehicle and work records. No external integrations."""
 import json
+import re
 import sqlite3
 import uuid
 from hq_job_sync import enqueue as enqueue_sheet_sync
@@ -113,87 +114,115 @@ def list_work_records(limit=100):
 
 
 
-def search_work_records(query="", kind="", status="", limit=25, offset=0, archived=False, match_all_terms=False):
-    """Search all linked internal work records, with bounded stable pagination.
-
-    This is read-only and deliberately does not consult external Sheets, Square,
-    bank accounts, or customer messages. Caller must enforce owner access.
-    """
+def work_search_source(db, query="", kind="", status="", archived=False,
+                       match_all_terms=False, *, customer_id=None, record_id=None, vehicle_id=None,
+                       exclude_cancelled=False, exact_job_refs=False):
+    """Build the shared, one-row-per-work-record source for owner searches."""
     if not isinstance(query, str) or len(query) > 80:
         raise ValueError("Search must be at most 80 characters")
-    if kind not in ("", "job", "quote") or not isinstance(kind, str):
+    if kind not in ("", "job", "quote"):
         raise ValueError("Invalid work type")
     if not isinstance(status, str) or (status and status not in WORK_TRANSITIONS):
         raise ValueError("Invalid work status")
-    if type(limit) is not int or not 1 <= limit <= 50:
-        raise ValueError("Page size must be between 1 and 50")
-    if type(offset) is not int or not 0 <= offset <= 100000:
-        raise ValueError("Invalid page offset")
-    if type(archived) is not bool:
-        raise ValueError("Invalid archive filter")
-
+    if type(archived) is not bool or type(exclude_cancelled) is not bool:
+        raise ValueError("Invalid work scope")
     if type(match_all_terms) is not bool:
         raise ValueError("Invalid search mode")
 
-    where, args = [], []
-    where.append(("EXISTS" if archived else "NOT EXISTS") +
-        " (SELECT 1 FROM hq_work_archive_state a WHERE a.work_id=w.id AND a.is_archived=1)")
-    term = query.strip()
-    if term and not match_all_terms:
-        # instr treats % and _ literally, unlike unescaped SQL LIKE patterns.
-        columns = ("c.name", "c.email", "c.phone", "v.registration",
-                   "v.make", "v.model", "w.service")
-        text_predicate = " OR ".join(
-            f"instr(lower({col}), lower(?)) > 0" for col in columns
-        )
-        where.append("(" + text_predicate + ")")
-        args.extend([term] * len(columns))
+    joins = """ FROM hq_work_records w
+        JOIN hq_customers c ON c.id=w.customer_id
+        JOIN hq_vehicles v ON v.id=w.vehicle_id
+        LEFT JOIN customer_request_drafts d ON d.request_id=w.source_request_id"""
+    # Imported references are unique by work_id. Older databases can have no
+    # import table at all. Notes and source IDs do not establish a J reference.
+    reference_column = "NULL"
+    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                     AND name='hq_historical_created_work'""").fetchone():
+        joins += """ LEFT JOIN hq_historical_created_work h
+                     ON h.work_id=w.id AND h.reversed_at IS NULL"""
+        reference_column = "h.job_ref"
+
+    archive_check = "EXISTS" if archived else "NOT EXISTS"
+    where = [archive_check + """ (SELECT 1 FROM hq_work_archive_state a
+                                   WHERE a.work_id=w.id AND a.is_archived=1)"""]
+    args = []
+    for column, value in (("w.customer_id", customer_id), ("w.id", record_id), ("w.vehicle_id", vehicle_id)):
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError("Invalid HQ record reference")
+        where.append(column + "=?")
+        args.append(value)
     if kind:
         where.append("w.kind=?")
         args.append(kind)
     if status:
         where.append("w.status=?")
         args.append(status)
-    joins = """ FROM hq_work_records w
-        JOIN hq_customers c ON c.id=w.customer_id
-        JOIN hq_vehicles v ON v.id=w.vehicle_id
-            LEFT JOIN customer_request_drafts d ON d.request_id=w.source_request_id"""
+    if exclude_cancelled:
+        where.append("w.status != 'cancelled'")
+
+    term = query.strip()
+    tokens = term.split() if match_all_terms else [term]
+    if not term:
+        tokens = []
+    columns = ["c.name", "c.email", "c.phone", "v.registration", "v.make", "v.model", "w.service"]
+    if match_all_terms:
+        columns += ["w.notes", "w.id", "replace(v.registration,' ','')"]
+    for token in tokens:
+        if exact_job_refs and re.fullmatch(r"J[0-9]{4,8}", token, re.IGNORECASE):
+            where.append(reference_column + "=? COLLATE NOCASE")
+            args.append(token)
+        else:
+            # instr treats % and _ literally. Every token must match this row.
+            parts = [f"instr(lower({col}), lower(?)) > 0" for col in columns]
+            args.extend([token] * len(columns))
+            if re.fullmatch(r"HQ-[0-9a-f]{32}", token, re.IGNORECASE):
+                parts.append("w.id=?")
+                args.append(token[3:].lower())
+            if reference_column != "NULL":
+                parts.append(reference_column + "=? COLLATE NOCASE")
+                args.append(token)
+            where.append("(" + " OR ".join(parts) + ")")
+    return joins + " WHERE " + " AND ".join(where), args, reference_column
+
+
+def search_work_records(query="", kind="", status="", limit=25, offset=0, archived=False,
+                        match_all_terms=False, *, customer_id=None, record_id=None,
+                        exclude_cancelled=False):
+    """Search all linked internal work records, with bounded stable pagination."""
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("Page size must be between 1 and 50")
+    if type(offset) is not int or not 0 <= offset <= 100000:
+        raise ValueError("Invalid page offset")
     with connect() as db:
         _schema(db)
-        # Both queries use the same read transaction for a consistent count/page.
         db.execute("BEGIN")
-        # Imported J references are immutable provenance, independent of notes.
-        # Older databases need not have created the migration table yet.
-        has_history = bool(term and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_historical_created_work'").fetchone())
-        if term and not match_all_terms and has_history:
-            where[1] = "(" + text_predicate + " OR EXISTS (SELECT 1 FROM hq_historical_created_work h WHERE h.work_id=w.id AND h.job_ref=? COLLATE NOCASE))"
-            args.insert(len(columns), term)
-        if term and match_all_terms:
-            # Every token must match this SAME canonical record. Keep wildcard
-            # characters literal; no external lookup or fuzzy identity linking.
-            columns = ("c.name", "c.email", "c.phone", "v.registration",
-                       "v.make", "v.model", "w.service", "w.notes", "w.id")
-            for token in term.split():
-                parts = [f"instr(lower({col}), lower(?)) > 0" for col in columns]
-                values = [token] * len(columns)
-                parts.append("instr(lower(replace(v.registration,' ','')), lower(?)) > 0")
-                values.append(token)
-                if has_history:
-                    parts.append("EXISTS (SELECT 1 FROM hq_historical_created_work h WHERE h.work_id=w.id AND h.job_ref=? COLLATE NOCASE)")
-                    values.append(token)
-                where.append("(" + " OR ".join(parts) + ")")
-                args.extend(values)
-        predicate = " WHERE " + " AND ".join(where) if where else ""
-        total = db.execute("SELECT COUNT(*)" + joins + predicate, args).fetchone()[0]
+        source, args, ref = work_search_source(
+            db, query, kind, status, archived, match_all_terms,
+            customer_id=customer_id, record_id=record_id, exclude_cancelled=exclude_cancelled)
+        total = db.execute("SELECT COUNT(*)" + source, args).fetchone()[0]
         rows = db.execute("""SELECT w.id,w.source_request_id,w.kind,w.service,
             w.notes,w.preferred_date,w.preferred_time,w.status,
             w.price_pence,w.deposit_pence,w.revision,w.created_at,w.customer_id,
-            d.draft_type AS original_draft_kind,c.name,c.email,c.phone,v.make,v.model,v.model_year,v.registration"""
-            + joins + predicate + " ORDER BY w.created_at DESC,w.id DESC LIMIT ? OFFSET ?",
+            d.draft_type AS original_draft_kind,c.name,c.email,c.phone,v.make,v.model,v.model_year,v.registration,"""
+            + ref + " AS job_ref" + source + " ORDER BY w.created_at DESC,w.id DESC LIMIT ? OFFSET ?",
             [*args, limit, offset]).fetchall()
     records = [dict(row) for row in rows]
     return {"records": records, "total": total, "limit": limit,
             "offset": offset, "has_more": offset + len(records) < total}
+
+
+def customer_job_reference(db, work_id):
+    """A verified worksheet reference, or the full native identifier for this job."""
+    has_imports = db.execute("""SELECT 1 FROM sqlite_master
+                                WHERE type='table' AND name='hq_historical_created_work'""").fetchone()
+    if has_imports:
+        row = db.execute("""SELECT job_ref FROM hq_historical_created_work
+                            WHERE work_id=? AND reversed_at IS NULL""", (work_id,)).fetchone()
+        if row:
+            return row["job_ref"]
+    return "HQ-" + work_id.upper()
 
 
 def read_work_record(record_id):

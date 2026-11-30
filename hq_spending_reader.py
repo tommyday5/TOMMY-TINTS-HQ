@@ -30,7 +30,8 @@ def _label(raw, fallback=""):
 
 
 def _category(row):
-    return _label(row.get("legacy_category")) or _label(row.get("category"), "Unclassified")
+    return (_label(row.get("reader_category")) or _label(row.get("legacy_category"))
+            or _label(row.get("category"), "Unclassified"))
 
 
 def _previous_month(first):
@@ -143,7 +144,33 @@ def _review(category, payee, previously_seen):
                 previous_pence=payee["previous_pence"], baseline=baseline, reason=reason, action=action)
 
 
-def build_spending_report(entries, start, end, *, mode=None):
+def _source_bill_payments(debits):
+    """Keep originally labelled bills discoverable among the selected non-pot debits."""
+    payments = {}
+    total = count = 0
+    reclassified = False
+    for row in debits:
+        if not any(_label(row.get(key)).casefold() == "bills" for key in ("category", "legacy_category")):
+            continue
+        current = _category(row)
+        classified = current.casefold() != "bills"
+        reclassified |= classified
+        purpose = current if classified else _label(row.get("bill_detail"))
+        basis = ("HQ category" if row.get("reader_category") else "workbook override") if classified else "workbook label"
+        payee = _label(row.get("name"), UNKNOWN_PAYEE)
+        key = (payee.casefold(), purpose.casefold(), basis)
+        item = payments.setdefault(key, dict(name=payee, purpose=purpose, basis=basis, pence=0, count=0, last_day=row["day"]))
+        item["count"] += 1
+        item["pence"] -= row["pence"]
+        item["last_day"], item["name"], item["purpose"] = max(
+            (item["last_day"], item["name"], item["purpose"]), (row["day"], payee, purpose))
+        total -= row["pence"]
+        count += 1
+    return dict(count=count, pence=total, reclassified=reclassified,
+                payees=sorted(payments.values(), key=lambda x: (-x["pence"], x["name"].casefold(), x["purpose"].casefold())))
+
+
+def build_spending_report(entries, start, end, *, mode=None, allow_reviews=True):
     """Group gross debits for an inclusive period. Input is get_source()['entries'].
 
     First/last observed source dates are a comparison guard, not a continuous
@@ -221,7 +248,7 @@ def build_spending_report(entries, start, end, *, mode=None):
             previous_totals[key] -= row["pence"]
         if history_start <= day <= end and payee != UNKNOWN_PAYEE:
             recent[payee_key].append(row)
-            if day < start and method.casefold() in REVIEW_METHODS:
+            if day < start and not row.get("hold_review") and method.casefold() in REVIEW_METHODS:
                 seen_before.add(key)
 
     available = bool(observed_current and observed_previous and first <= previous_start and last >= end)
@@ -279,14 +306,17 @@ def build_spending_report(entries, start, end, *, mode=None):
             payment_types=sorted({_label(row.get("kind"), "Method not supplied") for row in rows}),
             months_seen=months, pattern=pattern, bill_detail=bill_detail or None, baseline=baseline,
             transactions=[dict(day=row["day"], pence=-row["pence"],
-                               kind=_label(row.get("kind"), "Method not supplied"))
+                               kind=_label(row.get("kind"), "Method not supplied"),
+                               **({"ref": row["ref"]} if row.get("ref") else {}))
                           for row in rows[:TRANSACTION_PREVIEW]],
             omitted_count=max(0, len(rows) - TRANSACTION_PREVIEW),
             related_credit_count=credit["count"], related_credit_pence=credit["pence"],
         )
         # A software/meal tag on one purchase shouldn't turn an unrelated
         # purchase at the same merchant into evidence of repeated use.
-        review = _review(category, payee, key in seen_before)
+        review = None
+        if allow_reviews and not any(row.get("hold_review") for row in rows):
+            review = _review(category, payee, key in seen_before)
         payee["review"] = review["action"] if review else None
         if review:
             candidates.append(review)
@@ -325,7 +355,8 @@ def build_spending_report(entries, start, end, *, mode=None):
     return dict(
         total_pence=sum(group["pence"] for group in groups), count=sum(group["count"] for group in groups),
         previous_pence=sum(previous_totals.values()) if available else None,
-        categories=groups, review_items=review_items,
+        categories=groups, source_bills=_source_bill_payments(row for rows in selected.values() for row in rows),
+        review_items=review_items,
         ai_facts=ai_facts,
         comparison=dict(start=previous_start, end=previous_end, available=available),
         coverage=dict(first_day=first, last_day=last, observed_in_period=observed_in_period,

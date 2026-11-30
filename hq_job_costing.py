@@ -6,7 +6,7 @@ returned. This module never updates prices, jobs, invoices or bookings.
 """
 from decimal import Decimal, InvalidOperation
 
-from hq_core_records import read_work_record
+from hq_work_cost_overview import cost_overview_snapshot
 from job_material_store import read_log
 from job_profitability import profitability
 
@@ -23,13 +23,14 @@ def costing_snapshot(owner, record_id):
     """Return a bounded internal profitability view; fail closed on missing data."""
     if not isinstance(owner, str) or not owner:
         raise ValueError("Owner identity missing")
-    record = read_work_record(record_id)  # validates identifier and existence
+    record = cost_overview_snapshot(record_id)
     log = read_log(owner, record_id)
     payload = log["data"]
     approved = record["status"] in APPROVED_STATUSES
     price_pence = record["price_pence"]
     snapshot = {
         "id": record_id,
+        "actual_time_costs": record["actual_time_costs"],
         "status": record["status"],
         "price_pence": price_pence,
         "price_source": "internal_hq_work_record",

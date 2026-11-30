@@ -41,6 +41,39 @@ class JobCardPaginationTests(unittest.TestCase):
         self.assertNotIn('const {records}=await assistantTaskApi("/api/hq/work-records")',html)
         self.assertIn('expected_revision:job.revision',html)
 
+    def test_open_one_job_uses_exact_id_and_keeps_all_other_jobs_out(self):
+        selected = create_test_job()
+        create_test_job()
+        self.sign_in()
+        url = "/api/hq/work-records/search"
+        result = self.client.get(url, query_string={"kind": "job", "record_id": selected})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual([row["id"] for row in result.json["records"]], [selected])
+        for malformed in ("", selected[:8], selected + "%"):
+            self.assertEqual(self.client.get(url, query_string={"record_id": malformed}).status_code, 400)
+        missing = self.client.get(url, query_string={"kind": "job", "record_id": "f"*32})
+        self.assertEqual(missing.json["records"], [])
+
+    def test_focused_card_returns_to_its_original_filtered_group(self):
+        from flask import url_for
+        from html import escape
+        from urllib.parse import urlencode
+
+        job = create_test_job()
+        self.sign_in()
+        record = self.client.get("/api/hq/work-records/search", query_string={"record_id": job}).json["records"][0]
+        group = "/hq/jobs?" + urlencode({"group_by": "customer", "q": "TEST-ONLY",
+                                          "selected": record["customer_id"], "from_page": "1"})
+        directory = self.client.get(group)
+        with app.test_request_context():
+            card = url_for("home", page="jobs", job_id=job, return_to=group)
+        self.assertIn(escape(card), directory.get_data(as_text=True))
+        page = self.client.get(card).get_data(as_text=True)
+        self.assertIn('href="' + escape(group) + '">‹ Back to job group', page)
+        bad = self.client.get("/", query_string={"page": "jobs", "job_id": job,
+                                                  "return_to": "https://example.invalid"}).get_data(as_text=True)
+        self.assertIn('href="/hq/jobs">‹ Back to grouped jobs', bad)
+
     def test_job_cards_can_page_past_100_and_exclude_quotes(self):
         for _ in range(27):
             create_test_job()

@@ -90,3 +90,13 @@ class AssistantSpendingTests(unittest.TestCase):
             self.assertIn("Workshop Utilities", history()[-1]["content"])
             provider.assert_not_called()
             refresh.assert_not_called()
+
+    def test_unread_workbook_overrides_hold_cutback_advice(self):
+        self.save_snapshot()
+        with sqlite3.connect(self.path) as db:
+            snapshot = json.loads(db.execute("SELECT data FROM finance_live_source_snapshot").fetchone()[0])
+            snapshot['legacy_labels_available'] = False
+            db.execute("UPDATE finance_live_source_snapshot SET data=?", (json.dumps(snapshot),))
+        reply = answer("What can I cut back on?")["reply"]
+        self.assertIn("refresh the workbook category overrides", reply)
+        self.assertNotIn("Synthetic app", reply)

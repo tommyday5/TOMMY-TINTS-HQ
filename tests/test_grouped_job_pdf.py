@@ -32,6 +32,89 @@ class GroupedJobPDFTests(unittest.TestCase):
     def token(self,response):
         import re
         return re.search(rb'name="preview" value="([^"]+)"',response.data)[1].decode()
+    def inline_link(self, *ids):
+        result = self.client.post('/hq/jobs/breakdown', data={
+            'csrf': 'test', 'action': 'preview_file', 'jobs': list(ids),
+        })
+        self.assertEqual(result.status_code, 303)
+        return result.headers['Location']
+
+    def test_mobile_preview_redirects_to_private_inline_get_with_matching_range_and_download(self):
+        selection = self.inline_link(self.job, self.second)
+        self.assertNotIn(self.job, selection)
+        self.assertNotIn(self.second, selection)
+        viewed = self.client.get(selection)
+        self.assertEqual(viewed.status_code, 200)
+        self.assertEqual(viewed.mimetype, 'application/pdf')
+        self.assertTrue(viewed.data.startswith(b'%PDF-'))
+        self.assertTrue(viewed.headers['Content-Disposition'].startswith('inline;'))
+        self.assertIn('no-store', viewed.headers['Cache-Control'])
+        head = self.client.head(selection)
+        self.assertEqual(head.data, b'')
+        self.assertEqual(head.content_length, len(viewed.data))
+        part = self.client.get(selection, headers={'Range': 'bytes=1031-1110'})
+        self.assertEqual(part.status_code, 206)
+        self.assertEqual(part.headers['Content-Range'], f'bytes 1031-1110/{len(viewed.data)}')
+        self.assertEqual(part.data, viewed.data[1031:1111])
+        self.assertIn('no-store', part.headers['Cache-Control'])
+        downloaded = self.client.get(selection + '?download=1')
+        self.assertTrue(downloaded.headers['Content-Disposition'].startswith('attachment;'))
+        self.assertEqual(downloaded.data, viewed.data)
+
+    def test_mobile_preview_requires_selection_actor_fresh_ticket_and_unchanged_jobs(self):
+        import time
+        empty = self.client.post('/hq/jobs/breakdown', data={'csrf': 'test', 'action': 'preview_file'})
+        self.assertIn(b'Select between 1 and 20', empty.data)
+        selection = self.inline_link(self.job)
+        guest = app.test_client()
+        self.assertEqual(guest.get(selection).status_code, 302)
+        with guest.session_transaction() as signed, auth_db() as db:
+            signed.update(hq_sid=issue_session(db, 'owner'), google_sub='owner', csrf='test')
+        self.assertEqual(guest.get(selection).status_code, 403)
+        corrupted = selection.replace('/preview/', '/preview/X', 1)
+        self.assertEqual(self.client.get(corrupted).status_code, 410)
+        with patch('time.time', return_value=int(time.time()) + 901):
+            self.assertEqual(self.client.get(selection).status_code, 410)
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (self.job,))
+        self.assertEqual(self.client.get(selection).status_code, 409)
+        self.client.post('/logout', data={'csrf': 'test'})
+        self.assertEqual(self.client.get(selection).status_code, 302)
+
+    def test_review_offers_native_preview_and_download_with_javascript_disabled(self):
+        import re
+        from hq_core_records import read_work_record
+        before = read_work_record(self.job)['revision']
+        review = self.preview([self.job])
+        links = re.findall(rb'href="([^"]+/preview/[^"]+)"', review.data)
+        self.assertEqual(len(links), 2)
+        inline, download = (link.decode() for link in links)
+        self.assertEqual(download, inline + '?download=1')
+        self.assertEqual(self.client.get(inline).mimetype, 'application/pdf')
+        self.assertTrue(self.client.get(download).headers['Content-Disposition'].startswith('attachment;'))
+        self.assertEqual(read_work_record(self.job)['revision'], before)
+
+    def test_single_labour_preview_supports_draft_and_saved_hours_without_customer_rate(self):
+        path = '/hq/work/' + self.second + '/labour-breakdown'
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='draft' WHERE id=?", (self.second,))
+        draft = self.client.get(path + '?format=preview')
+        self.assertEqual(draft.status_code, 200)
+        self.assertTrue(draft.headers['Content-Disposition'].startswith('inline;'))
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='approved' WHERE id=?", (self.second,))
+        append_work_time(self.second, {'operation_id': uuid.uuid4().hex, 'minutes': '75',
+                         'stage': 'repair', 'hourly_cost_pence': '2400', 'note': 'private'}, 0, 'owner')
+        html = self.client.get(path)
+        self.assertIn(b'1 hour 15 minutes', html.data)
+        self.assertIn(b'Not configured on this job', html.data)
+        self.assertIn(b'href="?format=preview"', html.data)
+        viewed = self.client.get(path + '?format=preview')
+        downloaded = self.client.get(path + '?format=pdf')
+        self.assertTrue(viewed.data.startswith(b'%PDF-'))
+        self.assertEqual(downloaded.data, viewed.data)
+        self.assertTrue(downloaded.headers['Content-Disposition'].startswith('attachment;'))
+
     def test_preview_customer_rates_material_opt_in_and_no_private_notes(self):
         append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'343','stage':'repair','hourly_cost_pence':'1234'},0,'owner')
         r=self.preview(materials=True);self.assertEqual(r.status_code,200)
@@ -101,6 +184,40 @@ class GroupedJobPDFTests(unittest.TestCase):
         output=pdf_bytes(rows,True,'Synthetic layout check')
         self.assertTrue(output.getvalue().startswith(b'%PDF-'))
 
+    def test_downloaded_pages_draw_the_shield_and_only_customer_values(self):
+        from reportlab.pdfgen.canvas import Canvas
+
+        append_work_time(self.job, {"operation_id": uuid.uuid4().hex, "minutes": "343",
+                                     "stage": "repair", "hourly_cost_pence": "1234"}, 0, "owner")
+        snapshot = grouped_snapshot([self.job], False)[0]
+        rows = [dict(snapshot, reference=f"J{number:04d}") for number in range(1, 9)]
+        pages = []
+        show_page = Canvas.showPage
+
+        def capture_page(canvas):
+            pages.append(canvas.getCurrentPageContent())
+            return show_page(canvas)
+
+        with patch.object(Canvas, "showPage", capture_page):
+            pdf = pdf_bytes(rows, False, "30 November 2026").read()
+        self.assertIn(b"/Subtype /Image", pdf)
+        self.assertIn(b"/FontFile2", pdf)
+        self.assertGreater(len(pages), 1)
+        for number, page in enumerate(pages, 1):
+            self.assertIn("(TOMMY TINTS LTD)", page)
+            self.assertIn("(Work breakdown)", page)
+            self.assertIn(f"(Page {number})", page)
+            self.assertRegex(page, r"/FormXob\.[0-9a-f]+ Do")
+        document = "\n".join(pages)
+        for row in rows:
+            self.assertEqual(document.count(row["reference"]), 1)
+        self.assertIn("5h 43m", document)
+        self.assertIn("400.17", document)
+        self.assertIn("550.00", document)
+        self.assertNotIn("12.34", document)
+        self.assertNotIn("PRIVATE SECRET", document)
+        self.assertNotIn("Recorded material cost", document)
+
     def test_material_unknowns_and_expired_preview_do_not_become_zero(self):
         append_work_material(self.job,{'operation_id':uuid.uuid4().hex,'material_name':'Synthetic clearcoat','quantity':'100','unit':'ml','actual_cost_pence':'2500'},0,'owner')
         self.assertEqual(grouped_snapshot([self.job],True)[0]['actual_materials'],2500)
@@ -113,3 +230,75 @@ class GroupedJobPDFTests(unittest.TestCase):
             sign.return_value.loads.side_effect=SignatureExpired('expired')
             r=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token})
         self.assertNotEqual(r.mimetype,'application/pdf');self.assertIn(b'expired',r.data)
+
+    def test_exact_customer_scope_and_eligibility(self):
+        other = create_test_job()  # Same display name, distinct customer record.
+        cancelled = create_test_job()
+        archived = create_test_job()
+        with connect() as db:
+            customer = db.execute('SELECT customer_id FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0]
+            db.execute("UPDATE hq_work_records SET customer_id=?,status='cancelled' WHERE id=?", (customer, cancelled))
+            db.execute('UPDATE hq_work_records SET customer_id=? WHERE id=?', (customer, archived))
+            db.execute('INSERT INTO hq_work_archive_state(work_id,is_archived) VALUES(?,1)', (archived,))
+        url = '/hq/jobs/breakdown?customer_id=' + customer
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'2 matching jobs', response.data)
+        self.assertIn(b'data-hq-section="jobs" aria-current="page"', response.data)
+        self.assertIn(('/hq/jobs?group_by=customer&amp;selected=' + customer).encode(), response.data)
+        self.assertEqual(self.client.get('/hq/jobs?group_by=customer&selected=' + customer).status_code, 200)
+        for work in (self.job, self.second):
+            self.assertIn(('name="jobs" value="' + work + '"').encode(), response.data)
+        for work in (cancelled, archived, other):
+            self.assertNotIn(work.encode(), response.data)
+        self.assertEqual(self.client.get('/hq/jobs/breakdown?customer_id=bad').status_code, 400)
+        self.assertEqual(self.client.get('/hq/jobs/breakdown?customer_id=' + 'f' * 32).status_code, 404)
+        crafted = self.client.post(url, data={'csrf': 'test', 'jobs': other})
+        self.assertNotIn(b'name="preview"', crafted.data)
+        self.assertIn(b'one customer', crafted.data)
+        preview = self.client.post(url, data={'csrf': 'test', 'jobs': self.job})
+        download = {'csrf': 'test', 'action': 'pdf', 'preview': self.token(preview)}
+        self.assertEqual(self.client.post('/hq/jobs/breakdown', data=download).status_code, 403)
+        result = self.client.post(url, data=download)
+        self.assertEqual(result.mimetype, 'application/pdf')
+        result.close()
+
+    @patch('hq_grouped_job_pdf.PICKER_PAGE_SIZE', 1)
+    def test_selection_follows_paging_and_search_without_browser_storage(self):
+        # Force stable page order and two different search terms for one customer.
+        with connect() as db:
+            customer = db.execute('SELECT customer_id FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0]
+            db.execute("UPDATE hq_work_records SET created_at='2025-01-02',service='Bonnet' WHERE id=?", (self.job,))
+            db.execute("UPDATE hq_work_records SET created_at='2025-01-01',service='Roof' WHERE id=?", (self.second,))
+        url = '/hq/jobs/breakdown?customer_id=' + customer
+        first = self.client.get(url)
+        self.assertIn(self.job.encode(), first.data)
+        self.assertNotIn(self.second.encode(), first.data)
+        form = dict(csrf='test', action='next', q='', offset='0', jobs=self.job, materials='yes')
+        second = self.client.post(url, data=form)
+        carried = '<input type="hidden" name="jobs" value="' + self.job + '">'
+        self.assertIn(carried.encode(), second.data)
+        self.assertIn(('type="checkbox" name="jobs" value="' + self.second + '"').encode(), second.data)
+        self.assertIn(b'name="offset" value="1"', second.data)
+        self.assertIn(b'name="materials" value="yes" checked', second.data)
+        self.assertIn(b'1 of 20 jobs selected', second.data)
+        self.assertEqual(second.headers['Referrer-Policy'], 'no-referrer')
+        form.update(action='search', offset='1', find='Bonnet', jobs=[self.job, self.second])
+        search = self.client.post(url, data=form)
+        self.assertIn(b'1 matching job', search.data)
+        self.assertIn(b'name="offset" value="0"', search.data)
+        self.assertIn(b'name="q" value="Bonnet"', search.data)
+        self.assertIn(('name="jobs" value="' + self.job + '" checked').encode(), search.data)
+        self.assertIn(('<input type="hidden" name="jobs" value="' + self.second + '">').encode(), search.data)
+        form.update(action='preview', q='Bonnet', offset='0', jobs=[self.second, self.job])
+        preview = self.client.post(url, data=form)
+        self.assertEqual(signer().loads(self.token(preview))['ids'], [self.second, self.job])
+        # Untick the visible job while the other one remains off the page.
+        form['jobs'] = [self.second]
+        revised = self.client.post(url, data=form)
+        self.assertEqual(signer().loads(self.token(revised))['ids'], [self.second])
+        form.update(action='clear')
+        cleared = self.client.post(url, data=form)
+        self.assertIn(b'0 of 20 jobs selected', cleared.data)
+        self.assertNotIn(self.second.encode(), cleared.data)
+        self.assertNotIn(b'jobs=', search.data)

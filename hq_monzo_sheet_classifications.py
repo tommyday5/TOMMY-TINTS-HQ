@@ -118,6 +118,12 @@ def attach_legacy(feed, legacy):
     return feed
 
 
+class LegacyOverridesUnavailable(ValueError):
+    def __init__(self, feed):
+        super().__init__("Legacy category overrides unavailable")
+        self.feed = feed
+
+
 def read_feed(token):
     response = requests.get("https://sheets.googleapis.com/v4/spreadsheets/"
         + SPREADSHEET_ID + "/values/" + SOURCE,
@@ -126,12 +132,18 @@ def read_feed(token):
         headers={"Authorization":"Bearer "+token},timeout=(3,15))
     response.raise_for_status()
     feed = parse_feed(response.json())
-    legacy_response = requests.get("https://sheets.googleapis.com/v4/spreadsheets/"
-        + SPREADSHEET_ID + "/values/" + LEGACY_SOURCE,
-        params={"valueRenderOption":"UNFORMATTED_VALUE","majorDimension":"ROWS"},
-        headers={"Authorization":"Bearer "+token},timeout=(3,15))
-    legacy_response.raise_for_status()
-    return attach_legacy(feed,parse_legacy(legacy_response.json()))
+    try:
+        legacy_response = requests.get("https://sheets.googleapis.com/v4/spreadsheets/"
+            + SPREADSHEET_ID + "/values/" + LEGACY_SOURCE,
+            params={"valueRenderOption":"UNFORMATTED_VALUE","majorDimension":"ROWS"},
+            headers={"Authorization":"Bearer "+token},timeout=(3,15))
+        legacy_response.raise_for_status()
+        return attach_legacy(feed,parse_legacy(legacy_response.json()))
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        # Classification and invoice matching still require the full evidence.
+        # The read-only cash overview may use these validated GBP movements
+        # without attributing any unverified workbook override to them.
+        raise LegacyOverridesUnavailable(feed) from exc
 
 
 def tables(db):
@@ -226,18 +238,23 @@ def register(bp):
         if not storage_ready():
             abort(503)
         entries, error, notice, status, offset, count = None, None, None, 200, 0, 0
-        if request.method == "POST":
-            request.max_content_length = 8192
-            csrf = session.get("csrf")
-            if not csrf or not secrets.compare_digest(request.form.get("csrf",""),csrf):
-                abort(403)
-            action = request.form.get("action")
+        focus_ref = request.args.get("ref", "")
+        if focus_ref and not ID.fullmatch(focus_ref):
+            abort(400)
+        if request.method == "POST" or focus_ref:
+            action = "load"
+            if request.method == "POST":
+                request.max_content_length = 8192
+                csrf = session.get("csrf")
+                if not csrf or not secrets.compare_digest(request.form.get("csrf",""),csrf):
+                    abort(403)
+                action = request.form.get("action")
             try:
                 raw_offset = request.form.get("offset","0")
                 if not re.fullmatch(r"[0-9]{1,5}",raw_offset) or int(raw_offset)>10000:
                     raise ValueError("Invalid page.")
                 offset = int(raw_offset)
-                if action not in ("load","save","split"):
+                if action not in ("load","save","split","use_in_money","stop_using_in_money"):
                     raise ValueError("Invalid action.")
                 if action in ("save","split"):
                     ref = request.form.get("ref","")
@@ -249,6 +266,20 @@ def register(bp):
                             or not DIGEST.fullmatch(evidence) or not DIGEST.fullmatch(legacy_evidence) or (action == "save" and category not in categories())
                             or request.form.get("confirm") != "yes"):
                         raise ValueError("Explicit classification confirmation required.")
+                report_action = action in ("use_in_money","stop_using_in_money")
+                if report_action:
+                    ref = request.form.get("ref","")
+                    revision = request.form.get("revision","")
+                    use_revision = request.form.get("use_revision","")
+                    evidence = request.form.get("evidence","")
+                    legacy_evidence = request.form.get("legacy_evidence","")
+                    if (not ID.fullmatch(ref) or not DIGEST.fullmatch(evidence)
+                            or not DIGEST.fullmatch(legacy_evidence)
+                            or not re.fullmatch(r"[1-9][0-9]{0,17}", revision)
+                            or not re.fullmatch(r"(?:0|[1-9][0-9]{0,17})", use_revision)):
+                        raise ValueError("Invalid expense review")
+                if action != "load" and focus_ref and ref != focus_ref:
+                    raise Conflict("Select the transaction you are reviewing.")
                 provider = current_app.extensions["hq_sheets_connection"]()
                 if not provider or provider[1] <= time.time():
                     error,status = "Connect Google Sheets with read-only permission first.",401
@@ -260,14 +291,31 @@ def register(bp):
                         save(feed[ref],evidence,int(revision),category,session.get("google_sub",""),legacy_evidence,
                              parse_form(request.form) if action == "split" else None)
                         notice = "Classification proposal saved. Source and financial balances unchanged."
+                    from hq_expense_calibration import report_use_states, set_report_use
                     with closing(connect()) as db, db:
                         tables(db)
+                        if report_action:
+                            entry = feed.get(ref)
+                            if not entry or entry["evidence"] != evidence or entry["legacy_evidence"] != legacy_evidence:
+                                raise Conflict("The transaction changed. Open the latest expense review.")
+                            enabled = action == "use_in_money"
+                            set_report_use(db, entry, int(revision), int(use_revision), enabled, session.get("google_sub",""))
+                            notice = ("This reviewed category now feeds the Money expense report."
+                                      if enabled else "This category override has been removed from the Money expense report.")
                         history = histories(db)
-                    ordered = sorted(feed.values(),key=lambda e:(e["day"],e["clock"],e["ref"]),reverse=True)
+                        uses = report_use_states(db)
+                    if focus_ref:
+                        if focus_ref not in feed:
+                            raise Conflict("This transaction is unavailable in the current feed.")
+                        ordered = [feed[focus_ref]]
+                        offset = 0
+                    else:
+                        ordered = sorted(feed.values(),key=lambda e:(e["day"],e["clock"],e["ref"]),reverse=True)
                     count = len(ordered)
                     entries = ordered[offset:offset+PAGE]
                     for entry in entries:
                         events = history.get(entry["ref"],[])
+                        entry["report_use"] = uses.get(entry["ref"], {})
                         entry["history"] = events
                         entry["revision"] = events[0]["revision"] if events else 0
                         entry["stale"] = bool(events and events[0]["evidence"] != entry["evidence"])
@@ -283,4 +331,4 @@ def register(bp):
                 error,status="Read-only source or HQ storage unavailable; no new save confirmed.",503
         return render_template("finance_monzo_classifications.html",entries=entries,error=error,
             notice=notice,csrf=session.get("csrf",""),categories=categories(),offset=offset,
-            count=count,page=PAGE),status,{"Cache-Control":"no-store"}
+            count=count,page=PAGE,focus_ref=focus_ref),status,{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}

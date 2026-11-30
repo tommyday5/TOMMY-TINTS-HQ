@@ -1,7 +1,8 @@
 """Owner-reviewed comparison of retained statement movements to native records.
 
-No new cash events, payment allocations, bank authentication or changes to
-either source. An exact date/amount match is a candidate, never automatic.
+Explicitly approved missing native movements retain source provenance.
+No new bank cash event, payment allocation, bank authentication or change to
+the retained statement. An exact date/amount match is a candidate, never automatic.
 """
 from contextlib import closing
 from datetime import datetime, timezone

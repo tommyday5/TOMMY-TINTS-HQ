@@ -12,17 +12,38 @@ p{line-height:1.5}.muted{color:#bbc0ce}.warning{padding:12px;border-left:4px sol
 textarea{display:block;width:100%;min-height:125px;background:#0d1016;color:#fff;border:1px solid #666b75;border-radius:8px;font:inherit;padding:12px}
 button{background:#dc112b;border:1px solid #f8324a;color:white;padding:11px 16px;border-radius:8px;font:inherit;font-weight:700;cursor:pointer}
 button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f3d226;outline-offset:3px}
-.document{background:#fff;color:#181a21;padding:clamp(18px,4vw,35px);border-radius:9px}
-.document p{color:#252a32}.document .brand{font-weight:900;font-size:22px;letter-spacing:.3px}
-.document .brand b{color:#c91b31}.document small{color:#404550}
-.document .description{white-space:pre-wrap;overflow-wrap:anywhere}
-.document .price{font-size:24px;font-weight:800}
+/* This section is also the customer's printed copy. Keep the owner forms outside it. */
+.document{background:#fff;color:#19212a;padding:0;overflow-wrap:anywhere;font-family:Arial,Helvetica,sans-serif}
+.statement-header{display:flex;align-items:center;gap:clamp(12px,3vw,28px);padding:clamp(15px,3vw,28px);border-bottom:4px solid #bd1a30;background:#1b1e24;color:#fff;border-radius:12px 12px 0 0}
+.statement-header img{display:block;flex:0 0 auto;width:clamp(68px,17vw,139px);height:auto}
+.statement-company{margin:0 0 5px;color:#f6cf6c;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+.statement-header h2{margin:0;font-size:clamp(21px,4vw,32px);line-height:1.12;color:inherit}
+.statement-body{padding:clamp(16px,4vw,32px)}
+.statement-body h3{margin:0 0 14px;font-size:20px;line-height:1.25}
+.statement-facts{display:grid;grid-template-columns:1fr 1fr;gap:12px 28px;margin:0 0 24px;padding:14px 0;border-block:1px solid #c8cbd1}
+.statement-facts dt{font-size:12px;font-weight:700;color:#4c545e}
+.statement-facts dd{margin:3px 0 0;line-height:1.4}
+.statement-ref{font:13px/1.4 monospace}
+.document .description{white-space:pre-wrap;line-height:1.55;margin:0 0 17px}
+.document .price{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:5px 15px;margin:20px 0;padding:12px 15px;border-left:4px solid #ba1830;background:#f0f1f3;font-weight:700}
+.document .price strong{font-size:23px;color:#99182a}
+.document .draft-flag{padding:8px 12px;margin:0 0 16px;border:1px solid #967111;color:#594400;font-size:12px}
+.statement-footer{margin:22px 0 0;border-top:1px solid #c8cbd1;padding-top:11px;font-size:12px;line-height:1.55;color:#4c545e}
+@media screen and (max-width:460px){.statement-facts{grid-template-columns:1fr;gap:10px}}
+@page{size:A4;margin:15mm 17mm}
 @media print{
   :root{color-scheme:light;background:white;color:black}
   body{padding:0;background:white;color:black}
   .no-print{display:none!important}
-  .panel.document{border:0;box-shadow:none;padding:0;margin:0;background:#fff;color:#111}
-  .document{break-inside:avoid}
+  .panel.document{border:0;box-shadow:none;padding:0;margin:0;background:#fff;color:#19212a;break-inside:auto}
+  .statement-header{border-radius:0;break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .statement-header img{width:32mm}
+  .statement-header h2{font-size:23pt}
+  .statement-header,.statement-body h3{break-after:avoid}
+  .statement-body{padding:6mm 0 0}
+  .statement-facts,.document .price,.statement-footer{break-inside:avoid}
+  .document .price{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .document .description{orphans:3;widows:3}
 }
 </style></head><body><main>
 <div class="no-print">
@@ -62,23 +83,28 @@ button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid #f
 {% else %}<p class="warning">The document is preview-only until the job is approved, its price is recorded and a customer-facing description is saved. No customer document has been sent.</p>{% endif %}
 </div>
 <section class="panel document" aria-label="Customer document preview">
-<div class="brand">TOMMY <b>TINTS</b></div>
-<p><small>Vehicle customisation &amp; repairs · Customer work statement</small></p>
-{% if not record.can_print %}<p><strong>INTERNAL PREVIEW — NOT APPROVED FOR CUSTOMER ISSUE</strong></p>{% endif %}
-<h2>{{ record.service }}</h2>
-<p><strong>Customer:</strong> {{ record.customer_name }}</p>
-<p><strong>Vehicle:</strong> {{ record.make }} {{ record.model }}{% if record.registration %} · {{ record.registration }}{% endif %}</p>
-<p><strong>HQ reference:</strong> {{ record.id }}</p>
-<p><strong>Work status:</strong> {{ record.status|replace('_',' ')|title }}</p>
-<h3>Work description</h3>
-<p class="description">{{ record.public_description or 'Customer-facing work description not recorded.' }}</p>
-{% if record.approved_price %}
-<p class="price">Agreed job price: {{ record.approved_price }}</p>
-{% else %}
-<p><strong>Price:</strong> Not approved — no customer price represented.</p>
-{% endif %}
-{% if record.preferred_date %}<p><strong>Requested date:</strong> {{ record.preferred_date }}{% if record.preferred_time %} at {{ record.preferred_time }}{% endif %} (not a confirmed appointment)</p>{% endif %}
-<hr>
-<p><small>This statement is not an invoice, booking confirmation or proof of payment. A completed job does not mean payment has been received. Contact Tommy Tints for confirmation of appointment or payment terms.</small></p>
+<header class="statement-header">
+  <img src="{{ url_for('static', filename='company-logo-approved.webp') }}" width="1536" height="1024" alt="Tommy Tints shield">
+  <div><p class="statement-company">Tommy Tints Ltd</p><h2>Customer work statement</h2></div>
+</header>
+<div class="statement-body">
+  {% if not record.can_print %}<p class="draft-flag"><strong>INTERNAL PREVIEW — NOT APPROVED FOR CUSTOMER ISSUE</strong></p>{% endif %}
+  <h3>{{ record.service }}</h3>
+  <dl class="statement-facts">
+    <div><dt>Customer</dt><dd>{{ record.customer_name }}</dd></div>
+    <div><dt>Vehicle</dt><dd>{{ record.make }} {{ record.model }}{% if record.registration %} · {{ record.registration }}{% endif %}</dd></div>
+    <div><dt>HQ reference</dt><dd class="statement-ref">{{ record.id }}</dd></div>
+    <div><dt>Work status</dt><dd>{{ record.status|replace('_',' ')|title }}</dd></div>
+  </dl>
+  <h3>Work description</h3>
+  <p class="description">{{ record.public_description or 'Customer-facing work description not recorded.' }}</p>
+  {% if record.preferred_date %}<p><strong>Requested date:</strong> {{ record.preferred_date }}{% if record.preferred_time %} at {{ record.preferred_time }}{% endif %} (not a confirmed appointment)</p>{% endif %}
+  {% if record.approved_price %}
+  <p class="price"><span>Agreed job price</span><strong>{{ record.approved_price }}</strong></p>
+  {% else %}
+  <p><strong>Price:</strong> Not approved — no customer price represented.</p>
+  {% endif %}
+  <footer class="statement-footer">This statement is not an invoice, booking confirmation or proof of payment. A completed job does not mean payment has been received. Contact Tommy Tints for confirmation of appointment or payment terms.</footer>
+</div>
 </section>
 </main></body></html>

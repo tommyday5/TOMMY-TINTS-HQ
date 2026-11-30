@@ -35,8 +35,23 @@
       canonical.dispatchEvent(new Event('input', { bubbles: true }));
     }
     fields.forEach(function (field) { field.addEventListener('input', sync); });
+    canonical.addEventListener('hq-reviewed-minutes', function () {
+      const measured = Number(canonical.value);
+      fields[0].value = String(Math.floor(measured / 60));
+      fields[1].value = String(measured % 60);
+      sync();
+      fields[0].focus();
+    });
     sync();
   });
+  function showSavedEntries() {
+    if (window.location.hash === '#saved-time-entries' || window.location.hash === '#timeHistory') {
+      const history = document.getElementById('timeHistory');
+      if (history) history.open = true;
+    }
+  }
+  window.addEventListener('hashchange', showSavedEntries);
+  showSavedEntries();
   document.querySelectorAll('a[href="#earlierEntry"]').forEach(function (link) {
     link.addEventListener('click', function () { const panel = document.getElementById('earlierEntry'); if (panel) panel.open = true; });
   });

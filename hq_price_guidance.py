@@ -1,0 +1,224 @@
+"""Owner-facing price guidance using confirmed inputs from the linked Quick Quote sheet."""
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
+
+
+SETTING_LABELS = {
+    "retail_rate": "Retail Labour Rate",
+    "trade_rate": "Trader Labour Rate",
+    "maintenance_rate": "Maintenance Labour Rate",
+    "consumable_fraction": "Default Consumables %",
+    "tint_retail_rate": "Tint Retail Labour Rate £",
+    "tint_trade_rate": "Tint Trader Labour Rate £",
+    "uplift_strength": "Service Uplift Strength",
+    "retail_premium": "Retail Premium Uplift",
+    "trade_premium": "Trader Premium Uplift",
+}
+SERVICE_LABELS = {"hours": "Default Hours", "materials": "Material £", "consumables": "Consumables £",
+                  "retail_multiplier": "Retail Mult.", "trade_multiplier": "Trader Mult.",
+                  "maintenance_multiplier": "Maintenance Mult."}
+PENNY = Decimal("0.01")
+FIVE = Decimal(5)
+MAX_DISPLAY_PENCE = 9_007_199_254_740_991
+
+
+def _decimal(raw):
+    """Optional numeric pricing evidence. Blank settings or cells never mean zero."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        number = Decimal(str(raw))
+        if number.is_finite() and 0 <= number <= 1_000_000_000:
+            return number
+    except (ValueError, InvalidOperation):
+        pass
+    return None
+
+
+def _display_number(raw):
+    number = _decimal(raw)
+    return str(number) if number is not None else None
+
+
+def _pence(number):
+    if number is None or number > Decimal(MAX_DISPLAY_PENCE) / 100:
+        return None
+    return int(number.quantize(PENNY, rounding=ROUND_HALF_UP) * 100)
+
+
+def _ceil_five(number):
+    return (number / FIVE).to_integral_value(rounding=ROUND_CEILING) * FIVE
+
+
+def classify_price_offer(offer_pence, minimum_pence, recommended_pence=None, premium_pence=None):
+    """Compare integer pence to available owner guides; premium is a reference band."""
+    values = (offer_pence, minimum_pence, recommended_pence, premium_pence)
+    valid = all(v is None or type(v) is int and 0 <= v <= MAX_DISPLAY_PENCE for v in values)
+    coherent = (valid and minimum_pence is not None and minimum_pence > 0
+                and (recommended_pence is None or recommended_pence >= minimum_pence)
+                and (premium_pence is None or recommended_pence is not None and premium_pence >= recommended_pence))
+    if not coherent:
+        state = "insufficient_basis"
+    elif offer_pence is None:
+        state = "no_offer"
+    elif offer_pence < minimum_pence:
+        state = "below_minimum"
+    elif recommended_pence is None:
+        state = "meets_minimum"
+    elif offer_pence < recommended_pence:
+        state = "below_recommended"
+    elif premium_pence is not None and offer_pence > premium_pence:
+        state = "above_premium"
+    else:
+        state = "on_target"
+    offer_known = coherent and offer_pence is not None
+    return {
+        "state": state, "offer_pence": offer_pence, "minimum_pence": minimum_pence,
+        "recommended_pence": recommended_pence, "premium_pence": premium_pence,
+        "to_minimum_pence": max(0, minimum_pence - offer_pence) if offer_known else None,
+        "to_recommended_pence": max(0, recommended_pence - offer_pence) if offer_known and recommended_pence is not None else None,
+        "over_premium_pence": max(0, offer_pence - premium_pence) if offer_known and premium_pence is not None else None,
+    }
+
+
+def price_source_inputs(settings_rows, special_rows, library_rows):
+    """Read exact linked labels. Never fill an unknown multiplier with a tariff default."""
+    values = {}
+    for row in [*settings_rows, *special_rows]:
+        if not isinstance(row, list) or len(row) < 2 or not isinstance(row[0], str):
+            continue
+        key = row[0].strip()
+        values[key] = None if key in values else _display_number(row[1])
+    settings = {key: values.get(label) for key, label in SETTING_LABELS.items()}
+    services = {}
+    if library_rows:
+        headers = library_rows[0]
+        for row in library_rows[1:]:
+            if not row or not isinstance(row[0], str) or not row[0].strip():
+                continue
+            record = dict(zip(headers, row))
+            services[row[0].strip()] = {
+                key: _display_number(record.get(label)) if headers.count(label) == 1 else None
+                for key, label in SERVICE_LABELS.items()
+            }
+    return settings, services
+
+
+def _bands(minimum, multiplier, strength, loyalty, uplift):
+    recommended = premium = None
+    if (minimum is not None and multiplier is not None and multiplier > 0 and strength is not None
+            and strength <= 1 and loyalty is not None and loyalty <= 1):
+        recommended = max(minimum, _ceil_five(minimum * (1 + max(0, multiplier - 1) * strength) * (1 - loyalty)))
+        if uplift is not None and uplift <= 1:
+            premium = _ceil_five(recommended * (1 + uplift))
+    return _pence(minimum), _pence(recommended), _pence(premium)
+
+
+def job_service_guidance(data, workbook):
+    """Jobs!S:AB for one selected service with reviewed travel and optional job overrides."""
+    service, tier = data.get("service"), data.get("tier")
+    if not isinstance(service, str) or service not in workbook["services"]:
+        raise ValueError("Choose a current Cost Library service.")
+    if tier not in ("retail", "trade", "maintenance"):
+        raise ValueError("Choose the job’s pricing tier.")
+    inputs = workbook["services"][service]["guidance_inputs"]
+    settings = workbook["price_settings"]
+    tint = tier in ("trade", "retail") and service.casefold().startswith("window tint")
+    rate = _decimal(settings.get(("tint_" if tint else "") + tier + "_rate"))
+    defaults = {key: _decimal(inputs.get(key)) for key in ("hours", "materials", "consumables")}
+    overrides = {key: data[key] for key in defaults if data.get(key) not in ("", None)}
+    figures = {**defaults, **{key: _decimal(value) for key, value in overrides.items()}}
+    travel = _decimal(data.get("travel"))
+    if travel is None or any(figures[k] is None for k in overrides):
+        raise ValueError("Enter a travel charge, including zero for workshop work, and valid job figures.")
+    hours, materials, consumables = (figures[k] for k in ("hours", "materials", "consumables"))
+    labour = hours * rate if hours is not None and rate else None
+    if data.get("minutes") not in (None, ""):
+        minutes = _decimal(data["minutes"])
+        if minutes is None or minutes != minutes.to_integral_value() or "hours" not in overrides:
+            raise ValueError("Enter valid total job hours.")
+        # The form displays decimal hours. A saved whole-minute allowance
+        # must not jump a £5 boundary because the displayed hours rounded up.
+        labour = minutes * rate / 60 if rate else None
+    if "consumables" not in overrides:
+        fraction = _decimal(settings.get("consumable_fraction"))
+        consumables = (max(consumables, labour * fraction)
+                       if None not in (consumables, labour, fraction) and fraction <= 1 else None)
+    minimum = None
+    if None not in (labour, materials, consumables):
+        minimum = _ceil_five(labour + materials + consumables + travel)
+    loyalty = _decimal(workbook.get("customer_loyalty")) if tier == "trade" else Decimal(0)
+    notes = [f"Includes £{travel:.2f} travel." + (f" Labour £{rate:.2f}/hr." if rate else "")]
+    if overrides:
+        notes.append("Job overrides: " + ", ".join(overrides) + ".")
+    if tier == "trade":
+        if data.get("loyalty_percent") not in (None, ""):
+            percent = _decimal(data["loyalty_percent"])
+            if percent is None or percent > 100:
+                raise ValueError("Use a customer loyalty percentage between 0 and 100.")
+            loyalty = percent / 100
+            notes.append(f"Owner-entered customer loyalty {percent:f}%.")
+        elif loyalty is not None:
+            notes.append(f"Customer loyalty {loyalty * 100:f}% from the matching Customers worksheet entry.")
+        else:
+            notes.append("Enter the agreed customer loyalty percentage, including zero if applicable, to see the recommended and premium prices.")
+    values = _bands(minimum, _decimal(inputs.get(tier + "_multiplier")),
+                    _decimal(settings.get("uplift_strength")), loyalty,
+                    _decimal(settings.get(("trade" if tier == "trade" else "retail") + "_premium")))
+    if any(value is None for value in values) and loyalty is not None:
+        notes.append("Some rate or service inputs are unavailable in the workbook.")
+    return dict(classify_price_offer(None, *values), source="job_service_sheet",
+                basis=f"{service} · {tier.title()} · Jobs worksheet, single-service scope.", assumptions=notes)
+
+
+def quick_quote_guidance(data, result, workbook=None):
+    """Worksheet one-service pricing or the separate owner-entered manual scenario."""
+    offer = _pence(_decimal(data.get("quoted_price")))
+    if workbook is None:
+        complete = all(_decimal(data.get(k)) is not None for k in ("hours", "materials", "consumables", "overhead"))
+        minimum = _pence(_decimal(result.get("cost_based_target"))) if complete else None
+        return dict(classify_price_offer(offer, minimum), source="manual_estimate", service_confirmed=False,
+                    assumptions=["Based on your entered hours, rate and costs. A selected Cost Library service supplies the workbook bands."])
+
+    service = data.get("service", "")
+    item = workbook.get("services", {}).get(service, {})
+    raw = item.get("guidance_inputs", {})
+    settings = workbook.get("price_settings") or {}
+    tier = data.get("tier", "retail")
+    tint = service.casefold().startswith("window tint")
+    charge_rate = _decimal(settings.get(("tint_" if tint else "") + tier + "_rate"))
+    retail_rate = _decimal(settings.get("retail_rate"))
+    allowance = _decimal(settings.get("consumable_fraction"))
+    hours, materials, consumables = (_decimal(raw.get(key)) for key in ("hours", "materials", "consumables"))
+    multiplier = _decimal(raw.get(tier + "_multiplier"))
+    strength = _decimal(settings.get("uplift_strength"))
+    uplift = _decimal(settings.get(tier + "_premium"))
+    adjusted = data.get("use_job_figures") is True
+    overhead = Decimal(0)
+    if adjusted:
+        hours, materials, consumables, overhead = (_decimal(data.get(k)) for k in ("hours", "materials", "consumables", "overhead"))
+    minimum = None
+    cost_inputs = (charge_rate, hours, materials, consumables, overhead)
+    has_consumables = adjusted or (retail_rate is not None and retail_rate > 0 and allowance is not None and allowance <= 1)
+    if tier in ("trade", "retail") and all(v is not None for v in cost_inputs) and charge_rate > 0 and has_consumables:
+        # Quick Quote Intake!S uses retail labour for its consumables allowance.
+        # Jobs!N lets the owner enter an exact consumable amount for custom scope.
+        if not adjusted:
+            consumables = max(consumables, hours * retail_rate * allowance)
+        minimum = _ceil_five(hours * charge_rate + materials + consumables + overhead)
+
+    if adjusted:
+        assumptions = ["Your entered hours, materials, consumables and overhead use this service’s live rate and price bands."]
+    else:
+        assumptions = ["One selected Cost Library service, standard scope, with no separate travel charge."]
+    if tier == "trade":
+        assumptions.append("Standard trade pricing before any customer-specific loyalty discount.")
+    if not adjusted and (_decimal(data.get("overhead")) or 0) > 0:
+        assumptions.append("The separate overhead entered in the calculator is outside these worksheet bands.")
+    values = _bands(minimum, multiplier, strength, Decimal(0), uplift)
+    if any(value is None for value in values):
+        assumptions.append("Some worksheet inputs are unavailable for this service or tier.")
+    return dict(classify_price_offer(offer, *values),
+                source="adjusted_service_estimate" if adjusted else "quick_quote_sheet",
+                service_confirmed=bool(item), assumptions=assumptions,
+                hourly_rate_pence=_pence(charge_rate),
+                hourly_rate=str(charge_rate) if charge_rate and charge_rate > 0 else None)

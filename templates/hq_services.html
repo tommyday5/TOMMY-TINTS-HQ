@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Service prices · Tommy Tints HQ</title><link rel="stylesheet" href="/static/commerce.css"></head><body><main>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Service prices · Tommy Tints HQ</title><link rel="stylesheet" href="/static/commerce.css"><link rel="stylesheet" href="/static/hq-mobile-nav.css"></head><body><main>
 <p><a href="/">← HQ Dashboard</a> · <a href="/hq/service-enquiries">Review service requests</a> · <a href="/book/services">Customer preview</a></p>
 <p><a href="/hq/residential-tinting">Residential tinting — labour, film and mobile quote</a></p><h1>Service catalogue &amp; owner prices</h1>
 <p>Create or edit the native service tariff for Retail, Trade and Maintenance. Prices are in <strong>pounds</strong>, not pence. These are new owner-entered records: the historical Cost Library remains read-only and has <strong>not</strong> been imported or reconciled. Empty prices are unknown, never zero. No quote is sent and no money is collected here.</p>
@@ -14,4 +14,4 @@
 <label><input type="checkbox" name="published" value="1" {{ 'checked' if s.published else '' }}> Publish for customer enquiry requests</label>
 <button type="submit">Save service tariff</button>
 </form></details>{% endfor %}
-</main></body></html>
+</main>{% set hq_mobile_section='more' %}{% include '_hq_mobile_nav.html' %}</body></html>

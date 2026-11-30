@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <title>{{ title }} · Tommy Tints</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='hq-single-job-document.css') }}">
+</head>
+<body>
+<main>
+  <nav class="tools" aria-label="Document actions">
+    <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
+    <div class="file-actions">
+      <a class="download" href="?format=preview">Preview PDF</a>
+      <a class="print" href="?format=pdf">Download customer PDF</a>
+      {% if not rate_form %}<button type="button" class="print" onclick="window.print()">Print</button>{% endif %}
+    </div>
+  </nav>
+  <article>
+    <header>
+      <img src="{{ url_for('static', filename='company-logo-approved.webp') }}" alt="Tommy Tints" width="114" height="76">
+      <div><p>Tommy Tints Ltd</p><h1>{{ title }}</h1></div>
+    </header>
+    <div class="body">
+      <dl class="fields">
+        {% for label, value in fields %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+      </dl>
+      <p class="reference"><strong>Job reference</strong> {{ reference }}</p>
+      {% if stages %}
+      <h2>Work completed</h2>
+      <ol>{% for stage in stages %}<li>{{ stage }}</li>{% endfor %}</ol>
+      {% endif %}
+      <dl class="totals">
+        {% for label, value in totals %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+      </dl>
+      <div class="notes">{% for note in notes %}<p>{{ note }}</p>{% endfor %}</div>
+    </div>
+  </article>
+  {% if rate_form %}
+  <form method="post" class="tools rate">
+    <input type="hidden" name="csrf" value="{{ rate_form.csrf }}">
+    <input type="hidden" name="revision" value="{{ rate_form.revision }}">
+    <input type="hidden" name="operation" value="{{ rate_form.operation }}">
+    <label for="customer-rate">Customer charge (£/hour)</label>
+    <input id="customer-rate" name="rate" type="number" inputmode="decimal" min="0" max="10000" step=".01" required value="{{ rate_form.rate }}">
+    <p>Use the customer rate for this job. Saving it recalculates the labour valuation and leaves the agreed job price in place.</p>
+    <button>Save customer rate and recalculate</button>
+    <a href="/hq/work/{{ job_key }}/review">Review rate and price</a>
+  </form>
+  {% endif %}
+</main>
+</body>
+</html>

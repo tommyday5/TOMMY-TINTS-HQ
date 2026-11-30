@@ -1,0 +1,28 @@
+{% macro hq_icon(path) -%}
+<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+<div class="hq-mobile-dock"><nav class="hq-mobile-nav" aria-label="HQ navigation">
+  {% for key, label, href, icon in [
+    ('home', 'Home', '/', 'M3 10.5 12 3l9 7.5M5.5 9v12h5v-7h3v7h5V9'),
+    ('jobs', 'Jobs', '/hq/jobs', 'M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 8h18v12H3zM3 12q9 5 18 0M12 13v2'),
+    ('timer', 'Timer', '/hq/timer', 'M12 6a8 8 0 1 0 .01 0M9 2h6M12 2v4M18.5 7.5l1.5-1.5M12 10v4l3 1'),
+    ('money', 'Money', '/hq/finance/visual', 'M16 6c-1-3-7-3-7 2v6q0 4-3 5h12M6 12h8')
+  ] %}
+  <a class="hq-mobile-tab" href="{{ href }}" data-hq-section="{{ key }}"{% if hq_mobile_section == key %} aria-current="page"{% endif %}>{{ hq_icon(icon) }}<span>{{ label }}</span></a>
+  {% endfor %}
+  <details class="hq-mobile-more">
+    <summary class="hq-mobile-tab" data-hq-section="more"{% if hq_mobile_section == 'more' %} aria-current="page"{% endif %}>{{ hq_icon('M4 6h16M4 12h16M4 18h16') }}<span>More</span></summary>
+    <div class="hq-mobile-menu">
+      {% for heading, entries in [
+        ('Customers & quotes', [('Customers','/hq/customers'),('Customer requests','/?page=customer-requests'),('Quick quote','/?page=calculator'),('Quote inbox','/hq/service-enquiries')]),
+        ('Workshop', [('Materials & costs','/?page=materials'),('Service tariffs','/hq/services'),('Cost library','/hq/cost-library'),('Maintenance routes','/?page=maintenance')]),
+        ('Business', [('Spending reader','/hq/finance/spending-reader'),('Finance tools','/hq/finance'),('HQ assistant','/?page=assistant'),('Integrations','/?page=integrations'),('Settings & sign out','/?page=settings')])
+      ] %}
+      <div class="hq-mobile-menu-group"><strong>{{ heading }}</strong>
+      {% for label, href in entries %}<a href="{{ href }}">{{ label }}</a>{% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+</nav></div>
+<script defer src="/static/hq-mobile-nav.js"></script>

@@ -26,7 +26,10 @@ from hq_work_expenses import expense_ledger_snapshot, append_work_expense, void_
 from hq_work_archive import archived_work_snapshot, set_work_archived, list_archived_work
 from hq_work_cost_overview import cost_overview_snapshot
 
+from hq_native_price_guidance import native_price_guidance, register_price_guide
+
 native_work = Blueprint("native_work", __name__)
+register_price_guide(native_work)
 TIERS = {"retail": "Retail", "trade": "Trade", "maintenance": "Maintenance"}
 HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+\Z")
@@ -351,13 +354,17 @@ def private_no_cache(response):
 @native_work.route("/hq/work/new", methods=["GET", "POST"])
 @required
 def new_work():
+    jobs_return = job_directory_return_url()
     if request.method == "GET":
         search = request.args.get("q", "")
         preferred_customer = request.args.get("customer_id", "")
+        preferred_vehicle = request.args.get("vehicle_id", "")
         preferred_kind = request.args.get("kind", "")
         if preferred_kind not in ("", "job", "quote"):
             abort(400)
         if preferred_customer and not HEX_ID.fullmatch(preferred_customer):
+            abort(404)
+        if preferred_vehicle and (not preferred_customer or not HEX_ID.fullmatch(preferred_vehicle)):
             abort(404)
         try:
             customers, vehicles = _choices(search, preferred_customer)
@@ -365,8 +372,13 @@ def new_work():
             abort(400)
         except LookupError:
             abort(404)
-        return render_template("native_work.html", new=True,
-                               values={"customer_id": preferred_customer, "kind": preferred_kind or "quote"},
+        if preferred_vehicle and not any(
+            row["id"] == preferred_vehicle and row["customer_id"] == preferred_customer for row in vehicles
+        ):
+            abort(404)
+        return render_template("native_work.html", new=True, jobs_return=jobs_return,
+                               values={"customer_id": preferred_customer, "vehicle_id": preferred_vehicle,
+                                       "kind": preferred_kind or "quote"},
                                csrf=session["csrf"],
                                operation_id=uuid.uuid4().hex, customers=customers,
                                vehicles=vehicles, search=search, services=sorted(SERVICES),
@@ -387,19 +399,20 @@ def new_work():
         except LookupError:
             customers, vehicles = _choices()
         status = 409 if isinstance(exc, StaleWorkRecordError) else 400
-        return render_template("native_work.html", new=True, values=values,
+        return render_template("native_work.html", new=True, values=values, jobs_return=jobs_return,
             csrf=session["csrf"], operation_id=values.get("operation_id", ""),
             customers=customers, vehicles=vehicles, search="", services=sorted(SERVICES),
             tiers=TIERS, error=str(exc)), status
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Native work creation unavailable")
         abort(503)
-    return redirect(url_for(".edit_work", work_id=work_id, created="1"), 303)
+    return redirect(url_for(".edit_work", work_id=work_id, created="1", return_to=jobs_return), 303)
 
 
 @native_work.route("/hq/work/<work_id>/edit", methods=["GET", "POST"])
 @required
 def edit_work(work_id):
+    jobs_return = job_directory_return_url()
     try:
         current = native_work_record(work_id)
     except (ValueError, LookupError):
@@ -416,18 +429,18 @@ def edit_work(work_id):
             update_native_work(work_id, request.form.to_dict(flat=True), int(raw_revision))
         except StaleWorkRecordError as exc:
             current = native_work_record(work_id)
-            return render_template("native_work.html", new=False, record=current,
+            return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return,
                 values={}, csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS,
                 error=str(exc)), 409
         except ValueError as exc:
-            return render_template("native_work.html", new=False, record=current,
+            return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return,
                 values=request.form, csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS,
                 error=str(exc)), 400
         except (OSError, sqlite3.Error):
             current_app.logger.exception("Native work edit unavailable")
             abort(503)
-        return redirect(url_for(".edit_work", work_id=work_id, saved="1"), 303)
-    return render_template("native_work.html", new=False, record=current, values={},
+        return redirect(url_for(".edit_work", work_id=work_id, saved="1", return_to=jobs_return), 303)
+    return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return, values={},
         csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS, error=None)
 
 
@@ -539,7 +552,9 @@ def review_native_draft(work_id):
             current_app.logger.exception("Native draft review unavailable")
             abort(503)
         record = native_work_record(work_id)
-    return render_template("native_draft_review.html", record=record,
+    guide = native_price_guidance(record, session.get("google_sub")) if (
+        not record["is_archived"] and record["status"] in ("draft", "ready_for_review")) else None
+    return render_template("native_draft_review.html", record=record, guide=guide,
                            csrf=session["csrf"], error=error), status
 
 
@@ -726,7 +741,9 @@ def edit_work_time(work_id):
         if offset > 1000000 or offset % 100:
             abort(400)
     try:
-        current = time_ledger_snapshot(work_id, offset)
+        saved_entry_id = request.args.get("entry") if request.method == "GET" and request.args.get("saved") == "1" else None
+        current = time_ledger_snapshot(work_id, offset, saved_entry_id=saved_entry_id,
+                                       missing_rates=request.args.get("rates") == "missing")
     except (ValueError, LookupError):
         abort(404)
     except (OSError, sqlite3.Error):
@@ -741,8 +758,8 @@ def edit_work_time(work_id):
         if not re.fullmatch(r"[0-9]{1,18}", revision):
             abort(400)
         try:
-            append_work_time(work_id, request.form.to_dict(flat=True), int(revision),
-                             session.get("google_sub"))
+            entry_id = append_work_time(work_id, request.form.to_dict(flat=True), int(revision),
+                                        session.get("google_sub"))
         except (StaleWorkRecordError, ValueError) as exc:
             latest = time_ledger_snapshot(work_id)
             timer = timer_snapshot(work_id)
@@ -752,7 +769,15 @@ def edit_work_time(work_id):
             error = str(exc)
             # Another device may have finished a different session while this
             # form was open. Never relabel the submitted minutes as that timer.
-            if timer and timer["state"] == "review" and operation != timer["id"]:
+            earlier_values = None
+            if "earlier_start" in request.form or "earlier_end" in request.form:
+                # An invalid dated entry must stay in its own form: reusing it as
+                # manual labour would lose its interval and overlap validation.
+                if not isinstance(exc, TimeEntryAlreadyUsedError):
+                    earlier_values = request.form
+                operation = timer["id"] if timer and timer["state"] == "review" else uuid.uuid4().hex
+                values = {"minutes": str(timer["active_seconds"] // 60)} if timer and timer["state"] == "review" else {}
+            elif timer and timer["state"] == "review" and operation != timer["id"]:
                 operation = timer["id"]
                 values = {"minutes": str(timer["active_seconds"] // 60)}
                 error = "A different timer is awaiting review. Your previous submission was not saved. Review the measured time and select the activity again."
@@ -766,13 +791,13 @@ def edit_work_time(work_id):
                 status = 409
             return render_template("hq_work_time.html", work=latest, stages=WORK_STAGES,
                 csrf=session["csrf"], operation_id=operation,
-                values=values, error=error, timer=timer,
+                values=values, earlier_values=earlier_values, error=error, timer=timer,
                 timer_operation=uuid.uuid4().hex, allowance_operation=uuid.uuid4().hex,
                 timer_history=timer_history(work_id)), status, {"Cache-Control": "no-store"}
         except (OSError, sqlite3.Error, RuntimeError):
             current_app.logger.exception("Work time write unavailable")
             abort(503)
-        return redirect(url_for(".edit_work_time", work_id=work_id, saved="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, saved="1", entry=entry_id, _anchor="savedTime"), 303)
     timer = timer_snapshot(work_id)
     review = timer and timer["state"] == "review"
     # Keep the timer usable if the optional combined-cost view is unavailable.
@@ -834,7 +859,8 @@ def change_job_timer(work_id):
                  timer_history=timer_history(work_id)), 400
     except (OSError, sqlite3.Error):
         abort(503)
-    return redirect(url_for(".edit_work_time", work_id=work_id), 303)
+    anchor = "timerReview" if request.form.get("action") == "finish" else "serverTimer"
+    return redirect(url_for(".edit_work_time", work_id=work_id, _anchor=anchor), 303)
 
 
 @native_work.route("/hq/work/<work_id>/time/<entry_id>/void", methods=["POST"])
@@ -869,17 +895,18 @@ def correct_time_entry_rate(work_id, entry_id):
     revision = request.form.get("revision", "")
     if not re.fullmatch(r"[0-9]{1,18}", revision):
         abort(400)
+    rate_filter = "missing" if request.args.get("rates") == "missing" else None
     try:
         correct_work_time_rate(work_id, entry_id, request.form.to_dict(flat=True),
                                int(revision), session.get("google_sub"))
     except StaleWorkRecordError:
-        return redirect(url_for(".edit_work_time", work_id=work_id, conflict="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, conflict="1", rates=rate_filter, _anchor="rateResult"), 303)
     except (ValueError, LookupError):
-        return redirect(url_for(".edit_work_time", work_id=work_id, rate_invalid="1"), 303)
+        return redirect(url_for(".edit_work_time", work_id=work_id, rate_invalid="1", rates=rate_filter, _anchor="rateResult"), 303)
     except (OSError, sqlite3.Error, RuntimeError):
         current_app.logger.exception("Work time rate correction unavailable")
         abort(503)
-    return redirect(url_for(".edit_work_time", work_id=work_id, rate_corrected="1"), 303)
+    return redirect(url_for(".edit_work_time", work_id=work_id, rate_corrected="1", rates=rate_filter, _anchor="rateResult"), 303)
 
 
 @native_work.post("/hq/work/<work_id>/time/<entry_id>/minutes")
@@ -1297,3 +1324,6 @@ import hq_grouped_job_pdf  # noqa: E402,F401
 import hq_material_usage_calculator  # noqa: E402,F401
 
 import hq_job_price_room  # noqa: E402,F401
+
+from hq_job_directory import job_directory_return_url, register_job_directory
+register_job_directory(native_work)
