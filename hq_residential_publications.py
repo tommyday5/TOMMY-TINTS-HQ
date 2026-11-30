@@ -71,8 +71,8 @@ def event_time():
 def valid_id(value):
     return bool(ID.fullmatch(value or ""))
 
-def check_post(csrf_key):
-    if not request.content_length or request.content_length>3000:
+def check_post(csrf_key, max_bytes=3000):
+    if not request.content_length or request.content_length>max_bytes:
         abort(413)
     csrf=session.get(csrf_key)
     if not csrf or not secrets.compare_digest(csrf,request.form.get("csrf","")):
@@ -143,7 +143,7 @@ def register(bp):
                 public=dict(address=details["address"],film_description=details["film_description"],total=result["total"])
                 link=source_state(db,quote_id)
                 if request.method=="POST":
-                    check_post("csrf")
+                    check_post("csrf", max_bytes=16000)
                     actor=session.get("google_sub")
                     if not actor:
                         abort(403)
