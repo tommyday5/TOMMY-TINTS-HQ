@@ -8,6 +8,7 @@ from flask import current_app
 from customer_request_store import connect
 from hq_monzo_sheet_classifications import read_feed
 from hq_sheets_live import read_finance,SPREADSHEET_ID
+from hq_spending_labels import attach_spending_labels, read_spending_rules
 _LOCK=threading.Lock()
 
 def tables(db):
@@ -68,13 +69,16 @@ def get_source(force=False):
   provider=current_app.extensions['hq_sheets_connection']()
   if not provider or provider[1]<=time.time():raise ValueError('Existing Sheets read-only authorisation required.')
   token=provider[0]
-  with ThreadPoolExecutor(max_workers=3) as pool:
+  with ThreadPoolExecutor(max_workers=4) as pool:
    a=pool.submit(read_feed,token);b=pool.submit(read_finance,token);c=pool.submit(jobs,token)
+   labels=pool.submit(read_spending_rules,token)
    feed=a.result();financial=b.result();jobrows=c.result()
+   rules=labels.result()
   # Store only the fields needed by this private dashboard, no OAuth tokens.
   entries=[{k:e.get(k) for k in ('ref','day','kind','name','category','pence','legacy_category')} for e in feed.values()]
+  attach_spending_labels(entries,rules)
   stamp=datetime.now(timezone.utc).isoformat()
-  data=dict(entries=entries,finance=financial,jobs=jobrows,job_coverage_version=JOB_COVERAGE_VERSION,refreshed=stamp,latest=max((e['day'] for e in entries),default=None))
+  data=dict(entries=entries,finance=financial,jobs=jobrows,job_coverage_version=JOB_COVERAGE_VERSION,spending_labels_available=rules is not None,refreshed=stamp,latest=max((e['day'] for e in entries),default=None))
   with connect() as db:
    tables(db);db.execute('INSERT INTO finance_live_source_snapshot VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,refreshed=excluded.refreshed',(json.dumps(data),stamp))
   return dict(data,cached=False,error=None)

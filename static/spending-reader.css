@@ -1,0 +1,132 @@
+.sr-page {
+  --sr-text: #f4f1ed;
+  --sr-muted: #bfb6bc;
+  --sr-line: #44383f;
+  --sr-gold: #ffda78;
+  background: #0b0a0d;
+  color: var(--sr-text);
+}
+
+.sr-main { max-width: 1000px; padding-bottom: max(3rem, env(safe-area-inset-bottom)); }
+.sr-header { border-bottom: 1px solid var(--sr-line); padding-bottom: 1rem; gap: 1rem; }
+.sr-header img { display: block; width: 100px; }
+.sr-back { color: var(--sr-gold); text-underline-offset: .25rem; }
+.sr-page h1 { margin: 1.7rem 0 .8rem; font-size: clamp(2.1rem, 5vw, 3.5rem); line-height: 1.08; letter-spacing: -.045em; }
+.sr-page h2 { margin: 0 0 .6rem; font-size: clamp(1.35rem, 3vw, 1.7rem); letter-spacing: -.025em; }
+.sr-page h3 { margin: 0; font-size: 1.05rem; }
+.sr-page p { line-height: 1.5; }
+.sr-page summary, .sr-categories summary { cursor: pointer; }
+.sr-page :is(a,button,input,summary):focus-visible,
+.sr-categories summary:focus-visible { outline: 3px solid #ffe09a; outline-offset: 3px; }
+
+.sr-periods { display: flex; align-items: start; gap: .65rem 1rem; flex-wrap: wrap; margin: 1rem 0 1.4rem; }
+.sr-periods nav { display: flex; gap: .35rem; flex-wrap: wrap; margin: 0; }
+.sr-periods nav a, .sr-custom-period summary {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: .6rem .85rem; border: 1px solid var(--sr-line);
+  border-radius: .65rem; background: #171418; color: #ded7db;
+  font: inherit; font-size: .92rem; text-decoration: none;
+}
+.sr-periods nav a[aria-current], .sr-custom-period[open] summary {
+  background: #332a1b; border-color: #a88a4c; color: #ffe4a3;
+}
+.sr-periods a:hover, .sr-custom-period summary:hover { border-color: #c3a45e; }
+.sr-custom-period[open] { width: 100%; }
+.sr-custom-period form { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; margin: .55rem 0 0; padding: .85rem; }
+.sr-custom-period label { margin: 0; }
+.sr-custom-period input { margin-top: .2rem; }
+
+.sr-shortcuts { margin: -.45rem 0 1rem; gap: .2rem 1rem; }
+.sr-shortcuts a, .sr-more-reviews summary {
+  display: inline-flex; align-items: center; min-height: 44px; padding: .3rem 0; background: transparent;
+  border: 0; border-radius: .3rem; color: #ffda78; text-decoration: underline; text-underline-offset: .22rem;
+}
+.sr-more-reviews { margin-top: .35rem; }
+.sr-category-body, #sr-payees-title, #sr-review-title { scroll-margin-top: .8rem; }
+
+.sr-balance {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1.5rem;
+  border: 1px solid #66414e; border-left: .28rem solid #ed4a5b; border-radius: 1.1rem;
+  background: linear-gradient(120deg, #371920, #20151b 60%, #1c161a);
+  padding: clamp(1.3rem, 4vw, 2rem);
+}
+.sr-balance h2 { font-size: 1.05rem; font-weight: 600; margin: 0; color: #ece0dc; }
+.sr-total { display: block; font-size: clamp(2.7rem, 8vw, 4.4rem); letter-spacing: -.055em; line-height: 1.15; color: #ffe39a; }
+.sr-balance p { margin: .25rem 0 0; color: #d8cdd3; }
+.sr-balance-detail { display: grid; gap: .4rem; color: #d9cdd4; }
+.sr-total, .sr-category-numbers, .sr-payee-sum, .sr-review-head strong, .sr-payment-history td:last-child { font-variant-numeric: tabular-nums; }
+
+.sr-note, .sr-comparison, .sr-card-meta { color: #c2b9c0; font-size: .9rem; }
+.sr-notice { background: #30271a; color: #ffe3a1; border: 1px solid #856e46; border-radius: .7rem; padding: .8rem 1rem; }
+.sr-empty { color: #d3c9cf; border: 1px solid var(--sr-line); border-radius: .85rem; padding: .9rem 1rem; }
+.sr-reviews, .sr-ai, .sr-breakdown { margin-top: 2.25rem; }
+.sr-review-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: .75rem; }
+.sr-review-card, .sr-ai { background: #1b181c; border: 1px solid var(--sr-line); border-radius: 1rem; padding: 1.05rem; }
+.sr-review-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .3rem .75rem; }
+.sr-review-head h3 { min-width: 0; overflow-wrap: anywhere; }
+.sr-review-head strong { color: var(--sr-gold); white-space: nowrap; }
+.sr-card-meta { margin: .25rem 0 .7rem; }
+.sr-review-card p:last-child { margin-bottom: 0; }
+.sr-baseline { margin: .55rem 0; color: #d3c9cf; font-size: .9rem; }
+.sr-baseline strong { color: #f7efd9; font-variant-numeric: tabular-nums; }
+.sr-baseline span { display: block; }
+.sr-action { border-left: 2px solid #daa74f; padding-left: .65rem; }
+.sr-ai { border-color: #685038; background: linear-gradient(115deg, #241e18, #1b181c); }
+.sr-ai form { padding: 0; margin: .65rem 0 0; background: transparent; border: none; }
+.sr-ai form p { color: #c9c0bd; font-size: .92rem; }
+.sr-ai form button { color: #fff; }
+.sr-ai-list { padding-left: 1.5rem; }
+.sr-ai-list li { margin: .7rem 0; }
+.sr-ai-list p { margin: .2rem 0; }
+.sr-breakdown > p { margin: .3rem 0 .9rem; }
+
+.sr-categories { margin: .75rem 0; }
+.sr-category { border: 1px solid #51444b; border-radius: .85rem; background: #19171b; margin: .55rem 0; color: #f4f1ed; }
+.sr-category[open] { border-color: #856c50; }
+.sr-categories summary, .sr-custom-period summary { list-style: none; }
+.sr-categories summary::-webkit-details-marker, .sr-custom-period summary::-webkit-details-marker { display: none; }
+.sr-category > .sr-category-toggle, .sr-payee > .sr-payee-toggle {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto .55rem; align-items: center; gap: .7rem;
+}
+.sr-category > .sr-category-toggle { min-height: 62px; padding: .85rem 1rem; border-radius: inherit; }
+.sr-category-toggle::after, .sr-payee-toggle::after {
+  content: ''; width: .45rem; height: .45rem; border: solid #e2c889;
+  border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); justify-self: center;
+}
+.sr-category[open] > .sr-category-toggle::after, .sr-payee[open] > .sr-payee-toggle::after { transform: rotate(225deg); }
+.sr-category-label, .sr-category-numbers, .sr-payee-info { min-width: 0; display: grid; gap: .2rem; }
+.sr-category-name { font-size: 1.03rem; font-weight: 720; overflow-wrap: anywhere; }
+.sr-payee-preview, .sr-category-numbers span, .sr-payee-info span { color: #c9bfc5; font-size: .86rem; line-height: 1.4; overflow-wrap: anywhere; }
+.sr-category-numbers { text-align: right; white-space: nowrap; }
+.sr-category-numbers strong { color: #ffe09a; }
+.sr-category-body { padding: 0 .8rem .5rem; }
+.sr-category-body > .sr-comparison { margin: 0 0 .6rem; padding: 0 .15rem; }
+.sr-payee { border-top: 1px solid #403941; }
+.sr-payee > .sr-payee-toggle { min-height: 48px; padding: .75rem .2rem; }
+.sr-payee-compact { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .55rem .15rem; }
+.sr-pagination { align-items: center; gap: .8rem; margin: .8rem 0; }
+.sr-pagination a { color: #ffda78; }
+.sr-no-feed { display: block; margin-top: .4rem; font-size: 1.4rem; }
+.sr-payee-info strong { overflow-wrap: anywhere; }
+.sr-payee-info .sr-bill-detail { color: #f0d494; }
+.sr-payee-sum { font-weight: 650; white-space: nowrap; }
+.sr-payment-history { margin: 0 0 .5rem; padding: 0 .15rem .35rem; }
+.sr-pattern, .sr-payment-history .sr-comparison { margin: .1rem 0 .6rem; }
+.sr-pattern { color: #ffe09a; }
+.sr-payment-history table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.sr-payment-history :is(td,th) { text-align: left; border-bottom: 1px solid #403941; padding: .5rem .3rem; overflow-wrap: anywhere; }
+.sr-payment-history :is(td,th):first-child { padding-left: 0; }
+.sr-payment-history :is(td,th):last-child { text-align: right; white-space: nowrap; }
+.sr-text-link { display: inline-block; min-height: 44px; padding: .6rem 0; color: #ffda78; text-underline-offset: .25rem; }
+
+@media (max-width: 36rem) {
+  .sr-main { padding-inline: .85rem; }
+  .sr-balance { gap: 1rem; }
+  .sr-balance-detail { font-size: .9rem; }
+  .sr-category > .sr-category-toggle { padding-inline: .7rem; }
+  .sr-category-body { padding-inline: .55rem; }
+  .sr-payment-history :is(td,th) { font-size: .82rem; }
+  .sr-custom-period form { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .sr-custom-period input { min-width: 0; }
+  .sr-custom-period button { grid-column: 1 / -1; }
+}
