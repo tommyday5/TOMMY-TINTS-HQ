@@ -86,3 +86,75 @@ class ResidentialTests(unittest.TestCase):
    self.assertEqual(before,after)
    self.assertEqual(db.execute('SELECT status FROM customer_requests WHERE id=?',(rid,)).fetchone()[0],'closed')
   self.assertTrue(self.c.get(saved.location+'&format=pdf').data.startswith(b'%PDF-'))
+
+
+ def test_publication_owner_review_and_scoped_customer_response(self):
+  from hq_native_work import create_native_work, native_work_record
+  url='/hq/residential-tinting'
+  with patch('hq_residential.rules',return_value=P):
+   preview=self.c.post(url,data=self.form)
+   stamp=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+   saved=self.c.post(url,data={**self.form,'action':'save','confirm':'yes','stamp':stamp})
+  quote_id=saved.location.split('quote=')[1]
+  path=url+'/'+quote_id+'/publication'
+  customer_path='/customer/residential-estimates'
+  self.assertEqual(app.test_client().get(path).status_code,302)
+  self.assertEqual(app.test_client().get(customer_path).status_code,302)
+  self.assertNotIn(b'Publish to customer account',self.c.get(path).data)
+  with connect() as db:
+   person=dict(db.execute('SELECT name,email,phone FROM hq_customers WHERE id=?',(self.cid,)).fetchone())
+  rid=create_request({'kind':'quote','service':'Residential Window Tinting',**person,'notes':'PRIVATE ENQUIRY DETAILS','privacy_acknowledged':True},'publication-test')
+  token=re.search(rb'<option value="('+rid.encode()+rb':[a-f0-9]{64})"',self.c.get(saved.location).data)[1].decode()
+  link={'csrf':'test','operation':uuid.uuid4().hex,'revision':'0','action':'link','source':token,'basis':'Reviewed exact property','confirm':'yes'}
+  self.assertEqual(self.c.post(url+'/'+quote_id+'/source',data=link).status_code,303)
+  def signin(cid):
+   response=self.c.post('/hq/customers/'+cid+'/portal-access',data={'csrf':'test','action':'issue','operation_id':uuid.uuid4().hex})
+   self.assertEqual(response.status_code,200,response.get_data(as_text=True))
+   code=re.search(rb'<code id="access-code">([A-Za-z0-9_-]+)</code>',response.data)[1].decode()
+   client=app.test_client()
+   client.get('/customer/login')
+   with client.session_transaction() as s: csrf=s['customer_portal_login_csrf']
+   self.assertEqual(client.post('/customer/login',data={'csrf':csrf,'code':code}).status_code,303)
+   return client
+  customer=signin(self.cid)
+  other_work=create_native_work({'operation_id':uuid.uuid4().hex,'customer_id':'','vehicle_id':'','customer_name':'Other Synthetic','email':'other@example.invalid','phone':'07700900112','make':'Ford','model':'Focus','model_year':'2021','registration':'AB21 ABC','kind':'quote','service':'Bodywork & Paint','customer_tier':'retail','notes':'','preferred_date':'','preferred_time':''})
+  other=signin(native_work_record(other_work)['customer_id'])
+  self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
+  self.assertIn(customer_path.encode(),customer.get('/customer/account').data)
+  pid=re.search(rb'name="publication" value="([a-f0-9]+)"',self.c.get(path).data)[1].decode()
+  op={'csrf':'test','action':'publish','publication':pid,'revision':'1','confirm':'yes'}
+  self.assertEqual(self.c.post(path,data={**op,'csrf':'bad'}).status_code,403)
+  self.assertEqual(self.c.post(path,data={**op,'revision':'2'}).status_code,409)
+  self.assertEqual(self.c.post(path,data=op).status_code,303)
+  self.assertEqual(self.c.post(path,data=op).status_code,303)
+  self.assertEqual(self.c.post(path,data={**op,'publication':uuid.uuid4().hex}).status_code,409)
+  page=customer.get(customer_path)
+  self.assertIn(b'Synthetic property',page.data)
+  self.assertIn(b'217.60',page.data)
+  self.assertIn('no-store',page.headers['Cache-Control'])
+  self.assertNotIn(b'PRIVATE ENQUIRY DETAILS',page.data)
+  self.assertNotIn(b'170.00',page.data)
+  self.assertNotIn(b'Synthetic property',other.get(customer_path).data)
+  with customer.session_transaction() as s: csrf=s['customer_portal_csrf']
+  with other.session_transaction() as s: other_csrf=s['customer_portal_csrf']
+  reply={'csrf':csrf,'publication':pid,'operation':uuid.uuid4().hex,'decision':'accepted','confirm':'yes'}
+  self.assertEqual(other.post(customer_path,data={**reply,'csrf':other_csrf}).status_code,404)
+  self.assertEqual(customer.post(customer_path,data={**reply,'csrf':'bad'}).status_code,403)
+  with connect() as db:
+   before=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
+  self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
+  self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
+  self.assertEqual(customer.post(customer_path,data={**reply,'decision':'declined'}).status_code,409)
+  self.assertIn(b'accepted',self.c.get(path).data)
+  with connect() as db: db.execute('UPDATE customer_requests SET notes=? WHERE id=?',('Revised scope',rid))
+  self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
+  self.assertEqual(customer.post(customer_path,data=reply).status_code,404)
+  self.assertIn(b'Source changed',self.c.get(path).data)
+  self.assertEqual(self.c.post(path,data={**op,'action':'withdraw'}).status_code,303)
+  self.assertIn(b'previous response retained',self.c.get(path).data)
+  with connect() as db:
+   row=db.execute('SELECT decision,withdrawn_at FROM hq_residential_publications WHERE id=?',(pid,)).fetchone()
+   self.assertEqual(row['decision'],'accepted');self.assertTrue(row['withdrawn_at'])
+   after=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
+   self.assertEqual(before,after)
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_publications').fetchone()[0],1)
