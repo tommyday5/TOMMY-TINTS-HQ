@@ -6,7 +6,7 @@ if($('clockStart')){$('clockStart').onclick=()=>{if(!state.start){if(state.pause
 const root=document.getElementById('serverTimer');if(!root)return;
 const get=id=>document.getElementById(id),clock=get('serverClock'),totalClock=get('serverTotalClock'),breakClock=get('serverBreakClock'),ring=get('serverAllowanceRing'),percent=get('serverPercent'),notice=get('serverAllowanceNotice'),syncNotice=get('serverSyncNotice'),reload=get('serverReload');
 let initial=Number(root.dataset.seconds),initialBreak=Number(root.dataset.break||0),started=performance.now(),stale=false,pending=false;
-const recorded=Number(root.dataset.recorded)*60,allowance=Number(root.dataset.allowance)*60;
+const recorded=Number(root.dataset.recorded)*60;let allowance=Number(root.dataset.allowance)*60;
 const format=s=>[Math.floor(s/3600),Math.floor(s%3600/60),Math.floor(s%60)].map(v=>String(v).padStart(2,'0')).join(':');
 function render(){
   if(stale)return;
@@ -16,6 +16,7 @@ function render(){
   if(ring){ring.style.setProperty('--used',Math.min(100,ratio*100)+'%');if(allowance>0){ring.setAttribute('aria-valuenow',String(Math.min(100,Math.floor(ratio*100))));ring.setAttribute('aria-valuetext',Math.floor(ratio*100)+' percent used')}else{ring.removeAttribute('aria-valuenow');ring.setAttribute('aria-valuetext','Allowance unknown')}}
   const message=allowance<=0?'No allowance recorded.':total>allowance?'Allowance exceeded by '+format(total-allowance)+'. Review scope before continuing.':total===allowance?'Allowance reached. Review scope before continuing.':(total*5>=allowance*4?'Approaching labour allowance · ':'')+format(allowance-total)+' remaining';
   if(notice.textContent!==message)notice.textContent=message;
+  if(get("serverRemaining"))get("serverRemaining").textContent=message;
 }
 function setNotice(message){if(syncNotice&&syncNotice.textContent!==message)syncNotice.textContent=message}
 function markStale(){
