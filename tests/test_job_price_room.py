@@ -39,3 +39,34 @@ class PriceRoomTests(unittest.TestCase):
    self.assertEqual(get.call_count,1)
    response.json.return_value={'values':[['Monthly Overheads','unknown'],['Monthly Productive Hours',132]]}
    with self.assertRaises(ValueError):sheet_assumptions()
+
+ def test_refresh_preserves_reviewed_inputs_and_missing_job_rate_is_not_guessed(self):
+  from hq_job_price_room import defaults
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d,HQ_SESSION_SECRET='test',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid'),app.app_context():
+   base=dict(labour_minutes=0,material_recorded_total_pence=None,price_pence=None)
+   self.assertEqual(defaults(base)[0]['rate'],'')
+   for rate in (0,8500,7000):
+    self.assertEqual(defaults(dict(base,workshop_plan_comparison={'planned_sale_rate_pence':rate}))[0]['rate'],str(rate//100))
+   job=create_test_job();c=app.test_client();path='/hq/work/'+job+'/price-room'
+   with c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),csrf='test',google_sub='owner')
+   self.assertIn(b'formnovalidate',c.get(path).data)
+   form=dict(self.data(rate='85',offer='590',other='17'),csrf='test',revision='0',action='refresh')
+   with patch('hq_job_price_room.sheet_assumptions',return_value={'monthly':'6200','capacity':'110'}) as refresh:
+    result=c.post(path,data=form)
+    self.assertEqual(result.status_code,200);refresh.assert_called_once()
+    self.assertIn(b'name="hours" type="number" min="0" step="any" value="6.5"',result.data)
+    self.assertIn(b'name="rate" type="number" min="0" step="any" value="85"',result.data)
+    self.assertIn(b'name="other" type="number" min="0" step="any" value="17"',result.data)
+    self.assertIn(b'name="offer" type="number" min="0" step=".01" value="590"',result.data)
+    self.assertIn(b'name="monthly" type="number" min="0" step="any" value="6200"',result.data)
+    self.assertIn(b'name="capacity" type="number" min="0" step="any" value="110"',result.data)
+    self.assertNotIn(b'Within your entered planning floor',result.data)
+    stale=c.post(path,data=dict(form,revision='9'))
+    self.assertIn(b'This job changed',stale.data)
+    refresh.assert_called_once()
+   with patch('hq_job_price_room.sheet_assumptions',side_effect=ValueError('Reconnect read-only Sheets')):
+    failed=c.post(path,data=form)
+    self.assertIn(b'Reconnect read-only Sheets',failed.data)
+    self.assertIn(b'name="rate" type="number" min="0" step="any" value="85"',failed.data)
+   with connect() as db:
+    self.assertEqual(db.execute('SELECT revision FROM hq_work_records WHERE id=?',(job,)).fetchone()['revision'],0)

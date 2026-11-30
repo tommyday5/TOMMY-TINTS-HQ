@@ -3256,3 +3256,52 @@ Independently verified #353 merged and #412 sole open. #412 exact original head 
 #353 independently confirmed merged. #412 exact combined head 3616f72920c27418be604d86d4bda41304333735 passed [CI 46457213636](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/46457213636), including dependency, syntax, integration/regression and app-update checks; patch reviewed, no review threads, base ec897868aa3f838e6faf375cbac60ee6a46ae08a matched main. Squash merge 69a46865a5ef12174eedb69e9836b9487d05ce24; Railway deployment 900b3f3e-bafb-485d-809a-17a5d6dde3b4 SUCCESS 17:01:33 UTC with matching commit. Original 1024 MB /data volume was attached at start; no infrastructure changes initiated. All 48 source workbook tabs enumerated read-only. #412 native actual charge-out comparison and missing-time labour PDF fix deployed; real authenticated owner-device acceptance and complete cost/tariff parity not established. No real times or material prices inferred.
 
 Read-only Business Affordability H12:H29/H32:H39 and H50 document-export link plus Cash Engine A4:I12 inspected. Native creditor-capacity already has versioned editable monthly/period observations and limited formula parity but no private printable saved-revision business affordability document. New branch supplies owner-authenticated, no-store PDF generation for exact saved input revision, current calculation model, observation window and retained partial-review provenance/exclusions, operating income/outgoings, separately disclosed funding/drawings, reported cash and shared modelled capacity. Every page marked PRIVATE DRAFT / NOT READY TO SEND / BANK DATA NOT VERIFIED; no external action, no creditor offer, no false send readiness, no new production records. Links to current and historical revisions; synthetic HTTP/formula regression tests pending exact-head CI and deployment. Category-level expenditure H32:H39, independent bank authenticity and full liability reconciliation remain unfinished; source rent/utilities and material categories do not have proved equivalent native splits. Preserve existing model and approval gates. Customer Bookings unchanged in this iteration; property-aware canonical work remains blocked on independent recovery verification and tested dependent schema migration. No authority promoted, no workbook cells or actual jobs/financial/legal records modified. Next: close draft document CI, then expense detail/category parity or another independent finance vertical slice; actual encrypted off-volume retention/offline verification and exact owner-approved historical manifests remain separate.
+
+
+## 30 November — 18:07 UTC: affordability PDF deployed; core expense detail
+PR #353 independently confirmed merged; #414 was sole open PR. Exact head
+34fd5c5e248d5b40eaefa47598efad769b8afdf9 passed [CI 46468961692](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/46468961692)
+(dependencies, Python syntax, integration/regression and app-update steps);
+patch reviewed and base matched main. Squash merged
+71999f18d20e72e7bf870fd6cf5774cb10cc6316; Railway deployment
+851db122-169e-49a0-951b-694b40bf1028 SUCCESS at 18:07:27 UTC, commit matches
+main. Original 1024 MB /data volume 540528d1-3953-4737-9d92-3c861575c5d4
+attached; no pending infrastructure changes. All 48 workbook tabs rechecked
+read-only; Business Affordability A1:H50 formula headings inspected.
+Owner can use Finance > Creditor affordability scenario (/hq/finance/creditor-capacity)
+to download private current or historical saved-revision PDFs; no independent bank
+verification or send readiness. Authenticated production acceptance not established.
+
+This branch implements the missing editable **owner-reviewed monthly core expense
+detail** for Business Affordability H32:H39: premises, fuel, tools/consumables,
+paint/consumables, software, insurance and utilities, attached to immutable
+scenario revisions. Explicitly confirm no overlap with growth/debt/other categories.
+Known zero remains distinct from unknown; itemised total cannot exceed saved
+core opex. Residual is labelled unitemised if any category unknown, otherwise
+other core costs; no additional expense or capacity change. Historical PDF
+regenerates from selected revision and current model, including the saved detail.
+No automatic mapping from broad native categories or worksheet transactions,
+no independently evidenced category-level averages or full formula parity:
+workbook uses mixed source formulas and distinct labels. Synthetic HTTP tests
+cover save/reload, invalid amounts, overlap guard, exact replay, stale revision,
+partial vs complete, clearing, old revision preservation, PDF and auth.
+New branch pending exact-head CI/deployment. No real records, bank actions,
+customer bookings or workbook cells changed. Bookings unchanged; property-aware
+canonical jobs require independent recovery verification and migration tests.
+Next: complete CI, then independent bank evidence/reconciliation and exact
+recovery/import approval, or another blocker-free finance/customer workflow.
+No historical domain authority promoted.
+
+
+## 30 November — 18:59 UTC: concurrent price-room integration checkpoint
+
+#353 confirmed merged. #415 original exact head 0c76a16676172b73591e15470187b4e483cf86fe passed [CI 46481073740](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/46481073740), including dependency, syntax, integration/regression and app-update checks; patch reviewed, no review threads. Concurrent #416 exact head 5f66dae1e0da9361be8e673773d0c9f840ef1b87 passed [CI 46483434562](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/46483434562), merged 716d848f4b1fe51826464a5e600bb010ae823b2e, Railway aa8567bc-2a84-4f3f-9201-ccd99bad6f06 SUCCESS at 18:23:35 UTC matching main. Original 1024 MB /data volume 540528d1-3953-4737-9d92-3c861575c5d4 attached, no staged changes; all 48 workbook tab names enumerated read-only. #416 provides private job-specific price-room scenario linked from native job card/timer, not a saved price or verified net profit. Code review identifies two independent pricing input risks: no saved planned rate falls back silently to £70 regardless of tier, and separate Sheets refresh form omits all existing scenario fields. Regress and fix these before treating this workflow as owner-accepted; do not overwrite actual job price. All five #415 changed files have identical base and main blobs; integrate on latest main preserving the price-room implementation and both test suites. Require combined exact-head CI before merge. No actual records, source workbook cells, bookings, payments or infrastructure configuration changed in this run. No production database contents or authenticated owner/customer device acceptance verified, no historical authority promoted. Recovery custody/offline verification, bounded manifest approval, property-aware canonical work and independent bank reconciliation remain open. Bookings unchanged.
+
+Price-room regression correction included in this combined branch: absent planned sale rate now remains unknown/blank and must be explicitly reviewed rather than silently assuming trade £70; saved rates (including explicit zero) are retained. The Sheets assumption refresh now submits the same planning form, changes only monthly overhead/billable capacity, preserves other entered fields on success/failure, and rejects a stale job revision before calling the provider. Added synthetic owner HTTP regression for known/missing rates, refresh success/failure, stale revision, no automatic calculation and unchanged canonical work revision. Combined branch CI pending; neither this fix nor affordability detail claimed deployed.
+
+
+## 30 November 20:00 UTC — concurrent finance overview and combined affordability integration
+
+Independent audit: main `269056146e4bcc789b11ff5cf71460604712d1dc` is Railway deployment `be24cd96-04bb-4215-a26c-befa62d29fc2` SUCCESS at 19:59:04 UTC, existing 1024 MB /data volume attached, no staged work. #353 remains merged. #417 (CI 46499104795) and #418 (CI 46500667970) merged and deployed: private visual cash movement and source job/tier charts, separate native classification, retained statement and read-only worksheet evidence. Neither the Monzo Live Feed worksheet nor quoted/completed job values establish independent bank receipts, verified balance or migration authority. Owner/device acceptance is unverified. All 48 workbook tabs re-enumerated read-only.
+
+#415 prior exact head d07a7826f477c79614ef1ce29afe0b87fdf35fd9 passed CI 46490788806 (dependency, syntax, integration/regression and app-update checks); no review threads. Latest main moved through #417/#418; compare confirmed their seven files are disjoint from #415's eight modified files. Combined tree based on exact current main retains all visual finance changes and the reviewed affordability expense detail + job negotiation fixes and synthetic tests. Require new exact-head full CI before merge; no new production records, workbook writes, actual bank verification, migration/cutover or external actions. Next: close combined #415; use retained statement and native matching for independent bank reconciliation, preserve separate cash/quoted figures; property-aware canonical work still requires independent recovery evidence before parent schema changes. Customer Bookings unchanged; device acceptance and bounded manifest approval remain open.

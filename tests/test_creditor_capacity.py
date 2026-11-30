@@ -131,6 +131,60 @@ class BusinessAffordabilityHttpTests(unittest.TestCase):
             self.assertEqual(snapshot()[0][3]["state"]["requested_monthly"],40000)
             self.assertEqual(app.test_client().get(url).status_code,302)
 
+    def test_core_expense_detail_is_revisioned_and_never_added_to_totals(self):
+        from hq_creditor_capacity import core_expense_summary, draft_statement_lines, saved_draft_revision
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp, "HQ_SESSION_SECRET":"synthetic",
+            "GOOGLE_CLIENT_ID":"test", "GOOGLE_CLIENT_SECRET":"test",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid",
+        }), patch("hq_creditor_capacity.storage_ready", return_value=True):
+            client=app.test_client()
+            url="/hq/finance/creditor-capacity"
+            self.assertEqual(client.get(url).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="test")
+            values=CapacityFormulaTests().fixture()
+            form={k:str(v/100) for k,v in values.items() if k!="mode"}
+            form.update(mode=values["mode"],as_of="2026-01-30",csrf="test",
+                        revision="0",operation="a"*32,confirm="yes")
+            self.assertEqual(client.post(url,data=form).status_code,303)
+            old=saved_draft_revision(1)
+            self.assertNotIn("core_expenses",old["state"])
+            self.assertFalse(core_expense_summary(old["state"])["complete"])
+            detail=dict(form,revision="1",operation="b"*32,core_premises="600",
+                        core_fuel="100",core_insurance="0")
+            self.assertEqual(client.post(url,data=detail).status_code,409)
+            detail["core_expenses_confirm"]="yes"
+            self.assertEqual(client.post(url,data=dict(detail,core_fuel="401")).status_code,409)
+            self.assertEqual(client.post(url,data=dict(detail,core_fuel="-1")).status_code,409)
+            self.assertEqual(len(snapshot()[0]),1)
+            self.assertEqual(client.post(url,data=detail).status_code,303)
+            self.assertEqual(client.post(url,data=detail).status_code,303)
+            self.assertEqual(client.post(url,data=dict(detail,core_fuel="101")).status_code,409)
+            self.assertEqual(client.post(url,data=dict(detail,operation="c"*32)).status_code,409)
+            partial=saved_draft_revision(2)
+            self.assertEqual(core_expense_summary(partial["state"])["residual"],30000)
+            self.assertFalse(core_expense_summary(partial["state"])["complete"])
+            self.assertEqual(business_affordability(old["state"]),business_affordability(partial["state"]))
+            lines=draft_statement_lines(partial)
+            self.assertIn("Insurance: £0.00",lines)
+            self.assertIn("Software: Unknown / not entered",lines)
+            self.assertIn("Unitemised core expenditure (includes unknown categories): £300.00",lines)
+            self.assertIn(b"Unitemised core expenditure",client.get(url).data)
+            complete=dict(detail,revision="2",operation="d"*32,core_tools="20",
+                          core_paint="30",core_software="40",core_utilities="10")
+            self.assertEqual(client.post(url,data=complete).status_code,303)
+            latest=saved_draft_revision(3)
+            self.assertTrue(core_expense_summary(latest["state"])["complete"])
+            self.assertIn("Other core operating costs: £200.00",draft_statement_lines(latest))
+            self.assertEqual(business_affordability(old["state"]),business_affordability(latest["state"]))
+            self.assertEqual(client.get(url+"/draft/2.pdf").status_code,200)
+            self.assertEqual(client.post(url,data=dict(form,revision="3",operation="e"*32)).status_code,303)
+            self.assertNotIn("core_expenses",saved_draft_revision(4)["state"])
+            self.assertEqual(saved_draft_revision(2),partial)
+            self.assertEqual(saved_draft_revision(1),old)
+            self.assertEqual(app.test_client().get(url+"/draft/2.pdf").status_code,302)
+
     def test_private_draft_pdf_uses_selected_saved_revision(self):
         from hq_creditor_capacity import draft_statement_lines, saved_draft_revision
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {

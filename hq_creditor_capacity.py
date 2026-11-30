@@ -47,6 +47,29 @@ PERIOD_MONEY = {
 }
 PERIOD_OPTIONAL = {"director_drawings": "Director remuneration / drawings"}
 
+# Business Affordability H32:H39: owner-reviewed monthly subdivisions of
+# core operating costs, never additional outgoings. Native category names
+# are not equivalent to workbook labels, so do not auto-allocate them.
+CORE_EXPENSES = {
+    "premises": "Premises / rent",
+    "fuel": "Fuel",
+    "tools": "Tools / consumables",
+    "paint": "Paint / consumables",
+    "software": "Software",
+    "insurance": "Insurance",
+    "utilities": "Utilities",
+}
+
+
+def core_expense_summary(data):
+    amounts = data.get("core_expenses", {})
+    known = sum(amounts.values())
+    complete = all(key in amounts for key in CORE_EXPENSES)
+    return dict(amounts=amounts, known=known, complete=complete,
+                residual=data["opex"]-known,
+                residual_label="Other core operating costs" if complete else "Unitemised core expenditure (includes unknown categories)")
+
+
 
 def _evidence_date(raw):
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
@@ -173,6 +196,17 @@ def _fields(form):
     if data["mode"] not in ("conservative", "exclude_growth"):
         raise ValueError("Choose the growth treatment.")
     data["as_of"] = raw
+    detail = {}
+    for key in CORE_EXPENSES:
+        value = _amount(form.get("core_" + key, ""))
+        if value is not None:
+            detail[key] = value
+    if detail:
+        if form.get("core_expenses_confirm") != "yes":
+            raise ValueError("Confirm that the monthly expense detail is included in core operating expenditure only.")
+        if sum(detail.values()) > data["opex"]:
+            raise ValueError("Monthly expense detail exceeds core operating expenditure; review overlapping amounts.")
+        data["core_expenses"] = detail
     return data
 
 
@@ -349,6 +383,13 @@ def draft_statement_lines(entry):
         "Modelled safe additional monthly capacity, shared across all creditors: " + money(a["safe_capacity"]),
         "Requested additional monthly payment: " + money(a["requested_monthly"]),
     ])
+    detail = core_expense_summary(d)
+    lines.append("Core expenditure detail (owner-entered monthly amounts, already included in operating expenditure)")
+    for key, label in CORE_EXPENSES.items():
+        lines.append(label + ": " + money(detail["amounts"].get(key)))
+    lines.append("Itemised subtotal: " + money(detail["known"]))
+    lines.append(detail["residual_label"] + ": " + money(detail["residual"]))
+    lines.append("No automatic bank classification or verification. Blank categories are unknown; growth and debt are excluded from this breakdown.")
     if result["critical"]:
         lines.append("Critical owner-support dependency: modelled additional capacity is zero.")
     if a["requested_monthly"] is not None:
@@ -357,7 +398,7 @@ def draft_statement_lines(entry):
     lines.extend([
         "Review requirements",
         "No independently authenticated bank figures, complete liability reconciliation, creditor-specific agreement or current send readiness established.",
-        "Category-level expenditure evidence and bank-to-native reconciliation must be reviewed separately. This is not statutory accounts, proof of affordability, an admission of liability, an offer or a payment instruction.",
+        "Category-level expenditure and bank-to-native reconciliation are not independently verified. This is not statutory accounts, proof of affordability, an admission of liability, an offer or a payment instruction.",
     ])
     return lines
 
@@ -454,5 +495,6 @@ def register(bp):
                                revision=latest["revision"] if latest else 0, history=history,
                                result=result, affordability=business_affordability(data) if latest else None,
                                optional_money=OPTIONAL_MONEY, period_money=PERIOD_MONEY, period_optional=PERIOD_OPTIONAL,
+                               core_expenses=CORE_EXPENSES, core_detail=core_expense_summary(data) if latest else None,
                                summary=summary, warning=warning, error=error,
                                csrf=session.get("csrf", ""), operation=uuid.uuid4().hex), code, {"Cache-Control":"no-store"}
