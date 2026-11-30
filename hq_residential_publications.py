@@ -5,8 +5,10 @@ import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+from io import BytesIO
+from xml.sax.saxutils import escape
 
-from flask import abort, redirect, render_template, request, session
+from flask import abort, redirect, render_template, request, session, send_file
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_customer_portal import active_customer, _digest, _now, _tables as portal_tables
@@ -26,7 +28,14 @@ def setup(db):
         address TEXT NOT NULL, film_description TEXT NOT NULL, total TEXT NOT NULL,
         published_by TEXT NOT NULL, published_at TEXT NOT NULL,
         withdrawn_at TEXT, withdrawn_by TEXT, decision TEXT CHECK(decision IN ('accepted','declined')),
-        decided_at TEXT, decision_operation TEXT UNIQUE)""")
+        decided_at TEXT, decision_operation TEXT UNIQUE, public_scope TEXT)""")
+    # Additive only: old publications retain NULL, never infer previously agreed scope.
+    if not any(row["name"] == "public_scope" for row in db.execute("PRAGMA table_info(hq_residential_publications)")):
+        try:
+            db.execute("ALTER TABLE hq_residential_publications ADD COLUMN public_scope TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS hq_residential_active_quote
         ON hq_residential_publications(quote_id) WHERE withdrawn_at IS NULL""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS hq_residential_active_enquiry
@@ -71,6 +80,44 @@ def check_post(csrf_key):
     if request.form.get("confirm")!="yes":
         abort(400)
 
+def public_document_lines(p, *, owner=False, fresh=True):
+    """Allowlisted immutable publication fields, not the current calculator or enquiry."""
+    lines = [
+        "Tommy Tints - residential estimate and response record",
+        "Estimate reference: " + p["quote_id"],
+        "Publication reference: " + p["id"],
+        "Property: " + p["address"],
+        "Film: " + (p["film_description"] or "Not specified"),
+        "Installation scope: " + (p["public_scope"] or "Not separately recorded in this historical publication"),
+        "Proposed total: GBP " + p["total"],
+        "Published (UTC): " + p["published_at"],
+        "Response: " + (p["decision"] or "Awaiting response"),
+    ]
+    if p["decided_at"]:
+        lines.append("Response recorded (UTC): " + p["decided_at"])
+    if owner and p["withdrawn_at"]:
+        lines.append("Withdrawn (UTC): " + p["withdrawn_at"] + " - historical record only.")
+    elif owner and not fresh:
+        lines.append("Source has changed - historical record only, not a current work authorisation.")
+    lines.append("This records the published estimate and response only. It is not an invoice, payment receipt, confirmed appointment or job authorisation.")
+    return lines
+
+
+def publication_pdf(p, *, owner=False, fresh=True):
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    out = BytesIO()
+    style = getSampleStyleSheet()["Normal"]
+    style.splitLongWords = 1
+    story = []
+    for line in public_document_lines(p, owner=owner, fresh=fresh):
+        story.extend((Paragraph(escape(line).replace("\n", "<br/>"), style), Spacer(1, 9)))
+    SimpleDocTemplate(out).build(story)
+    out.seek(0)
+    return send_file(out, mimetype="application/pdf", as_attachment=True,
+                     download_name="Tommy-Tints-residential-estimate-record.pdf", max_age=0)
+
+
 def register(bp):
     @bp.route("/hq/residential-tinting/<quote_id>/publication",methods=["GET","POST"])
     @required
@@ -107,13 +154,18 @@ def register(bp):
                         abort(400)
                     prior=db.execute("SELECT * FROM hq_residential_publications WHERE id=?",(pid,)).fetchone()
                     if action=="publish":
+                        scope=request.form.get("scope","").strip()
+                        if len(scope)>1000 or any(ord(ch)<32 and ch not in "\r\n\t" for ch in scope):
+                            abort(400)
                         revision=request.form.get("revision","")
                         if not re.fullmatch(r"[1-9][0-9]{0,8}",revision):
                             abort(400)
                         if prior:
-                            if (prior["quote_id"],prior["source_revision"],prior["published_by"])!=(quote_id,int(revision),actor):
+                            if (prior["quote_id"],prior["source_revision"],prior["published_by"],prior["public_scope"] or "")!=(quote_id,int(revision),actor,scope):
                                 abort(409)
                         else:
+                            if not scope:
+                                abort(400)
                             if not link or link["revision"]!=int(revision):
                                 abort(409)
                             if db.execute("""SELECT 1 FROM hq_residential_publications
@@ -122,10 +174,10 @@ def register(bp):
                                 abort(409)
                             db.execute("""INSERT INTO hq_residential_publications
                                 (id,quote_id,customer_id,source_id,source_revision,source_digest,
-                                 address,film_description,total,published_by,published_at)
-                                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(pid,quote_id,quote["customer_id"],
+                                 address,film_description,total,published_by,published_at,public_scope)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(pid,quote_id,quote["customer_id"],
                                 link["source_id"],link["revision"],link["digest"],public["address"],
-                                public["film_description"],public["total"],actor,event_time()))
+                                public["film_description"],public["total"],actor,event_time(),scope))
                     elif action=="withdraw":
                         if not prior or prior["quote_id"]!=quote_id:
                             abort(404)
@@ -136,6 +188,12 @@ def register(bp):
                     return redirect(target,303)
                 history=[dict(p, fresh=current(db,p)) for p in db.execute(
                     "SELECT * FROM hq_residential_publications WHERE quote_id=? ORDER BY published_at DESC,id",(quote_id,))]
+                if "document" in request.args:
+                    doc_id=request.args.get("document","")
+                    item=next((p for p in history if p["id"]==doc_id),None)
+                    if not item:
+                        abort(404)
+                    return publication_pdf(item,owner=True,fresh=item["fresh"])
                 can_publish=bool(link and not db.execute("""SELECT 1 FROM hq_residential_publications
                     WHERE withdrawn_at IS NULL AND (quote_id=? OR source_id=?)""",
                     (quote_id,link["source_id"])).fetchone())
@@ -166,6 +224,12 @@ def register(bp):
                 rows=[dict(p) for p in db.execute("""SELECT * FROM hq_residential_publications
                     WHERE customer_id=? AND withdrawn_at IS NULL ORDER BY published_at DESC,id""",(customer_id,))
                     if current(db,p)]
+                if request.method=="GET" and "document" in request.args:
+                    doc_id=request.args.get("document","")
+                    item=next((p for p in rows if p["id"]==doc_id),None)
+                    if not item:
+                        abort(404)
+                    return publication_pdf(item)
                 if request.method=="POST":
                     check_post("customer_portal_csrf")
                     pid=request.form.get("publication","")
@@ -190,7 +254,7 @@ def register(bp):
                     return redirect("/customer/residential-estimates",303)
                 # Explicit allowlist: no private provenance, actor, costs or source details.
                 items=[dict({k:p[k] for k in ("id","quote_id","address","film_description","total",
-                    "published_at","decision","decided_at")},operation=uuid.uuid4().hex) for p in rows]
+                    "published_at","decision","decided_at","public_scope")},operation=uuid.uuid4().hex) for p in rows]
         except (sqlite3.Error,OSError):
             abort(503)
         return render_template("residential_publication.html",owner=False,items=items,
