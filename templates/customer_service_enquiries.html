@@ -23,6 +23,7 @@
 <h3>Published native quotation{% if not p.current %} (historical revision){% endif %}</h3>
 <p>Published total £{{ '%.2f'|format(p.price_pence/100) }} · Planned deposit £{{ '%.2f'|format(p.deposit_pence/100) }} (not paid)</p>
 <p>{{ p.public_note }}</p>
+{% if p.lines %}<p><strong>Item prices for this published revision</strong></p><ul>{% for item in p.lines %}<li>{{ item.service }} — £{{ '%.2f'|format(item.amount_pence/100) }}</li>{% endfor %}</ul>{% else %}<p>This publication records the total only, not itemised prices.</p>{% endif %}
 {% if p.decision %}<p>Your response: {{ p.decision|title }} · revision {{ p.work_revision }}</p>{% endif %}
 {% if p.current and not p.decision %}
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="native_response"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ p.work_revision }}">
