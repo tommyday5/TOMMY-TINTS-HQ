@@ -427,6 +427,7 @@ def _correct_work_time(work_id, entry_id, payload, expected_revision, owner_iden
             hourly_cost_pence,actor_fingerprint,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?)""", (replacement, work_id, fields["operation_id"],
             fingerprint, fields["minutes"], old["stage"], old["note"], rate, actor, timestamp))
+        db.execute('INSERT INTO hq_work_time_intervals(entry_id,started_at,ended_at) SELECT ?,started_at,ended_at FROM hq_work_time_intervals WHERE entry_id=?', (replacement,entry_id))
         if kind == "rate":
             db.execute("INSERT INTO hq_work_time_rate_corrections VALUES (?,?,?,?)",
                 (replacement, entry_id, reason, timestamp))

@@ -1269,6 +1269,9 @@ class PersistentTimerTests(unittest.TestCase):
         self.assertEqual(append_work_time(self.job,payload,0,'owner'),first)
         self.assertEqual(time_ledger_snapshot(self.job)['minutes_total'],30)
         self.assertEqual(snapshot(self.job)['state'],'running')
+        corrected=correct_work_time_rate(self.job,first,{'operation_id':uuid.uuid4().hex,'hourly_cost_pounds':'18','reason':'Verified internal rate'},1,'owner')
+        with connect() as db:
+            self.assertIsNotNone(db.execute('SELECT 1 FROM hq_work_time_intervals WHERE entry_id=?',(corrected,)).fetchone())
         with self.assertRaisesRegex(ValueError,'overlaps saved'):
             append_work_time(self.job,{**payload,'operation_id':uuid.uuid4().hex},1,'owner')
         overlap={**payload,'operation_id':uuid.uuid4().hex,'earlier_start':'1970-01-02T03:46:40+00:00','earlier_end':'1970-01-02T04:46:40+00:00'}
