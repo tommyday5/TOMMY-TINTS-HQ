@@ -1,0 +1,100 @@
+"""Read-only job-specific negotiation scenario; never changes prices or timer sessions."""
+from decimal import Decimal, ROUND_CEILING, InvalidOperation
+import json
+import secrets
+from flask import abort, current_app, render_template, request, session
+from customer_request_store import connect
+from hq_auth import required
+from hq_native_work import native_work
+from hq_work_cost_overview import cost_overview_snapshot
+
+FIELDS={'hours':'Expected TOTAL working hours (including work already done)', 'materials':'Expected TOTAL material cost (£)', 'other':'Other direct job costs (£)', 'monthly':'Monthly core commitments (£)', 'growth':'Additional monthly growth / buffer (£)', 'debt':'Additional monthly debt repayments (£)', 'drawings':'Additional owner pay requirement (£)', 'capacity':'Realistic monthly BILLABLE hours', 'rate':'Minimum customer labour return (£/hour)', 'offer':'Proposed customer price (£)'}
+
+def amount(raw):
+    if not isinstance(raw,str) or not raw.strip():raise ValueError('Complete every scenario field. Missing amounts are not zero.')
+    try:d=Decimal(raw)
+    except InvalidOperation:raise ValueError('Use valid decimal numbers.')
+    if not d.is_finite() or d<0 or d>10000000:raise ValueError('Use finite, non-negative amounts.')
+    return d
+
+def calculate(values):
+    d={key:amount(values.get(key,'')) for key in FIELDS}
+    if d['hours']<=0 or d['capacity']<=0:raise ValueError('Working hours and billable capacity must be greater than zero.')
+    monthly=sum(d[k] for k in ('monthly','growth','debt','drawings'))
+    recovery=monthly/d['capacity']
+    hourly=max(d['rate'],recovery)
+    up=lambda x:x.quantize(Decimal('.01'),rounding=ROUND_CEILING)
+    floor=up(hourly*d['hours']+d['materials']+d['other'])
+    coverage=up(recovery*d['hours']+d['materials']+d['other'])
+    effective=(d['offer']-d['materials']-d['other'])/d['hours']
+    return dict(floor=floor,coverage=coverage,recovery=up(recovery),hourly=up(hourly),room=max(Decimal(0),d['offer']-floor),shortfall=max(Decimal(0),floor-d['offer']),effective=effective.quantize(Decimal('.01')),meets=d['offer']>=floor,monthly=monthly)
+
+
+def defaults(cost):
+    p=cost.get('workshop_plan_comparison') or {}
+    minutes=max(cost['labour_minutes'],p.get('planned_minutes') or 0)
+    material=cost['material_recorded_total_pence']
+    basis='Recorded materials only; check remaining materials before negotiating.'
+    if material is None:
+        material=p.get('planned_material_pence');basis='Estimated workshop-plan materials, not actual usage.'
+    values={k:'' for k in FIELDS}
+    values.update(hours=str(Decimal(minutes)/60) if minutes else '',materials=str(Decimal(material)/100) if material is not None else '',rate=str(Decimal(p.get('planned_sale_rate_pence') or 7000)/100),offer=str(Decimal(cost['price_pence'])/100) if cost['price_pence'] is not None else '')
+    source='Monthly figures are not verified from Google Sheets. Enter reviewed, non-overlapping amounts. The previously reported £6,100 is not assumed current.'
+    with connect() as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_creditor_capacity_scenarios'").fetchone():
+            row=db.execute('SELECT revision,state FROM hq_creditor_capacity_scenarios ORDER BY revision DESC LIMIT 1').fetchone()
+            if row:
+                saved=json.loads(row['state'])
+                # Growth includes stock/materials in the source. Do not count it again against job materials.
+                values['monthly']=str(Decimal(saved['opex'])/100)
+                source=f"Native affordability baseline revision {row['revision']}, as of {saved.get('as_of','unknown')}; owner-entered, not verified banking. Review overlap before use. Source growth/stock is deliberately not added automatically."
+    return values,basis,source
+
+
+def sheet_assumptions():
+    import time
+    import requests
+    provider=current_app.extensions['hq_sheets_connection']()
+    if not provider or provider[1]<=time.time():raise ValueError('Reconnect read-only Sheets to load current assumptions.')
+    from hq_sheets_live import SPREADSHEET_ID, read_finance
+    r=requests.get('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/Settings!A4:B12',params={'valueRenderOption':'UNFORMATTED_VALUE'},headers={'Authorization':'Bearer '+provider[0]},timeout=8)
+    r.raise_for_status()
+    data={}
+    for row in r.json().get('values',[]):
+        if len(row)>1:
+            if row[0] in data:raise ValueError('Duplicate spreadsheet settings require review.')
+            data[row[0]]=row[1]
+    result={}
+    for target,key in [('monthly','Monthly Overheads'),('capacity','Monthly Productive Hours')]:
+        v=data.get(key)
+        if type(v) not in (int,float):raise ValueError('Missing numeric spreadsheet assumption.')
+        result[target]=str(amount(str(v)))
+    if Decimal(result['capacity'])<=0:raise ValueError('Billable capacity must be positive.')
+    return result
+
+
+@native_work.route('/hq/work/<work_id>/price-room',methods=['GET','POST'])
+@required
+def job_price_room(work_id):
+    try:cost=cost_overview_snapshot(work_id)
+    except (ValueError,LookupError):abort(404)
+    values,basis,source=defaults(cost);result=None;error=None
+    if request.method=='POST':
+        if request.content_length is None or request.content_length>8192:abort(413)
+        if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
+        values={k:request.form.get(k,'') for k in FIELDS}
+        try:
+            if request.form.get('action')=='refresh':
+                values.update(sheet_assumptions())
+                source='Fresh read-only Sheets Settings!B7 overheads and Settings!B8 productive hours. Planning assumptions, not verified actual capacity. Review additional commitments for overlap.'
+                raise StopIteration
+            if request.form.get('confirm')!='yes':raise ValueError('Confirm the monthly amounts exclude each other and job-specific costs.')
+            if amount(values['hours'])*60 < cost['labour_minutes']:raise ValueError('Total hours cannot be below already saved working time.')
+            if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
+            result=calculate(values)
+        except StopIteration:pass
+        except ValueError as exc:error=str(exc)
+        except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
+    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
+    response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
+    return response

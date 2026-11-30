@@ -1295,3 +1295,5 @@ register_price_resolution(native_work)
 import hq_grouped_job_pdf  # noqa: E402,F401
 
 import hq_material_usage_calculator  # noqa: E402,F401
+
+import hq_job_price_room  # noqa: E402,F401
