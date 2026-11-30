@@ -261,3 +261,8 @@ def workspace():
             out=BytesIO();style=getSampleStyleSheet()['Normal'];SimpleDocTemplate(out).build([item for line in lines for item in (Paragraph(escape(line),style),Spacer(1,12))]);out.seek(0)
             return send_file(out,mimetype='application/pdf',download_name='Tommy-Tints-residential-estimate.pdf',as_attachment=True)
     return render_template('hq_residential.html',customers=customers,history=history,values=values,result=result,error=error,saved=saved,csrf=session['csrf'],operation=operation,stamp=signature,sources=sources),status
+
+
+# Register the scoped estimate publication routes on the existing private/no-store blueprint.
+from hq_residential_publications import register as register_publications
+register_publications(residential)
