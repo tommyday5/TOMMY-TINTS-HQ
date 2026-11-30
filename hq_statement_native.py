@@ -136,9 +136,9 @@ def creation_available(db, review, event):
                           (uk_day(event), event["amount_pence"])).fetchone()
 
 
-def creation_preview(db, batch, source, description):
+def creation_preview(db, batch, source, description, category="unclassified"):
     """A single owner-reviewed source movement; never a bank-verified receipt."""
-    from hq_native_finance import money, text
+    from hq_native_finance import CATEGORIES, money, text, validate_explicit_direction
     description = text(description)
     review = _statement_review(db, batch)
     if not review or review["statement"]["withdrawal_reason"] is not None:
@@ -148,14 +148,22 @@ def creation_preview(db, batch, source, description):
         raise ValueError("Choose a nonzero retained movement.")
     if not creation_available(db, review, event):
         raise ValueError("Source history or possible native duplicate; review the existing register.")
+    if category not in CATEGORIES:
+        raise ValueError("Choose an existing native classification.")
+    validate_explicit_direction(category, event["amount_pence"])
+    if category == "customer_income" and event["amount_pence"] < 0:
+        raise ValueError("Customer income must be incoming; review refunds separately.")
+    if category in ("materials", "fuel", "insurance", "rent_utilities", "equipment",
+                    "subscriptions", "vehicle", "creditor_payment", "director_drawings") and event["amount_pence"] > 0:
+        raise ValueError("Expense classification must be outgoing; review refunds separately.")
     data = dict(batch=batch, source=source, event=event,
                 account=review["statement"]["account_ref"], day=uk_day(event),
                 description=description, amount=event["amount_pence"],
-                category="unclassified", reviewed=0)
+                category=category, reviewed=int(category != "unclassified"))
     return dict(data=data, approval=digest(data))
 
 
-def create_native(db, batch, source, description, approval, op, actor):
+def create_native(db, batch, source, description, approval, op, actor, category="unclassified"):
     from hq_native_finance import capture_transaction, audit
     from hq_transaction_accounts import set_account
     if not HEX.fullmatch(op):
@@ -168,13 +176,14 @@ def create_native(db, batch, source, description, approval, op, actor):
         event = next((e for e in review["events"] if e["evidence_id"] == source), None) if review else None
         if (prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source
                 and prior["approval"] == approval and old["description"] == description.strip()
+                and old["category"] == category
                 and current and current["state"] == "linked" and current["native_id"] == prior["native_id"]
                 and current["id"] == old["comparison_id"] and current["batch"] == batch
                 and review and review["statement"]["withdrawal_reason"] is None and event
                 and evidence(review, event, native(db, prior["native_id"])) == json.loads(current["evidence"])["data"]):
             return prior["native_id"]
         raise ValueError("Creation already used or evidence changed.")
-    proposal = creation_preview(db, batch, source, description)
+    proposal = creation_preview(db, batch, source, description, category)
     if not secrets.compare_digest(proposal["approval"], approval):
         raise ValueError("Creation evidence changed; preview again.")
     data = proposal["data"]
@@ -184,7 +193,7 @@ def create_native(db, batch, source, description, approval, op, actor):
     db.execute("SAVEPOINT statement_create")
     try:
         db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
-                   (ref, data["day"], data["description"], data["amount"], "unclassified", 0, 1))
+                   (ref, data["day"], data["description"], data["amount"], data["category"], data["reviewed"], 1))
         capture_transaction(db, db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref,)).fetchone(), "saved")
         audit(db, "transaction", ref, 1)
         set_account(db, ref, 1, 0, data["account"], "Owner-approved retained statement creation",
@@ -287,7 +296,7 @@ def register(bp):
                         if action=="preview":
                             proposal=preview(db,batch,source,request.form.get("native_id",""))
                         elif action=="preview_create":
-                            creation=creation_preview(db,batch,source,request.form.get("description",""))
+                            creation=creation_preview(db,batch,source,request.form.get("description",""),request.form.get("category","unclassified"))
                         elif action in ("save","withdraw","create"):
                             op=request.form.get("operation","")
                             if not HEX.fullmatch(op) or request.form.get("confirm")!="yes":
@@ -295,7 +304,7 @@ def register(bp):
                             if action=="save":
                                 save(db,batch,source,request.form.get("native_id",""),request.form.get("approval",""),op,actor)
                             elif action=="create":
-                                create_native(db,batch,source,request.form.get("description",""),request.form.get("approval",""),op,actor)
+                                create_native(db,batch,source,request.form.get("description",""),request.form.get("approval",""),op,actor,request.form.get("category","unclassified"))
                             else:
                                 withdraw(db,batch,source,int(request.form.get("target","")),request.form.get("reason",""),op,actor)
                             return "",303,{"Location":f"/hq/finance/statement-evidence/{batch}/native","Cache-Control":"no-store"}
@@ -312,6 +321,7 @@ def register(bp):
             return "Retained statement evidence is inconsistent.",409,{"Cache-Control":"no-store"}
         except (sqlite3.Error,OSError):
             return "Persistent evidence unavailable.",503,{"Cache-Control":"no-store"}
-        return render_template("finance_statement_native.html",batch=batch,review=review,
+        from hq_native_finance import CATEGORIES
+        return render_template("finance_statement_native.html",batch=batch,review=review,categories=CATEGORIES,
             rows=rows,history=history,proposal=proposal,creation=creation,error=error,
             csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
