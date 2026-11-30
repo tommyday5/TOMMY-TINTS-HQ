@@ -51,6 +51,28 @@ def defaults(cost):
     return values,basis,source
 
 
+def sheet_assumptions():
+    import time
+    import requests
+    provider=current_app.extensions['hq_sheets_connection']()
+    if not provider or provider[1]<=time.time():raise ValueError('Reconnect read-only Sheets to load current assumptions.')
+    from hq_sheets_live import SPREADSHEET_ID, read_finance
+    r=requests.get('https://sheets.googleapis.com/v4/spreadsheets/'+SPREADSHEET_ID+'/values/Settings!A4:B12',params={'valueRenderOption':'UNFORMATTED_VALUE'},headers={'Authorization':'Bearer '+provider[0]},timeout=8)
+    r.raise_for_status()
+    data={}
+    for row in r.json().get('values',[]):
+        if len(row)>1:
+            if row[0] in data:raise ValueError('Duplicate spreadsheet settings require review.')
+            data[row[0]]=row[1]
+    result={}
+    for target,key in [('monthly','Monthly Overheads'),('capacity','Monthly Productive Hours')]:
+        v=data.get(key)
+        if type(v) not in (int,float):raise ValueError('Missing numeric spreadsheet assumption.')
+        result[target]=str(amount(str(v)))
+    if Decimal(result['capacity'])<=0:raise ValueError('Billable capacity must be positive.')
+    return result
+
+
 @native_work.route('/hq/work/<work_id>/price-room',methods=['GET','POST'])
 @required
 def job_price_room(work_id):
@@ -62,11 +84,17 @@ def job_price_room(work_id):
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
         values={k:request.form.get(k,'') for k in FIELDS}
         try:
+            if request.form.get('action')=='refresh':
+                values.update(sheet_assumptions())
+                source='Fresh read-only Sheets Settings!B7 overheads and Settings!B8 productive hours. Planning assumptions, not verified actual capacity. Review additional commitments for overlap.'
+                raise StopIteration
             if request.form.get('confirm')!='yes':raise ValueError('Confirm the monthly amounts exclude each other and job-specific costs.')
             if amount(values['hours'])*60 < cost['labour_minutes']:raise ValueError('Total hours cannot be below already saved working time.')
             if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
             result=calculate(values)
+        except StopIteration:pass
         except ValueError as exc:error=str(exc)
+        except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
     response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response

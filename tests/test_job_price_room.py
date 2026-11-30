@@ -28,3 +28,14 @@ class PriceRoomTests(unittest.TestCase):
    self.assertEqual(c.post(path,data=self.data()).status_code,403)
    r=c.post(path,data=dict(self.data(),csrf='test',revision='0',confirm='yes'));self.assertEqual(r.status_code,200);self.assertIn(b'41.00',r.data)
    with connect() as db:self.assertEqual(db.execute('SELECT revision,price_pence FROM hq_work_records WHERE id=?',(job,)).fetchone()['revision'],0)
+
+ def test_sheet_assumptions_numeric_only_and_read_only(self):
+  from unittest.mock import patch,Mock
+  import time
+  from hq_job_price_room import sheet_assumptions
+  with app.app_context(),patch.dict(app.extensions,hq_sheets_connection=lambda:('synthetic-token',time.time()+60)),patch('requests.get') as get:
+   response=Mock();response.json.return_value={'values':[['Monthly Overheads',6100],['Monthly Productive Hours',132]]};get.return_value=response
+   self.assertEqual(sheet_assumptions(),{'monthly':'6100','capacity':'132'})
+   self.assertEqual(get.call_count,1)
+   response.json.return_value={'values':[['Monthly Overheads','unknown'],['Monthly Productive Hours',132]]}
+   with self.assertRaises(ValueError):sheet_assumptions()
