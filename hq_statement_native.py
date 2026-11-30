@@ -79,6 +79,9 @@ def preview(db, batch, source, ref):
     event = next((e for e in review["events"] if e["evidence_id"] == source), None)
     if event is None or not HEX.fullmatch(ref):
         raise ValueError("Select exact source and native record.")
+    from hq_supplier_statement_links import reserved
+    if reserved(db,ref=ref,source=source):
+        raise ValueError("Withdraw the supplier evidence link before replacing this comparison.")
     data = evidence(review, event, native(db, ref))
     previous = latest(db, source)
     if previous and previous["state"] == "linked":
