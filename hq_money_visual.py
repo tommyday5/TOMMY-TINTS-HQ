@@ -61,14 +61,21 @@ def report(start,end):
     return dict(count=len(rows),months=sorted(months.items()),spending=sorted(spending.items(),key=lambda x:-x[1]),income=reviewed_income,drawings=drawings,funding=funding,transfers=transfers,pending=pending,
         bank_in=bank_in,bank_out=bank_out,bank_count=len(events),balances=balances,coverage=coverage)
 
-@finance.get('/hq/finance/visual')
+@finance.route('/hq/finance/visual',methods=['GET','POST'])
 @required
 def money_visual():
+    if request.method=='POST':
+        request.max_content_length=2048
+        import secrets
+        from flask import session
+        if not session.get('csrf') or not secrets.compare_digest(request.form.get('csrf',''),session['csrf']):abort(403)
+    from hq_finance_live_source import get_source,summarise
+    source=get_source(force=request.method=='POST')
     today=datetime.now(ZoneInfo('Europe/London')).date();mode=request.args.get('period','month')
     try:
         start,end=period(mode,today,request.args.get('start'),request.args.get('end'));data=report(start,end);native=snapshot()
     except (ValueError,KeyError):abort(400,'Financial source or period needs review.')
     upcoming=[b for b in native['bills'] if b['status']=='planned' and not b['archived'] and b['due']<=(today+timedelta(days=7)).isoformat()]
-    response=current_app.make_response(render_template('finance_visual.html',upcoming=upcoming,data=data,native=native,start=start,end=end,mode=mode,today=today.isoformat()))
+    response=current_app.make_response(render_template('finance_visual.html',upcoming=upcoming,source=source,live=summarise(source,start,end),data=data,native=native,start=start,end=end,mode=mode,today=today.isoformat()))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response
