@@ -78,10 +78,15 @@ def context(db, bill_id, allocation, ref, reason):
     from hq_receipt_statement_links import active_links as receipt_links, active_groups
     from hq_refund_receipt_links import active_links as refund_links
     from hq_transfer_pairs import active_pairs
-    if (any(l["transaction_id"] == ref for l in receipt_links(db))
-            or any(l["transaction_id"] == ref for l in active_groups(db))
-            or any(ref in (l["receipt_id"],l["refund_id"]) for l in refund_links(db))
-            or any(ref in (l["outgoing"],l["incoming"]) for l in active_pairs(db))):
+    source = link["source"]
+    def saved_data(l):
+        return json.loads(l["payload"])["data"]
+    if (any(l["transaction_id"] == ref or saved_data(l)["source"] == source
+            for l in list(receipt_links(db)) + list(active_groups(db)))
+            or any(ref in (l["receipt_id"],l["refund_id"]) or source in
+                   (saved_data(l)["source"],saved_data(l)["receipt"]["source"]) for l in refund_links(db))
+            or any(ref in (l["outgoing"],l["incoming"]) or source in
+                   (saved_data(l)["outgoing"]["source"],saved_data(l)["incoming"]["source"]) for l in active_pairs(db))):
         raise ValueError("Movement is reserved by another native evidence review.")
     return dict(allocation=dict(row),record=record,event=event,batch=link["batch"],
                 source=link["source"],comparison_id=link["id"],reason=reason.strip())
