@@ -564,5 +564,71 @@ class ProductProceedTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],5)
 
 
+    def test_order_stock_reserve_release_and_fulfil_without_double_deduction(self):
+        ident = request_to_proceed(self.basket,self.cid,uuid.uuid4().hex)
+        with app.app_context():
+            owner_review_proceed(ident,0,"approved","","owner")
+            order_id = owner_create_product_order(ident,1,"owner")
+        path = "/hq/product-proceed-requests"
+        form = dict(csrf="owner-csrf", action="order_stock",request_id=ident,
+                    revision="0",order_revision="0",stock_action="reserve",
+                    stock_reason="Synthetic shelf count")
+        self.assertEqual(self.owner.post(path,data=form).status_code,302)
+        self.owner_login()
+        self.assertEqual(self.owner.post(path,data=dict(form,csrf="wrong")).status_code,403)
+        self.assertEqual(self.owner.post(path,data=dict(form,order_revision="1")).status_code,409)
+        self.assertIn(b"Reserve exact approved product quantities",self.owner.get(path).data)
+        self.assertEqual(self.owner.post(path,data=form).status_code,303)
+        self.assertEqual(self.owner.post(path,data=form).status_code,303)
+        with commerce_db() as db:
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commerce_order_stock_events").fetchone()[0],1)
+        with app.app_context(), self.assertRaisesRegex(ValueError,"active stock reservation"):
+            owner_save_product_order(ident,0,"cancelled","","owner")
+        self.assertEqual(self.owner.post(path,data=dict(form,revision="1")).status_code,409)
+        self.assertEqual(self.owner.post(path,data=dict(form,revision="1",stock_action="fulfil")).status_code,409)
+        self.assertEqual(self.owner.post(path,data=dict(form,revision="1",stock_action="release")).status_code,303)
+        with commerce_db() as db:
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],5)
+        self.assertEqual(self.owner.post(path,data=dict(form,revision="2")).status_code,303)
+        with app.app_context():
+            owner_save_product_handover(ident,0,"record","collection_confirmation",
+                "synthetic-collection",datetime.now(timezone.utc).date().isoformat(),"","owner")
+        self.assertEqual(self.owner.post(path,data=dict(form,revision="3",stock_action="release")).status_code,409)
+        finish = dict(form,revision="3",stock_action="fulfil")
+        self.assertEqual(self.owner.post(path,data=finish).status_code,303)
+        self.assertEqual(self.owner.post(path,data=finish).status_code,303)
+        with commerce_db() as db:
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],4)
+            self.assertEqual([r[0] for r in db.execute(
+                "SELECT action FROM commerce_order_stock_events WHERE order_id=? ORDER BY revision",(order_id,))],
+                ["reserve","release","reserve","fulfil"])
+            self.assertEqual(db.execute("SELECT SUM(delta) FROM commerce_stock_movements WHERE product_id=?",
+                                        (self.product,)).fetchone()[0],-1)
+        with connect() as db:
+            self.assertEqual(tuple(db.execute("SELECT status,revision FROM hq_product_orders WHERE id=?",
+                                              (order_id,)).fetchone()),("open",0))
+        self.login_customer(self.mine,self.cid)
+        self.assertNotIn(b"Synthetic shelf count",self.mine.get("/customer/basket-requests").data)
+
+    def test_order_stock_insufficient_quantity_fails_without_ledger(self):
+        from hq_commerce import record_stock_movement, basket_quote
+        ident = request_to_proceed(self.basket,self.cid,uuid.uuid4().hex)
+        with app.app_context():
+            owner_review_proceed(ident,0,"approved","","owner")
+            owner_create_product_order(ident,1,"owner")
+        record_stock_movement(self.product,uuid.uuid4().hex,1,"used",5,"Synthetic stock exhausted")
+        self.owner_login()
+        form = dict(csrf="owner-csrf", action="order_stock",request_id=ident,
+                    revision="0",order_revision="0",stock_action="reserve",
+                    stock_reason="Synthetic shelf count")
+        self.assertEqual(self.owner.post("/hq/product-proceed-requests",data=form).status_code,409)
+        with commerce_db() as db:
+            self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commerce_order_stock_events").fetchone()[0],0)
+        with self.assertRaises(ValueError):
+            basket_quote([{"id":self.product,"quantity":1}],"collection")
+
+
 if __name__ == "__main__":
     unittest.main()

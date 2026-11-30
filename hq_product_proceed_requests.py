@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from flask import (Blueprint, abort, current_app, redirect, render_template,
                    request, session)
 from hq_auth import required
+from hq_commerce import change_order_stock, order_stock_history
 from hq_customer_portal import active_customer
 from hq_product_quote_lines import _load, _tables as quote_tables
 from hq_service_quotes import _db as canonical_db
@@ -345,6 +346,46 @@ def owner_create_product_order(ident, expected_revision, actor):
         return order_id
 
 
+def owner_change_order_stock(ident, order_revision, stock_revision, action, reason, actor):
+    """Explicit owner inventory action; never infer a sale from an order or receipt."""
+    _id(ident)
+    if type(order_revision) is not int or order_revision < 0:
+        raise ValueError("Invalid order revision")
+    fingerprint = _actor_fingerprint(actor)
+    with canonical_db() as db:
+        _tables(db)
+        # Lock order and quote while the separate commerce journal commits. No
+        # canonical writes are needed, so no cross-database partial write.
+        db.execute("BEGIN IMMEDIATE")
+        order = db.execute("""SELECT o.*,p.basket_id,p.status AS request_status,
+            h.state AS handover_state
+            FROM hq_product_orders o
+            JOIN hq_product_proceed_requests p ON p.id=o.request_id
+                AND p.customer_id=o.customer_id AND p.quote_id=o.quote_id
+            LEFT JOIN hq_product_order_handover h ON h.order_id=o.id
+            WHERE o.request_id=?""", (ident,)).fetchone()
+        if order is None:
+            raise LookupError("Product order not found")
+        if order["revision"] != order_revision:
+            raise ValueError("Order changed; reload before changing stock")
+        lines = None
+        if action == "reserve":
+            if (order["status"] != "open" or order["request_status"] != "approved"
+                    or order["handover_state"]):
+                raise ValueError("Only open approved orders before handover can reserve stock")
+            quote = _approved_unchanged_quote(db, order)
+            lines = [(line["source_ref"], line["quantity"]) for line in quote["lines"]
+                     if line["line_type"] == "product"]
+        elif action == "release":
+            if order["handover_state"] == "recorded":
+                raise ValueError("Recorded handover must be reviewed before releasing stock")
+        elif action == "fulfil":
+            if order["handover_state"] != "recorded" or order["status"] == "cancelled":
+                raise ValueError("Recorded noncancelled handover required")
+        return change_order_stock(order["id"], order_revision, stock_revision,
+                                  action, lines, reason, fingerprint)
+
+
 def owner_save_product_order(ident, expected_revision, status, public_note, actor):
     """Versioned owner-entered administration status, never a payment signal."""
     _id(ident)
@@ -372,6 +413,10 @@ def owner_save_product_order(ident, expected_revision, status, public_note, acto
             raise ValueError("Order changed; reload before saving")
         if row["status"] in ("closed", "cancelled"):
             raise ValueError("Closed or cancelled orders cannot be amended")
+        if status == "cancelled":
+            stock_history = order_stock_history(row["id"])
+            if stock_history and stock_history[0]["action"] == "reserve":
+                raise ValueError("Resolve the active stock reservation before cancelling this order")
         if status in ("open", "closed"):
             if row["request_status"] != "approved":
                 raise ValueError("Proceed approval no longer valid")
@@ -627,6 +672,7 @@ def owner_proceed_requests():
             ORDER BY CASE p.status WHEN 'pending' THEN 0 ELSE 1 END,
                      p.created_at DESC LIMIT 100""")]
         for item in rows:
+            item["stock_history"] = order_stock_history(item["order_id"]) if item["order_id"] else []
             item["deposit_history"] = (
                 [dict(event) for event in db.execute("""SELECT d.revision,d.order_revision,
                     d.proposed_pence,d.occurred_at,a.acknowledged_at
@@ -857,6 +903,13 @@ def owner_inbox():
             if request.form.get("action") == "order_create":
                 owner_create_product_order(
                     request.form.get("request_id"), int(raw),
+                    session.get("google_sub", ""))
+            elif request.form.get("action") == "order_stock":
+                order_revision = request.form.get("order_revision", "")
+                if not _REV.fullmatch(order_revision):
+                    abort(400)
+                owner_change_order_stock(request.form.get("request_id"), int(order_revision),
+                    int(raw), request.form.get("stock_action"), request.form.get("stock_reason", ""),
                     session.get("google_sub", ""))
             elif request.form.get("action") == "order_edit":
                 owner_save_product_order(
