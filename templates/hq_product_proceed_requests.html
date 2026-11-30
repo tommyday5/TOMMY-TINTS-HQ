@@ -46,7 +46,34 @@
 <button type="submit">Create native product order record</button>
 </form>
 {% else %}
-<p><strong>Order {{ item.order_id[:8]|upper }}</strong> · {{ item.order_status|replace('_',' ')|title }}. Owner-entered administrative record; no receipt, stock reservation or dispatch is implied.</p>
+<p><strong>Order {{ item.order_id[:8]|upper }}</strong> · {{ item.order_status|replace('_',' ')|title }}. Owner-entered administrative record; creation alone implies no receipt, reservation or dispatch.</p>
+<h4>Order inventory allocation</h4>
+{% set latest_stock = item.stock_history[0] if item.stock_history else none %}
+<p><strong>{{ {'reserve':'Reserved','release':'Released','fulfil':'Fulfilled'}.get(latest_stock.action,'Not allocated') if latest_stock else 'Not allocated' }}</strong>.
+Reservations reduce available catalogue stock; fulfilment does not deduct it twice. This is not payment or proof of physical stock count.</p>
+<p><a href="/hq/shop/stock">Review available quantities and stock movements</a>. Do not also record reserved units as a manual sale or use.</p>
+{% if (item.order_status == 'open' and item.quote_status == 'approved' and not item.handover_state and (not latest_stock or latest_stock.action == 'release')) or (latest_stock and latest_stock.action == 'reserve') %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="order_stock">
+<input type="hidden" name="request_id" value="{{ item.id }}">
+<input type="hidden" name="revision" value="{{ latest_stock.revision if latest_stock else 0 }}">
+<input type="hidden" name="order_revision" value="{{ item.order_revision }}">
+<label>Private stock evidence / reason <textarea name="stock_reason" minlength="5" maxlength="300" required rows="2"></textarea></label>
+{% if latest_stock and latest_stock.action == 'reserve' %}
+{% if item.handover_state != 'recorded' %}
+<p>Release only if the reserved units are physically available again; a dispute or cancellation alone does not return stock.</p>
+<button name="stock_action" value="release" type="submit">Release reserved units back to available stock</button>
+{% elif item.order_status != 'cancelled' %}
+<button name="stock_action" value="fulfil" type="submit">Confirm reserved stock handed over</button>
+{% endif %}
+{% else %}
+<button name="stock_action" value="reserve" type="submit">Reserve exact approved product quantities</button>
+{% endif %}
+</form>
+{% endif %}
+{% if item.stock_history %}<details><summary>Stock allocation history ({{ item.stock_history|length }})</summary>
+<ul>{% for event in item.stock_history %}<li>Revision {{ event.revision }} · {{ event.action|title }} · {{ event.occurred_at }} · {{ event.reason }}</li>{% endfor %}</ul></details>{% endif %}
 <h4>Proposed product deposit</h4>
 <p>Set the requested amount only. This does not create an invoice, payment link, actual balance or verified receipt. Leave blank to withdraw the proposed amount; zero is a distinct explicit proposal.</p>
 {% if item.deposit_revision and item.deposit_order_revision != item.order_revision %}<p role="status">Previous plan is no longer current; review before publishing again.</p>{% endif %}
