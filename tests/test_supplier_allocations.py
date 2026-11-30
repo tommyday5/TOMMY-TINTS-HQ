@@ -21,7 +21,7 @@ class SupplierAllocationTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.client=app.test_client()
         self.bill=dict(kind="bill",id="b"*32,revision=0,name="Synthetic supplier",
-            amount=12000,due="2026-11-20",status="planned",archived=False)
+            amount=12000,due="2025-02-01",status="planned",archived=False)
         self.api="/api/hq/finance/native"
         self.url="/hq/finance/bills/"+self.bill["id"]+"/allocations"
         self.headers={"X-HQ-CSRF":"test"}
