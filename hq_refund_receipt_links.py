@@ -35,6 +35,9 @@ def context(db, receipt_id, refund_id, reason):
         raise ValueError("A current reviewed receipt link is required.")
     mode, receipt = receipts[0]
     original = receipt["data"]["record"]
+    from hq_supplier_statement_links import reserved
+    if reserved(db,ref=refund_id):
+        raise ValueError("Withdraw the supplier evidence link before reusing this movement.")
     refund = native(db, refund_id)
     if (not refund or refund["category"] != "customer_refund" or not refund["reviewed"]
             or refund["amount"] >= 0 or split_active(db, refund_id)

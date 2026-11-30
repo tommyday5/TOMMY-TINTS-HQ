@@ -42,6 +42,9 @@ def active_pairs(db):
 def leg(db, ref):
     if not HEX.fullmatch(ref):
         raise ValueError("Exact transaction IDs required.")
+    from hq_supplier_statement_links import reserved
+    if reserved(db,ref=ref):
+        raise ValueError("Withdraw the supplier evidence link before reusing this movement.")
     record = native(db, ref)
     if (not record or record["category"] != "internal_transfer" or
             not record["reviewed"] or split_active(db, ref)):

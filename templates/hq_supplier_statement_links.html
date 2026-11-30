@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Supplier statement evidence · HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head><body><main>
+{% macro money(p) %}{{ "£{:,.2f}".format(p/100) }}{% endmacro %}
+<header><a href="/hq/finance/bills/{{ bill.id }}/allocations">Supplier payment allocations</a> · <a href="/hq/finance/statement-evidence">Retained statements</a> · <a href="/hq/finance/transaction-accounts">Transaction accounts</a></header>
+<h1>{{ bill.name }} — supplier statement evidence</h1>
+<p>Compare existing reported payments against existing retained statement movements. Neither source is independently authenticated. No payment, new transaction or change to bill balance results from linking or withdrawing evidence.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if allocations %}<h2>Review an exact expense movement</h2><form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview">
+<label>Reported payment<select name="allocation" required>{% for a in allocations %}<option value="{{ a.id }}">{{ money(a.amount) }} · {{ a.paid_on }} · {{ a.evidence }}</option>{% endfor %}</select></label>
+<label>Exact native transaction ID<input name="transaction_id" required pattern="[0-9a-f]{32}" maxlength="32"></label>
+<label>Evidence review reason (supplier identity and payment checked)<input name="reason" required maxlength="500"></label>
+<button>Preview supplier evidence link</button></form>{% else %}<p>No active reported allocations.</p>{% endif %}
+{% if proposal %}{% set d=proposal.data %}
+<h2>Exact evidence preview</h2><p>Reported {{ money(d.allocation.amount) }} on {{ d.allocation.paid_on }} · {{ d.allocation.evidence }}</p>
+<p>Native {{ money(d.record.amount) }} · {{ d.record.day }} · {{ d.record.description }} · {{ d.record.category }} · revision {{ d.record.revision }}</p>
+<p>Account {{ d.record.account_assignment.account_ref }} · <a href="/hq/finance/statement-evidence/{{ d.batch }}/native">Retained statement comparison</a> · source {{ d.source }}</p><p>{{ d.reason }}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="save"><input type="hidden" name="operation" value="{{ new_id() }}"><input type="hidden" name="allocation" value="{{ d.allocation.id }}"><input type="hidden" name="transaction_id" value="{{ d.record.id }}"><input type="hidden" name="reason" value="{{ d.reason }}"><input type="hidden" name="approval" value="{{ proposal.approval }}">
+<label><input type="checkbox" name="confirm" value="yes" required> I reviewed the exact supplier, account, date and amount; retain this evidence link only.</label><button>Save supplier evidence link</button></form>{% endif %}
+<h2>Active evidence links</h2>{% for link in links %}<article>
+<h3>{% if link.current %}Current owner-reviewed supplier link{% else %}Changed or withdrawn source — review required{% endif %}</h3>
+<p>{{ money(link.data.allocation.amount) }} · {{ link.data.allocation.paid_on }} · {{ link.data.record.description }} · {{ link.data.reason }}</p>
+<p>Transaction {{ link.row.transaction_id }} · <a href="/hq/finance/statement-evidence/{{ link.data.batch }}/native">Retained comparison</a></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="withdraw"><input type="hidden" name="operation" value="{{ new_id() }}"><input type="hidden" name="target" value="{{ link.row.id }}"><label>Withdrawal reason<input name="reason" required maxlength="500"></label><label><input type="checkbox" name="confirm" value="yes" required> Withdraw only the evidence link.</label><button>Withdraw link</button></form></article>{% else %}<p>No active evidence links.</p>{% endfor %}
+<h2>Evidence history</h2>{% for h in history %}<p>{{ h.created }} · {{ h.state }} · allocation {{ h.allocation }} · transaction {{ h.transaction_id }}</p>{% else %}<p>No history.</p>{% endfor %}
+<p>Changed links remain reserved until explicitly withdrawn. Split payments, processor fees, loan repayments and creditor payments require separate reconciliation; this screen is for exact whole expense debits only.</p>
+</main></body></html>

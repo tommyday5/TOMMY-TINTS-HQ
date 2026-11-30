@@ -285,3 +285,6 @@ register_receipt_statement_links(finance)
 
 from hq_bill_allocations import register as register_bill_allocations
 register_bill_allocations(finance)
+
+from hq_supplier_statement_links import register as register_supplier_statement_links
+register_supplier_statement_links(finance)
