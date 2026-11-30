@@ -72,6 +72,10 @@ code{overflow-wrap:anywhere}
 </form>
 {% if record %}
 <div class="panel">
+<h2>Customer review of shared plan</h2>
+<p>Current response: {% if customer_plan_response %}<strong>{% if customer_plan_response.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %}</strong> · {{ customer_plan_response.created_at[:10] }}{% else %}No response to current shared details{% endif %}.</p>
+<p>Review requested means contact or clarify through your normal approved process. Responses are not price or contract acceptance, a booking or payment. Changes to a plan revision or visible vehicle details require a new response.</p>
+<details><summary>Customer response history</summary><ul>{% for e in customer_plan_response_history %}<li>Revision {{ e.revision }} · {% if e.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %} · {{ e.created_at }} · customer {{ e.customer_id[:10] }}</li>{% else %}<li>No responses recorded.</li>{% endfor %}</ul></details>
 <h2>Completed visit entitlements (native HQ only)</h2>
 <p><strong>{{ entitlement.used }} linked completed visit{{ '' if entitlement.used == 1 else 's' }}</strong>
 {% if entitlement.included is not none %} out of {{ entitlement.included }} included · <strong>{{ entitlement.remaining }} remaining</strong>{% else %} · no allowance set{% endif %}.</p>
