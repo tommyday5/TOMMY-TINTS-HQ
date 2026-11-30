@@ -14,7 +14,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 @media(max-width:600px){.grid{grid-template-columns:1fr}}
 @media print{body{background:white;color:black;padding:0}.panel{background:white;color:black;border:1px solid #555;break-inside:avoid}.number{color:black}p,.hint{color:#333}.no-print{display:none}.notice{background:white;color:black;border-color:#888}}
 </style></head><body><main>
-<nav class="no-print"><a href="/hq/work/{{ work.id }}/edit">← HQ work</a> · <a href="/hq/work/{{ work.id }}/time">Edit time ledger</a> · <a href="/hq/work/{{ work.id }}/materials">Edit material ledger</a> · <a href="/hq/work/{{ work.id }}/expenses">Edit expense ledger</a> · <a href="/?page=jobs">Job cards</a></nav>
+<nav class="no-print"><a href="/hq/work/{{ work.id }}/edit">← HQ work</a> · <a href="/hq/work/{{ work.id }}/time">Edit time ledger</a> · <a href="/hq/work/{{ work.id }}/materials">Edit material ledger</a> · <a href="/hq/work/{{ work.id }}/expenses">Edit expense ledger</a> · <a href="/hq/work/{{ work.id }}/price-resolution">Private price resolution</a> · <a href="/?page=jobs">Job cards</a></nav>
 <h1>Recorded job costs · {{ work.id[:10] }}</h1>
 <section class="panel">
 <p><strong>{{ work.customer_name }}</strong> · {{ work.make }} {{ work.model }} · {{ work.registration }}</p>

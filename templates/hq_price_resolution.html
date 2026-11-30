@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Private price resolution — Tommy Tints HQ</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#090a0f;color:#f4f5f7}
+*{box-sizing:border-box}body{margin:0;padding:clamp(14px,4vw,32px)}main{max-width:850px;margin:auto}
+a{color:#ff737c}p{line-height:1.5}.panel{background:#181b21;border:1px solid #3b3d43;border-radius:14px;padding:18px;margin:16px 0}
+label{display:block;margin:12px 0}input,select,textarea{display:block;width:100%;font:inherit;padding:10px;border:1px solid #85858e;border-radius:6px;background:#11131a;color:white}
+input[type=checkbox]{display:inline;width:auto}button{background:#c9182b;color:white;font:inherit;font-weight:700;border:0;border-radius:8px;padding:13px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px}.warning{border-left:4px solid #efce36;padding:12px}
+dt{font-weight:700}dd{margin:0 0 12px}details{margin:10px 0} @media(max-width:600px){.grid{grid-template-columns:1fr}}
+</style></head><body><main>
+<nav><a href="/hq/work/{{ work.id }}/costs">← Recorded job costs</a> · <a href="/?page=jobs">Job cards</a></nav>
+<h1>Private price resolution</h1><p>{{ work.service }} · {{ work.status|replace('_',' ') }} · <code>{{ work.id }}</code></p>
+<p>Canonical recorded price: {% if work.price_pence is none %}Unknown{% else %}£{{ '%.2f'|format(work.price_pence/100) }}{% endif %}. This is not a receipt or necessarily an agreed price.</p>
+<p class="warning">Internal negotiation planning only. The calculation mirrors the worksheet's preferred/floor settlement rounding and goodwill adjustment using explicitly reviewed inputs. The floor is not a proven break-even or sustainable margin. Do not send this page to customers.</p>
+{% if error %}<p role="alert" class="warning">{{ error }}</p>{% endif %}
+{% if latest %}{% set result=latest.data.result %}
+<section class="panel"><h2>Latest saved scenario</h2>
+<p>Revision {{ latest.revision }} · {{ latest.occurred_at }}</p>
+{% if latest.work_revision != work.revision %}<p class="warning">Historical scenario: the work record has changed. Review the basis and save a new scenario before using it.</p>{% endif %}
+<dl class="grid">
+<dt>Preferred settlement</dt><dd>£{{ '%.2f'|format(result.preferred/100) }}</dd>
+<dt>Internal floor scenario</dt><dd>£{{ '%.2f'|format(result.floor/100) }}</dd>
+<dt>Commercial reference including applicable travel</dt><dd>£{{ '%.2f'|format(result.anchor/100) }}</dd>
+<dt>Non-labour recovery entered</dt><dd>£{{ '%.2f'|format(result.nonlabour/100) }}</dd>
+<dt>Preferred goodwill adjustment</dt><dd>£{{ '%.2f'|format(result.preferred_adjustment/100) }}</dd>
+<dt>Floor goodwill adjustment</dt><dd>£{{ '%.2f'|format(result.floor_adjustment/100) }}</dd>
+</dl><p>Reviewed basis: {{ latest.data.inputs.basis }}</p></section>
+{% endif %}
+{% if work.archived or work.status == 'cancelled' or work.price_pence is none %}
+<p>Scenario editing requires an active work record with a recorded price. Existing history is retained.</p>
+{% else %}
+<section class="panel"><h2>Save a reviewed scenario</h2><p>Enter actual or estimated figures deliberately, using the <a href="/hq/work/{{ work.id }}/costs">recorded costs and workshop plan</a> as references. No missing value is assumed to be zero. Use zero only when reviewed as applicable.</p>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">
+<input type="hidden" name="work_revision" value="{{ work.revision }}"><input type="hidden" name="revision" value="{{ latest.revision if latest else 0 }}">
+<div class="grid">
+{% for name,label in [('hours','Reviewed labour hours'),('materials','Materials recovery (£)'),('consumables','Consumables recovery (£)'),('extra','Extra costs recovery (£)'),('vehicle_cost','Vehicle / fuel recovery (£)'),('travel_time','Travel-time recovery (£)'),('preferred_rate','Preferred labour selling rate (£/hour)'),('floor_rate','Floor labour selling rate (£/hour)'),('rounding','Round up to nearest (£)')] %}
+<label>{{ label }}<input name="{{ name }}" type="number" step="0.01" min="0" max="{{ 200 if name=='hours' else 1000000 }}" required value="{{ fields[name] }}"></label>
+{% endfor %}
+</div>
+<label>Is travel-time recovery already an approved separate charge?
+<select name="travel_separately_approved" required><option value="">Choose explicitly</option><option value="no" {% if saved.get('travel_separately_approved') is sameas false %}selected{% endif %}>No — add travel-time recovery to commercial reference</option><option value="yes" {% if saved.get('travel_separately_approved') is sameas true %}selected{% endif %}>Yes — do not add it again to reference</option></select></label>
+<label>Reviewed basis and evidence (private)<textarea name="basis" minlength="5" maxlength="300" required rows="3">{{ saved.get('basis','') }}</textarea></label>
+<label><input name="confirm" value="yes" type="checkbox" required> Save an internal scenario only; do not alter the quote, agreed price, invoice, payment or appointment.</label>
+<button type="submit">Save settlement scenario</button>
+</form></section>
+{% endif %}
+{% if rows %}<section class="panel"><h2>Scenario history</h2>
+{% for row in rows %}<details><summary>Revision {{ row.revision }} · {{ row.occurred_at }}</summary><p>Work revision {{ row.work_revision }} · recorded price £{{ '%.2f'|format(row.data.price/100) }} · preferred £{{ '%.2f'|format(row.data.result.preferred/100) }} · floor £{{ '%.2f'|format(row.data.result.floor/100) }}</p><p>{{ row.data.inputs.basis }}</p></details>{% endfor %}
+</section>{% endif %}
+<p>All revisions remain internal. No change to customer-facing data, job costing, payments or Google Sheets.</p>
+</main></body></html>

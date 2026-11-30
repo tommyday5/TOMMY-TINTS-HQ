@@ -1287,3 +1287,7 @@ register_workshop_stock(native_work)
 
 # Private, customer-safe saved labour valuation and PDF.
 import hq_labour_breakdown  # noqa: E402,F401
+
+# Private versioned worksheet-equivalent price resolution scenarios.
+from hq_price_resolution import register as register_price_resolution
+register_price_resolution(native_work)

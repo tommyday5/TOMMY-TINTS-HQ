@@ -437,5 +437,57 @@ class NativeWorkTests(unittest.TestCase):
             json={}, headers=headers).json["id"], created.json["id"])
 
 
+    def test_private_price_resolution_persistence_and_workbook_formula_subset(self):
+        from hq_price_resolution import calculate, parse
+        self.login()
+        created = self.post()
+        self.assertEqual(created.status_code, 303)
+        work_id = created.headers["Location"].split("/")[3]
+        set_draft_financials(work_id, 55000, 0, expected_revision=0)
+        path = "/hq/work/" + work_id + "/price-resolution"
+        form = dict(csrf="test-csrf", operation=uuid.uuid4().hex,
+                    revision="0", work_revision="1", confirm="yes",
+                    hours="6.5", materials="54", consumables="10",
+                    extra="5", vehicle_cost="6", travel_time="15",
+                    preferred_rate="65", floor_rate="50", rounding="5",
+                    travel_separately_approved="no", basis="Synthetic reviewed estimate")
+        expected = dict(nonlabour=9000, anchor=56500, preferred=51500,
+                        floor=41500, preferred_adjustment=5000, floor_adjustment=15000)
+        self.assertEqual(calculate(parse(form), 55000), expected)
+        self.assertEqual(calculate(parse(dict(form, travel_separately_approved="yes")),
+                                   55000)["anchor"], 55000)
+        fractional = dict(form, hours="0.01", preferred_rate="1.01", floor_rate="1.01",
+                          rounding="0.01", materials="0", consumables="0", extra="0",
+                          vehicle_cost="0", travel_time="0")
+        self.assertEqual(calculate(parse(fractional), 100)["preferred"], 2)
+        self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertIn(b"Private price resolution", self.client.get("/hq/work/"+work_id+"/costs").data)
+        self.assertEqual(app.test_client().get(path).status_code, 302)
+        self.assertEqual(self.client.post(path, data=dict(form,csrf="bad")).status_code,403)
+        self.assertEqual(self.client.post(path, data=dict(form,materials="")).status_code,409)
+        self.assertEqual(self.client.post(path, data=dict(form,floor_rate="100")).status_code,409)
+        self.assertEqual(self.client.post(path, data=form).status_code,303)
+        self.assertEqual(self.client.post(path, data=form).status_code,303)
+        page = self.client.get(path)
+        self.assertEqual(page.headers["Cache-Control"],"no-store")
+        self.assertIn(b"515.00", page.data)
+        self.assertIn(b"415.00", page.data)
+        self.assertEqual(self.client.post(path, data=dict(form,operation=uuid.uuid4().hex)).status_code,409)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_price_resolution_scenarios").fetchone()[0],1)
+        self.assertEqual(read_work_record(work_id)["price_pence"],55000)
+        set_draft_financials(work_id, 57000, 0, expected_revision=1)
+        self.assertIn(b"Historical scenario", self.client.get(path).data)
+        self.assertEqual(self.client.post(path,data=dict(form,revision="1",operation=uuid.uuid4().hex)).status_code,409)
+        self.assertEqual(self.client.post(path,data=dict(form,revision="1",work_revision="2",
+                         operation=uuid.uuid4().hex)).status_code,303)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_price_resolution_scenarios").fetchone()[0],2)
+        self.assertEqual(read_work_record(work_id)["price_pence"],57000)
+        with patch("hq_price_resolution.storage_ready",return_value=False):
+            self.assertEqual(self.client.get(path).status_code,503)
+
+
+
 if __name__ == "__main__":
     unittest.main()
