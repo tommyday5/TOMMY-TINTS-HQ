@@ -70,6 +70,34 @@ class StatementNativeTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
 
+    def test_classification_is_explicit_and_bound_to_original_approval(self):
+        from hq_statement_native import creation_preview, create_native
+        from hq_transaction_accounts import current
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?", (self.ref,))
+        for invalid in ("customer_income", "director_funding", "unknown"):
+            with self.assertRaises(ValueError):
+                creation_preview(self.db, self.batch, self.source, "Synthetic fuel", invalid)
+        p = creation_preview(self.db, self.batch, self.source, "Synthetic fuel", "fuel")
+        self.assertEqual((p["data"]["category"], p["data"]["reviewed"]), ("fuel", 1))
+        with self.assertRaises(ValueError):
+            create_native(self.db, self.batch, self.source, "Synthetic fuel",
+                          p["approval"], "9"*32, "owner", "materials")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0], 0)
+        ref = create_native(self.db, self.batch, self.source, "Synthetic fuel",
+                            p["approval"], "9"*32, "owner", "fuel")
+        self.assertEqual(ref, create_native(self.db, self.batch, self.source, "Synthetic fuel",
+                            p["approval"], "9"*32, "owner", "fuel"))
+        with self.assertRaises(ValueError):
+            create_native(self.db, self.batch, self.source, "Synthetic fuel",
+                          p["approval"], "9"*32, "owner", "unclassified")
+        row = self.db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref,)).fetchone()
+        self.assertEqual((row["category"], row["reviewed"], row["revision"], row["amount"]), ("fuel", 1, 1, -2500))
+        self.assertEqual(current(self.db, ref)["transaction_revision"], 1)
+        rows, _ = report(self.db, _statement_review(self.db, self.batch))
+        self.assertEqual(rows[0]["status"], "Owner-reviewed agreement")
+        origin = self.db.execute("SELECT payload FROM finance_statement_native_origins WHERE native_id=?", (ref,)).fetchone()
+        self.assertEqual(json.loads(origin["payload"])["category"], "fuel")
+
     def test_archived_duplicate_and_original_source_reservation(self):
         from hq_statement_native import creation_preview, create_native
         from hq_native_finance import transaction_archived
@@ -120,16 +148,18 @@ class StatementNativeTests(unittest.TestCase):
             with client.session_transaction() as sess, auth_db() as db:
                 sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="create-csrf")
             self.assertIn(b"Review missing native transaction",client.get(url).data)
-            form=dict(csrf="create-csrf",action="preview_create",source=self.source,description="Synthetic fuel")
+            form=dict(csrf="create-csrf",action="preview_create",source=self.source,description="Synthetic fuel",category="fuel")
             self.assertEqual(client.post(url,data=dict(form,csrf="bad")).status_code,403)
             response=client.post(url,data=form)
             self.assertEqual(response.status_code,200)
             self.assertIn(b"Review one missing native transaction",response.data)
+            self.assertIn(b"owner-reviewed classification",response.data)
             with connect() as db:
-                approval=creation_preview(db,batch,self.source,"Synthetic fuel")["approval"]
+                approval=creation_preview(db,batch,self.source,"Synthetic fuel","fuel")["approval"]
                 self.assertEqual(db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],0)
             form.update(action="create",approval=approval,operation="a"*32)
             self.assertEqual(client.post(url,data=form).status_code,409)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes",category="materials")).status_code,409)
             self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
             self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
             response=client.get(url)
@@ -139,6 +169,8 @@ class StatementNativeTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],1)
+                row=db.execute("SELECT category,reviewed FROM finance_transactions").fetchone()
+                self.assertEqual(tuple(row),("fuel",1))
 
     def test_save_replay_stale_revision_and_reversal(self):
         original = dict(self.db.execute("SELECT * FROM finance_transactions").fetchone())
