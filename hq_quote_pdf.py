@@ -5,7 +5,6 @@ Fails closed when quote totals or allocations disagree; never reads private
 tariffs, costs, descriptions, finance or historical Sheets. No writes.
 """
 import io
-import json
 import re
 import sqlite3
 from xml.sax.saxutils import escape
@@ -18,12 +17,10 @@ from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer,
 
 from hq_auth import required
 from hq_customer_portal import active_customer
-from hq_service_quotes import _db
-from customer_request_store import SERVICES
+from hq_service_quotes import _db, approved_service_terms
 
 service_quote_pdfs = Blueprint("service_quote_pdfs", __name__)
 _ID = re.compile(r"[0-9a-f]{32}\Z")
-_ALLOWED = frozenset(("approved", "in_progress", "completed"))
 
 
 class QuoteNotPrintable(ValueError):
@@ -56,30 +53,10 @@ def approved_quote_snapshot(ident, *, customer_id=None):
         if quote is None or (customer_id is not None and
                              quote["customer_id"] != customer_id):
             raise LookupError("Service quote not found")
-        if (quote["enquiry_status"] != "quoted" or
-                quote["work_status"] not in _ALLOWED or
-                quote["kind"] != "job" or quote["is_archived"] or
-                quote["approved_total_pence"] is None or
-                quote["approved_total_pence"] <= 0 or
-                quote["approved_total_pence"] != quote["price_pence"]):
-            raise QuoteNotPrintable("Approved quote totals or state require review")
-        lines = [dict(r) for r in db.execute("""SELECT position,service,amount_pence
-            FROM hq_service_quote_lines WHERE work_id=? ORDER BY position""",
-            (quote["work_id"],)).fetchall()]
-        try:
-            original = json.loads(quote["services_json"])
-        except (TypeError, ValueError):
-            raise QuoteNotPrintable("Service scope requires review")
-        if (not isinstance(original, list) or not 1 <= len(original) <= 5 or
-                len(lines) != len(original) or
-                any(not isinstance(service, str) or service not in SERVICES
-                    for service in original) or
-                any(line["position"] != i or line["service"] != original[i] or
-                    type(line["amount_pence"]) is not int or
-                    not 0 <= line["amount_pence"] <= 100000000
-                    for i, line in enumerate(lines)) or
-                sum(line["amount_pence"] for line in lines) != quote["approved_total_pence"]):
-            raise QuoteNotPrintable("Service line allocations require review")
+        terms = approved_service_terms(db, ident)
+        if not terms:
+            raise QuoteNotPrintable("Approved quote totals, item allocations or publication evidence require review")
+        lines = terms["lines"]
         # Never return owner scope descriptions, tariff snapshots, costs,
         # deposit assumptions, financial ledgers, notes or internal IDs.
         return {
@@ -90,8 +67,8 @@ def approved_quote_snapshot(ident, *, customer_id=None):
             "registration": quote["registration"],
             "services": [{"name": row["service"], "pence": row["amount_pence"]}
                          for row in lines],
-            "total_pence": quote["approved_total_pence"],
-            "public_note": quote["public_note"],
+            "total_pence": terms["total_pence"],
+            "public_note": terms["public_note"],
             "status": quote["work_status"],
         }
 
