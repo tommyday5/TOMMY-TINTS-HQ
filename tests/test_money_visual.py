@@ -65,7 +65,8 @@ class ConnectedMoneyVisualTests(unittest.TestCase):
         for amount in ('£103.20', '£100.50', '£123.45', '−£22.95', '£21.13'):
             with self.subTest(amount=amount):
                 self.assertEqual(html.count(f'<div class="value">{amount}</div>'), 1)
-        self.assertEqual(html.count('<p>Materials · £102.32</p>'), 1)
+        self.assertEqual(html.count('<span class="sr-category-name">Materials</span>'), 1)
+        self.assertIn('Synthetic supplier', html)
         self.assertEqual(html.count('<h3>Transfers labelled Tommy Day</h3>'), 1)
         self.assertIn('1 source job included in this period', html)
         self.assertIn('<p>Test repair · £0.00</p>', html)

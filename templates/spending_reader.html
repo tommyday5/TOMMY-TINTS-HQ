@@ -1,0 +1,144 @@
+{% from '_spending_categories.html' import cash, uk_day, categories, baseline_note %}
+{% macro review_card(item) %}
+<div class="sr-review-card">
+  <div class="sr-review-head"><h3>{{ item.payee }}</h3><strong>{{ cash(item.pence) }}</strong></div>
+  <p class="sr-card-meta">{{ item.category }} · {{ item.count }} payment{{ '' if item.count == 1 else 's' }}</p>
+  <p>{{ item.reason }}</p>
+  {{ baseline_note(item.baseline) }}
+  <p class="sr-action">{{ item.action }}</p>
+</div>
+{% endmacro %}
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Spending reader · Tommy Tints HQ</title>
+  <link rel="stylesheet" href="/static/finance-command.css">
+  <link rel="stylesheet" href="/static/spending-reader.css">
+</head>
+<body class="sr-page">
+  <main class="sr-main">
+    <header class="sr-header">
+      <a href="/" aria-label="Tommy Tints HQ"><img src="/static/company-logo-header.webp" alt="Tommy Tints"></a>
+      <a class="sr-back" href="/hq/finance/visual?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}">Finance overview</a>
+    </header>
+
+    <h1>Spending reader</h1>
+    <div class="sr-periods">
+      <nav aria-label="Spending period">
+        {% for key,label in [('month','This month'),('30','30 days'),('90','90 days'),('180','180 days')] %}
+          <a href="?period={{ key }}" {% if mode == key %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <details class="sr-custom-period" {% if mode == 'custom' %}open{% endif %}>
+        <summary>Custom dates</summary>
+        <form method="get">
+          <input type="hidden" name="period" value="custom">
+          <label>From<input type="date" name="start" required max="{{ today }}" value="{{ start }}"></label>
+          <label>To<input type="date" name="end" required max="{{ today }}" value="{{ end }}"></label>
+          <button type="submit">Apply dates</button>
+        </form>
+      </details>
+    </div>
+
+    {% if source.refreshed and reader.count %}
+      <nav class="sr-shortcuts" aria-label="Jump to spending details">
+        {% if 'bills' in reader.categories|map(attribute='name')|map('lower')|list %}<a href="{% if bills_page and bills_page != payee_page %}?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;payee_page={{ bills_page }}{% endif %}#sr-bills">See your bills</a>{% endif %}
+        <a href="#sr-payees-title">Who you paid</a>
+        <a href="#sr-review-title">Spending to review</a>
+      </nav>
+    {% endif %}
+
+    {% if source.error %}<p class="sr-notice" role="alert">{{ source.error }}</p>{% endif %}
+    {% if source.refreshed %}
+      <section class="sr-balance" aria-labelledby="sr-money-out">
+        <div>
+          <h2 id="sr-money-out">Money out</h2>
+          {% if reader.coverage.observed_in_period %}
+            <strong class="sr-total">{{ cash(reader.total_pence) }}</strong>
+          {% else %}
+            <strong class="sr-no-feed">No feed entries for this period</strong>
+          {% endif %}
+          <p>{{ uk_day(start) }} – {{ uk_day(end) }}</p>
+        </div>
+        <div class="sr-balance-detail">
+          <span>{{ reader.count }} outgoing payment{{ '' if reader.count == 1 else 's' }}</span>
+          <span>{{ reader.categories|length }} spending categor{{ 'y' if reader.categories|length == 1 else 'ies' }}</span>
+          {% if reader.coverage.last_day %}<span>Latest feed entry · {{ uk_day(reader.coverage.last_day) }}</span>{% endif %}
+        </div>
+      </section>
+      {% if reader.coverage.partial %}<p class="sr-notice">Partial coverage. The selected dates extend beyond the transactions in this feed. Only recorded entries are included.</p>{% endif %}
+      <p class="sr-note">Amounts are gross debits from the Monzo spreadsheet. Credits, including refunds, and internal pot transfers are excluded.</p>
+
+      <section class="sr-reviews" aria-labelledby="sr-review-title">
+        <h2 id="sr-review-title">Spending to review</h2>
+        {% if reader.review_items %}
+          <div class="sr-review-grid">
+            {% for item in reader.review_items[:3] %}
+              {{ review_card(item) }}
+            {% endfor %}
+          </div>
+          {% if reader.review_items|length > 3 %}
+            <details class="sr-more-reviews">
+              <summary>Show {{ reader.review_items|length - 3 }} more spending pattern{{ '' if reader.review_items|length == 4 else 's' }}</summary>
+              <div class="sr-review-grid">{% for item in reader.review_items[3:] %}{{ review_card(item) }}{% endfor %}</div>
+            </details>
+          {% endif %}
+        {% else %}
+          <p class="sr-empty">There is too little evidence of a spending pattern to suggest a cutback for this period.</p>
+        {% endif %}
+      </section>
+
+      {% if reader.review_items %}
+        <section class="sr-ai" aria-labelledby="sr-ai-title">
+          <h2 id="sr-ai-title">AI spending review</h2>
+          {% if ai_notice %}<p class="sr-notice" role="status">{{ ai_notice }}</p>{% endif %}
+          {% if ai_result and ai_result.status == 'ready' %}
+            <p>Questions to prioritise for this period, based on the payments above.</p>
+            <ol class="sr-ai-list">
+              {% for item in ai_result['items'] %}
+                <li><strong>{{ item.payee }} · {{ cash(item.pence) }}</strong><p>{{ item.question }}</p></li>
+              {% endfor %}
+            </ol>
+          {% elif ai_result and ai_result.status == 'unavailable' and not ai_notice %}
+            <p role="status">The AI review is temporarily unavailable. You can still inspect the spending patterns above.</p>
+          {% endif %}
+          {% if ai_available and not source.error %}
+            <form method="post" action="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}">
+              <input type="hidden" name="csrf" value="{{ session.get('csrf','') }}">
+              <p>When you run a review, OpenAI receives grouped spending patterns, amount bands and counts. Payee names and individual payments stay in HQ.</p>
+              <button type="submit">{{ 'Run review again' if ai_result and ai_result.status == 'ready' else 'Run AI spending review' }}</button>
+            </form>
+          {% elif not ai_available and not ai_notice %}
+            <p>Connect the owner AI assistant to prioritise these findings with OpenAI.</p>
+          {% endif %}
+        </section>
+      {% elif ai_notice %}<p class="sr-notice" role="status">{{ ai_notice }}</p>{% endif %}
+
+      <section class="sr-breakdown" aria-labelledby="sr-payees-title">
+        <h2 id="sr-payees-title">Who you paid</h2>
+        <p>Open a category to see its payees, then open a payee for the individual payments.</p>
+        {% if reader.comparison.available %}
+          <p class="sr-note">Compared with {{ uk_day(reader.comparison.start) }} – {{ uk_day(reader.comparison.end) }}. Comparisons use the entries available in the feed.</p>
+        {% elif reader.count %}
+          <p class="sr-note">The feed does not span both periods, so a previous-period comparison is unavailable.</p>
+        {% endif %}
+        {% if not source.spending_labels_available %}<p class="sr-note">Workbook detail labels are unavailable. The payees and payment types below come from the transaction feed.</p>{% endif %}
+        {{ categories(display_reader) }}
+        {% if payee_pages > 1 %}
+          <nav class="sr-pagination" aria-label="Payee pages">
+            {% if payee_page > 1 %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;payee_page={{ payee_page - 1 }}#sr-payees-title" rel="prev">Previous payees</a>{% endif %}
+            <span>Page {{ payee_page }} of {{ payee_pages }}</span>
+            {% if payee_page < payee_pages %}<a href="?period={{ mode|urlencode }}&amp;start={{ start }}&amp;end={{ end }}&amp;payee_page={{ payee_page + 1 }}#sr-payees-title" rel="next">Next payees</a>{% endif %}
+          </nav>
+        {% endif %}
+        <a class="sr-text-link" href="/hq/finance/monzo-classifications">Review source classifications</a>
+      </section>
+    {% else %}
+      <p class="sr-empty">The spending reader needs a connected Monzo spreadsheet. Open Finance overview to refresh the connection.</p>
+    {% endif %}
+  </main>
+</body>
+</html>
