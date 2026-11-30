@@ -26,13 +26,14 @@ from hq_work_cost_overview import cost_overview_in_snapshot
 from hq_work_progress import WORK_STAGES
 
 ID = re.compile(r'[0-9a-f]{32}\Z')
+PICKER_PAGE_SIZE = 20
 
 
 def money(value):
     return '£{:,.2f}'.format(value / 100) if value is not None else 'Not recorded'
 
 
-def grouped_snapshot(ids, disclose_materials=False):
+def grouped_snapshot(ids, disclose_materials=False, customer_id=None):
     if not 1 <= len(ids) <= 20 or len(set(ids)) != len(ids) or any(not ID.fullmatch(i) for i in ids):
         raise ValueError('Select between 1 and 20 different HQ jobs.')
     result = []
@@ -43,7 +44,7 @@ def grouped_snapshot(ids, disclose_materials=False):
         material_tables(db)
         expense_tables(db)
         db.execute('BEGIN')
-        customer = None
+        customer = customer_id
         for ident in ids:
             row = db.execute('''SELECT w.customer_id,w.kind,w.status,
                 COALESCE(a.is_archived,0) archived,COALESCE(d.public_description,'') description
@@ -130,31 +131,91 @@ def pdf_bytes(rows, materials, date):
     out.seek(0);return out
 
 
-@native_work.route('/hq/jobs/breakdown',methods=['GET','POST'])
+@native_work.route('/hq/jobs/breakdown', methods=['GET', 'POST'])
 @required
 def grouped_job_breakdown():
-    error=None;rows=None;token=None;materials=False
-    if request.method=='POST':
-        if request.content_length is None or request.content_length>16384:abort(413)
-        if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
-        materials=request.form.get('materials')=='yes'
+    customer_id = request.args.get('customer_id')
+    if customer_id is not None and not ID.fullmatch(customer_id):
+        abort(400)
+    query = request.args.get('q', '')
+    offset_value = request.args.get('offset', '0')
+    selected = []
+    rows = token = error = None
+    materials = False
+    if request.method == 'POST':
+        if request.content_length is None or request.content_length > 16384:
+            abort(413)
+        if not secrets.compare_digest(request.form.get('csrf', ''), session.get('csrf', 'not-set')):
+            abort(403)
+        action = request.form.get('action', 'preview')
+        if action not in ('pdf', 'preview', 'search', 'next', 'previous', 'clear'):
+            abort(400)
+        query = request.form.get('q', query)
+        offset_value = request.form.get('offset', offset_value)
+        selected = request.form.getlist('jobs')
+        materials = request.form.get('materials') == 'yes'
+        actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
         try:
-            if request.form.get('action')=='pdf':
-                payload=signer().loads(request.form.get('preview',''),max_age=900)
-                if payload['actor']!=hashlib.sha256(session['hq_sid'].encode()).hexdigest():abort(403)
-                materials=payload['materials'];rows=grouped_snapshot(payload['ids'],materials)
-                if stamp(rows)!=payload['stamp']:abort(409,'Jobs changed since preview. Preview again before downloading.')
-                response=send_file(pdf_bytes(rows,materials,payload['date']),mimetype='application/pdf',as_attachment=True,download_name='Tommy-Tints-Work-Breakdown.pdf')
-                response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer';return response
-            rows=grouped_snapshot(request.form.getlist('jobs'),materials)
-            date=datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
-            token=signer().dumps(dict(ids=[r['id'] for r in rows],materials=materials,stamp=stamp(rows),actor=hashlib.sha256(session['hq_sid'].encode()).hexdigest(),date=date))
-        except (ValueError,KeyError,BadSignature) as exc:
-            error='Preview expired or invalid. Select and preview jobs again.' if isinstance(exc,BadSignature) else str(exc)
+            if action == 'pdf':
+                payload = signer().loads(request.form.get('preview', ''), max_age=900)
+                if payload['actor'] != actor or payload.get('customer_id') != customer_id:
+                    abort(403)
+                materials = payload['materials']
+                selected = payload['ids']
+                rows = grouped_snapshot(selected, materials, customer_id)
+                if stamp(rows) != payload['stamp']:
+                    abort(409, 'Jobs changed since preview. Preview again before downloading.')
+                response = send_file(pdf_bytes(rows, materials, payload['date']),
+                                     mimetype='application/pdf', as_attachment=True,
+                                     download_name='Tommy-Tints-Work-Breakdown.pdf')
+                response.headers['Cache-Control'] = 'private, no-store'
+                response.headers['Referrer-Policy'] = 'no-referrer'
+                return response
+            if action == 'clear':
+                selected = []
+            if any(not ID.fullmatch(i) for i in selected) or len(set(selected)) != len(selected):
+                abort(400)
+            if len(selected) > 20:
+                raise ValueError('Choose up to 20 jobs. Untick a job before continuing.')
+            if action == 'preview':
+                rows = grouped_snapshot(selected, materials, customer_id)
+                date = datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
+                token = signer().dumps(dict(ids=selected, materials=materials, stamp=stamp(rows),
+                                            actor=actor, date=date, customer_id=customer_id))
+            elif action == 'search':
+                query = request.form.get('find', query)
+                offset_value = '0'
+            elif action in ('next', 'previous'):
+                if not re.fullmatch(r'[0-9]{1,6}', offset_value):
+                    abort(400)
+                direction = 1 if action == 'next' else -1
+                offset_value = str(max(0, int(offset_value) + direction * PICKER_PAGE_SIZE))
+        except (ValueError, KeyError, BadSignature) as exc:
+            error = ('Preview expired or invalid. Select and preview jobs again.'
+                     if isinstance(exc, BadSignature) else str(exc))
+    if not re.fullmatch(r'[0-9]{1,6}', offset_value):
+        abort(400)
+    customer_name = None
     try:
-        page=search_work_records(query=request.args.get('q',''),kind='job',limit=50,offset=int(request.args.get('offset','0')))
-    except (ValueError,TypeError):abort(400)
-    except sqlite3.Error:abort(503)
-    response=current_app.make_response(render_template('hq_grouped_job_pdf.html',page=page,rows=rows,token=token,materials=materials,error=error,csrf=session['csrf'],query=request.args.get('q',''),money=money))
-    response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
+        page = search_work_records(query=query, kind='job', customer_id=customer_id,
+                                   exclude_cancelled=True, match_all_terms=True,
+                                   limit=PICKER_PAGE_SIZE, offset=int(offset_value))
+        if customer_id:
+            with connect() as db:
+                row = db.execute('SELECT name FROM hq_customers WHERE id=?', (customer_id,)).fetchone()
+                if row is None:
+                    abort(404)
+                customer_name = row['name']
+    except (ValueError, TypeError):
+        abort(400)
+    except sqlite3.Error:
+        abort(503)
+    visible = {job['id'] for job in page['records']}
+    response = current_app.make_response(render_template(
+        'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials,
+        error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
+        customer_name=customer_name, selected=selected,
+        off_page=[i for i in selected if i not in visible]))
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
     return response

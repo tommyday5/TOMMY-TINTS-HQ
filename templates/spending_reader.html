@@ -12,12 +12,12 @@
 <html lang="en-GB">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
   <title>Spending reader · Tommy Tints HQ</title>
   <link rel="stylesheet" href="/static/finance-command.css">
   <link rel="stylesheet" href="/static/spending-reader.css">
-</head>
+<link rel="stylesheet" href="/static/hq-mobile-nav.css"></head>
 <body class="sr-page">
   <main class="sr-main">
     <header class="sr-header">
@@ -140,5 +140,5 @@
       <p class="sr-empty">The spending reader needs a connected Monzo spreadsheet. Open Finance overview to refresh the connection.</p>
     {% endif %}
   </main>
-</body>
+{% set hq_mobile_section='money' %}{% include '_hq_mobile_nav.html' %}</body>
 </html>

@@ -47,7 +47,7 @@ def read_workbook():
             "services":{k:{name:str(v) for name,v in item.items()} for k,item in library.items()},
             "jobs":jobs,"source":"Google Sheets (read-only)"}
 
-def read_workbook_with_access_token(access_token):
+def read_workbook_with_access_token(access_token, *, include_job_labels=False):
     """Read HQ using a user-consented, short-lived OAuth access token."""
     if not access_token:
         raise ValueError("Missing authorised Google access token")
@@ -60,7 +60,7 @@ def read_workbook_with_access_token(access_token):
         raise ValueError("Missing Google Sheets ranges")
     return {"rates":{k:str(v) for k,v in settings_from_values(ranges[0].get("values",[])).items()},
             "services":{k:{name:str(v) for name,v in item.items()} for k,item in library_from_values(ranges[1].get("values",[])).items()},
-            "jobs":jobs_for_timer(ranges[2].get("values",[])),
+            "jobs":jobs_for_timer(ranges[2].get("values",[]), include_job_labels=include_job_labels),
             "source":"Google Sheets (user OAuth, read-only)"}
 
 

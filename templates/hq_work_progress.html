@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow"><title>HQ job progress — Tommy Tints</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#090a0f;color:#f4f5f7}
@@ -14,7 +14,7 @@ select{background:#0d1118;border:1px solid #555962;border-radius:8px;color:white
 button{background:#da132b;border:1px solid #ff314a;color:white;font:inherit;font-weight:700;padding:11px 16px;border-radius:8px;cursor:pointer}
 button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #f2cb24;outline-offset:3px}
 li{padding:4px 0}time{color:#b4b9c4}
-</style></head><body><main>
+</style><link rel="stylesheet" href="/static/hq-mobile-nav.css"></head><body><main>
 <p><a href="/?page=jobs">← HQ job cards</a> · <a href="/hq/work/{{ work.id }}/time">Record actual workshop time</a> · <a href="/hq/work/{{ work.id }}/materials">Record material usage</a> · <a href="/hq/work/{{ work.id }}/expenses">Expenses / overhead</a> · <a href="/hq/work/{{ work.id }}/costs">Combined job costs</a></p>
 <h1>Work progress · {{ work.id[:10] }}</h1>
 <div class="panel">
@@ -52,4 +52,4 @@ li{padding:4px 0}time{color:#b4b9c4}
 {% else %}<p>No work stages have been saved. Unknown progress is not treated as completed.</p>{% endif %}
 <p class="hint">Showing up to 50 latest milestones. Audit events remain in HQ SQLite. No costs, margins or private finance are exposed outside this owner-only view.</p>
 </div>
-</main></body></html>
+</main>{% set hq_mobile_section='jobs' %}{% include '_hq_mobile_nav.html' %}</body></html>
