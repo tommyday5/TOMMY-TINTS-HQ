@@ -19,6 +19,11 @@ class SupplierAllocationTests(unittest.TestCase):
             GOOGLE_CLIENT_ID="test",GOOGLE_CLIENT_SECRET="test",HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid")
         env.start()
         self.addCleanup(env.stop)
+        # Exercise the actual route with isolated storage; /tmp is intentionally
+        # rejected by the production persistence gate.
+        ready=patch('hq_bill_allocations.storage_ready',return_value=True)
+        ready.start()
+        self.addCleanup(ready.stop)
         self.client=app.test_client()
         self.bill=dict(kind="bill",id="b"*32,revision=0,name="Synthetic supplier",
             amount=12000,due="2025-02-01",status="planned",archived=False)
@@ -36,6 +41,8 @@ class SupplierAllocationTests(unittest.TestCase):
         self.assertEqual(self.client.post(self.api,json=plan,headers=self.headers).status_code,200)
         first=dict(action="add",operation="1"*32,revision="1",amount="40.00",
                    paid_on="2025-01-01",evidence="Synthetic evidence A",confirm="yes",csrf="test")
+        with patch('hq_bill_allocations.storage_ready',return_value=False):
+            self.assertEqual(self.client.post(self.url,data=first).status_code,503)
         self.assertEqual(self.client.post(self.url,data={**first,"csrf":"bad"}).status_code,403)
         self.assertEqual(self.client.post(self.url,data=first).status_code,303)
         self.assertEqual(self.client.post(self.url,data=first).status_code,303)
