@@ -1,0 +1,97 @@
+{% macro cash(pence) -%}£{{ '{:,.2f}'.format(pence / 100) }}{%- endmacro %}
+
+{% macro uk_day(day) -%}
+  {%- if day -%}
+    {%- set months = ('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec') -%}
+    {{ day[8:10]|int }} {{ months[(day[5:7]|int)-1] }} {{ day[:4] }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro difference(pence) -%}
+  {%- if pence > 0 -%}{{ cash(pence) }} more
+  {%- elif pence < 0 -%}{{ cash(-pence) }} less
+  {%- else -%}No change
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro baseline_note(baseline) %}
+  {% if baseline %}
+    <p class="sr-baseline">Typical spend in this category for this point in the month <strong>{{ cash(baseline.median_pence) }}</strong>
+      <span>Median of {{ baseline.months }} earlier months · {{ difference(baseline.delta_pence) }} this period</span>
+    </p>
+  {% endif %}
+{% endmacro %}
+
+{% macro payee_identity(payee, category) %}
+  <span class="sr-payee-info">
+    <strong>{{ payee.name }}</strong>
+    {% if payee.bill_detail %}<span class="sr-bill-detail">Workbook label · {{ payee.bill_detail }}</span>
+    {% elif category.name|lower == 'bills' %}<span>Service detail unavailable</span>{% endif %}
+    <span>{{ payee.payment_types|join(' / ') }}{% if payee.payment_types %} · {% endif %}{{ payee.count }} payment{{ '' if payee.count == 1 else 's' }}</span>
+    <span>{% if payee.first_day != payee.last_day %}{{ uk_day(payee.first_day) }} – {% endif %}{{ uk_day(payee.last_day) }}</span>
+  </span>
+{% endmacro %}
+
+{% macro categories(reader, compact=false) %}
+<div class="sr-categories">
+  {% for category in reader.categories %}
+    <details class="sr-category"{% if not compact and category.name|lower == 'bills' %} open id="sr-bills"{% endif %}>
+      <summary class="sr-category-toggle">
+        <span class="sr-category-label">
+          <span class="sr-category-name">{{ category.name }}</span>
+          <span class="sr-payee-preview">
+            {% for payee in category.payees[:2] %}{{ payee.name }}{% if not loop.last %} · {% endif %}{% endfor %}
+            {% if category.payees|length > 2 %} · +{{ category.payees|length - 2 }} more{% endif %}
+          </span>
+        </span>
+        <span class="sr-category-numbers">
+          <strong>{{ cash(category.pence) }}</strong>
+          <span>{{ category.count }} payment{{ '' if category.count == 1 else 's' }}</span>
+        </span>
+      </summary>
+      <div class="sr-category-body">
+        {% if not compact and category.total_payees and category.total_payees > category.payees|length %}
+          <p class="sr-note">Showing {{ category.payees|length }} of {{ category.total_payees }} payees in this category on this page. The category total covers all payees.</p>
+        {% endif %}
+        {% if not compact and reader.comparison.available and category.previous_pence is not none %}
+          <p class="sr-comparison">Comparison period {{ cash(category.previous_pence) }} · {{ difference(category.delta_pence) }} this period.</p>
+        {% endif %}
+        {% for payee in (category.payees[:5] if compact else category.payees) %}
+          {% if compact %}
+            <div class="sr-payee sr-payee-compact">{{ payee_identity(payee, category) }}<span class="sr-payee-sum">{{ cash(payee.pence) }}</span></div>
+          {% else %}
+          <details class="sr-payee">
+            <summary class="sr-payee-toggle">
+              {{ payee_identity(payee, category) }}
+              <span class="sr-payee-sum">{{ cash(payee.pence) }}</span>
+            </summary>
+            <div class="sr-payment-history">
+              {% if payee.pattern %}<p class="sr-pattern">{{ payee.pattern }}</p>{% endif %}
+              {% if not compact and reader.comparison.available and payee.previous_pence is not none %}
+                <p class="sr-comparison">Comparison period in this category {{ cash(payee.previous_pence) }} · {{ difference(payee.delta_pence) }} this period.</p>
+              {% endif %}
+              {{ baseline_note(payee.baseline) }}
+              {% if payee.related_credit_count %}
+                <p class="sr-note">{{ cash(payee.related_credit_pence) }} in credits under this payee name ({{ payee.related_credit_count }}). Individual credits have not been matched to debits.</p>
+              {% endif %}
+              <table aria-label="Payments to {{ payee.name }}">
+                <thead><tr><th scope="col">Date</th><th scope="col">Payment type</th><th scope="col">Paid out</th></tr></thead>
+                <tbody>
+                  {% for tx in payee.transactions %}
+                    <tr><td><time datetime="{{ tx.day }}">{{ uk_day(tx.day) }}</time></td><td>{{ tx.kind }}</td><td>{{ cash(tx.pence) }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              {% if payee.omitted_count %}<p class="sr-note">Showing the latest {{ payee.transactions|length }} of {{ payee.count }} payments. The total includes all {{ payee.count }}.</p>{% endif %}
+            </div>
+          </details>
+          {% endif %}
+        {% endfor %}
+        {% if compact and category.payees|length > 5 %}<p class="sr-note">Showing the five largest payees of {{ category.payees|length }}. Open the spending reader for the full breakdown.</p>{% endif %}
+      </div>
+    </details>
+  {% else %}
+    <p>No source outgoings in the selected period.</p>
+  {% endfor %}
+</div>
+{% endmacro %}

@@ -1,8 +1,16 @@
-"""Owner-only local HQ work and quote lookups, with no AI provider call."""
+"""Owner-only local HQ lookups, with no AI provider call."""
+from contextlib import closing
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
 import re
+import sqlite3
+from zoneinfo import ZoneInfo
 
 from customer_request_store import storage_ready
 from hq_core_records import work_summary, recent_work_records, read_work_record
+from hq_spending_reader import build_spending_report
 
 
 class LocalRecordsUnavailable(Exception):
@@ -25,6 +33,108 @@ _RECENT_COMMANDS = {
 }
 _RECORD_PATTERN = re.compile(r"(?:show )?hq (?:work )?record ([0-9a-f]{32})")
 
+_SPENDING_QUERIES = {
+    "upcoming": re.compile(
+        r"(?:(?:what|which) bills (?:are (?:due|outstanding)|do (?:i|we) (?:owe|need to pay)|"
+        r"are coming (?:up|out))(?: (?:next|today|tomorrow|this week|next week|next month))?"
+        r"|(?:show|list)(?: me)? (?:my |our )?(?:upcoming|overdue|outstanding) bills)"
+    ),
+    "bills": re.compile(
+        r"(?:(?:what|which) bills (?:did (?:i|we) pay|have (?:i|we) paid|am i paying|are we paying)"
+        r"|(?:show|list)(?: me)? (?:my |our |the )?bills(?: (?:i|we) paid)?"
+        r"|what (?:are|were) (?:my|our) bills|how much did (?:i|we) spend on bills|what bills)"
+    ),
+    "cutbacks": re.compile(
+        r"(?:(?:what|where) (?:can|could|should) (?:i|we) (?:cut back(?: on)?|cut costs|save money)"
+        r"|what (?:can|could|should) (?:i|we) spend less on"
+        r"|(?:show(?: me)?|review) (?:my|our) spending habits|what are (?:my|our) spending habits)"
+    ),
+}
+_UK = ZoneInfo("Europe/London")
+
+
+def _spending_period(command):
+    command = command.removeprefix("please ").removesuffix(" please").removesuffix(",")
+    command = command.removeprefix("can you ").removeprefix("please ")
+    previous = command.endswith(" last month")
+    command = command.removesuffix(" last month") if previous else command.removesuffix(" this month")
+    for intent, pattern in _SPENDING_QUERIES.items():
+        if pattern.fullmatch(command):
+            end = datetime.now(_UK).date()
+            if previous:
+                end = end.replace(day=1) - timedelta(days=1)
+            return intent, end.replace(day=1), end
+    return None
+
+
+def _saved_finance_source():
+    # get_source() can refresh Google. Chat only reads the last successful
+    # snapshot, and opening the database read-only avoids initialising it here.
+    root = os.environ.get("HQ_DATA_DIR", "")
+    if not storage_ready() or not root:
+        return None
+    path = (Path(root) / "customer_requests.sqlite3").resolve()
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            row = db.execute("SELECT data FROM finance_live_source_snapshot WHERE id=1").fetchone()
+        return json.loads(row[0]) if row else None
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+
+
+def _source_text(value):
+    # Values are worksheet labels. Keep the assistant transcript readable even
+    # for a malformed source label containing line breaks or a long reference.
+    return " ".join(value.split())[:120]
+
+
+def _spending_reply(intent, start, end):
+    if intent == "upcoming":
+        return ("For upcoming or overdue payments, open Finance → Money overview → "
+                "Reported balance & upcoming pressure to review recorded commitments. "
+                "Ask “What bills did I pay this month?” for the payees already in the Monzo worksheet.")
+    source = _saved_finance_source()
+    if not isinstance(source, dict) or source.get("error") or not isinstance(source.get("entries"), list):
+        return "Open Finance → Money overview and refresh the connected transactions. A usable spending snapshot is unavailable."
+    try:
+        refreshed = datetime.fromisoformat(source["refreshed"]).astimezone(_UK)
+        report = build_spending_report(source["entries"], start.isoformat(), end.isoformat())
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return "The saved spending data needs a refresh. Open Finance → Money overview and refresh the connected transactions."
+    coverage = report["coverage"]
+    footer = f"Workbook snapshot refreshed {refreshed:%d %b %Y at %H:%M} UK time."
+    if coverage["last_day"]:
+        footer += f" Latest recorded movement: {coverage['last_day']}."
+    period = f"{start:%d %b}–{end:%d %b %Y}"
+    if not coverage["observed_in_period"]:
+        return f"The saved feed contains no entries for {period}.\n{footer} Refresh it in Money overview."
+    if coverage["partial"]:
+        footer += " The feed spans only part of this period."
+    if intent == "bills":
+        bills = next((group for group in report["categories"] if group["name"].casefold() == "bills"), None)
+        if not bills:
+            return f"No outgoing payments are labelled Bills for {period} in this snapshot.\n{footer}"
+        lines = [f"For {period}, the workbook labels {_money(bills['pence'])} across "
+                 f"{bills['count']} outgoing payment{'s' if bills['count'] != 1 else ''} as Bills."]
+        for payee in bills["payees"][:8]:
+            name = _source_text(payee["name"])
+            hint = f" ({_source_text(payee['bill_detail'])}, workbook label)" if payee["bill_detail"] else ""
+            lines.append(f"• {name}{hint} — {_money(payee['pence'])}, {payee['count']} "
+                         f"payment{'s' if payee['count'] != 1 else ''}, latest {payee['last_day']}.")
+        if len(bills["payees"]) > 8:
+            lines.append(f"Showing 8 of {len(bills['payees'])} payees. Open Bills in Money overview for all of them.")
+    else:
+        reviews = report["review_items"][:3]
+        if not reviews:
+            return (f"I found no eligible repeated software or flexible purchases, or identified fees to review "
+                    f"for {period}. Check the payee breakdown for other costs.\n{footer}")
+        lines = [f"For {period}, these spending patterns are worth reviewing:"]
+        for item in reviews:
+            lines.append(f"• {_source_text(item['payee'])} — {_money(item['pence'])} across {item['count']} "
+                         f"payment{'s' if item['count'] != 1 else ''}. {item['reason']} {item['action']}")
+        lines.append("Amounts are gross debits. Any saving depends on which charges you can change.")
+    return "\n".join([*lines, footer])
+
 
 def _money(pence):
     return "Not priced" if pence is None else f"£{pence / 100:,.2f}"
@@ -45,6 +155,10 @@ def answer(message):
     if not isinstance(message, str) or not message.strip() or len(message) > 3000:
         raise ValueError("Message must contain 1 to 3000 characters")
     command = " ".join(message.casefold().split()).rstrip("?.!")
+    spending = _spending_period(command)
+    if spending:
+        return {"reply": _spending_reply(*spending), "mode": "hq_spending_local",
+                "data_source": "saved_monzo_worksheet", "payment_verified": False, "actions_executed": 0}
     record = _RECORD_PATTERN.fullmatch(command)
     if (command not in _COMMANDS and command not in _RECENT_COMMANDS
             and not record):

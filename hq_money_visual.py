@@ -2,13 +2,17 @@
 from datetime import datetime,date,timedelta
 from zoneinfo import ZoneInfo
 import calendar
-from flask import abort,current_app,render_template,request
+import secrets
+from flask import abort,current_app,render_template,request,session
 from customer_request_store import connect
 from hq_auth import required
 from hq_native_finance import finance,schema,snapshot
 from hq_finance_splits import tables,classification_report,validate_lines,categories,latest
 from hq_native_finance import ACTIVE_TRANSACTION_SQL
 from hq_statement_evidence import schema as statement_schema,_statement_review
+from hq_spending_reader import build_spending_report
+import hq_spending_ai
+import hq_openai
 
 def period(mode,today,start=None,end=None):
     end=date.fromisoformat(end) if mode=='custom' and end else today
@@ -61,21 +65,102 @@ def report(start,end):
     return dict(count=len(rows),months=sorted(months.items()),spending=sorted(spending.items(),key=lambda x:-x[1]),income=reviewed_income,drawings=drawings,funding=funding,transfers=transfers,pending=pending,
         bank_in=bank_in,bank_out=bank_out,bank_count=len(events),balances=balances,coverage=coverage)
 
+def _finance_period():
+    today = datetime.now(ZoneInfo('Europe/London')).date()
+    mode = request.args.get('period', 'month')
+    try:
+        start, end = period(mode, today, request.args.get('start'), request.args.get('end'))
+    except (ValueError, OverflowError):
+        abort(400, 'Choose a valid date range.')
+    return dict(mode=mode, today=today.isoformat(), start=start, end=end)
+
+
+def _check_finance_post():
+    request.max_content_length = 2048
+    token = session.get('csrf')
+    if not token or not secrets.compare_digest(request.form.get('csrf', '').encode(), token.encode()):
+        abort(403)
+
+
+def _private_finance_page(template, **context):
+    response = current_app.make_response(render_template(template, **context))
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+def _spending_payee_page(reader, page):
+    page_size = 100
+    start = (page - 1) * page_size
+    offset = 0
+    visible = []
+    bills_page = None
+    for group in reader['categories']:
+        payees = group['payees']
+        if group['name'].casefold() == 'bills':
+            bills_page = offset // page_size + 1
+        stop = offset + len(payees)
+        if offset < start + page_size and stop > start:
+            rows = payees[max(0, start - offset):start + page_size - offset]
+            visible.append(dict(group, payees=rows, total_payees=len(payees)))
+        offset = stop
+    pages = max(1, (offset + page_size - 1) // page_size)
+    if page > pages:
+        abort(404)
+    return dict(display_reader=dict(reader, categories=visible), payee_page=page, payee_pages=pages,
+                bills_page=bills_page)
+
+
 @finance.route('/hq/finance/visual',methods=['GET','POST'])
 @required
 def money_visual():
     if request.method=='POST':
-        request.max_content_length=2048
-        import secrets
-        from flask import session
-        if not session.get('csrf') or not secrets.compare_digest(request.form.get('csrf',''),session['csrf']):abort(403)
+        _check_finance_post()
     from hq_finance_live_source import get_source,summarise
+    selected = _finance_period()
+    start, end = selected['start'], selected['end']
     source=get_source(force=request.method=='POST')
-    today=datetime.now(ZoneInfo('Europe/London')).date();mode=request.args.get('period','month')
     try:
-        start,end=period(mode,today,request.args.get('start'),request.args.get('end'));data=report(start,end);native=snapshot()
+        data=report(start,end);native=snapshot()
     except (ValueError,KeyError):abort(400,'Financial source or period needs review.')
-    upcoming=[b for b in native['bills'] if b['status']=='planned' and not b['archived'] and b['due']<=(today+timedelta(days=7)).isoformat()]
-    response=current_app.make_response(render_template('finance_visual.html',upcoming=upcoming,source=source,live=summarise(source,start,end),data=data,native=native,start=start,end=end,mode=mode,today=today.isoformat()))
-    response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
-    return response
+    upcoming_limit = (date.fromisoformat(selected['today']) + timedelta(days=7)).isoformat()
+    upcoming=[b for b in native['bills'] if b['status']=='planned' and not b['archived'] and b['due']<=upcoming_limit]
+    return _private_finance_page('finance_visual.html', upcoming=upcoming, source=source,
+        live=summarise(source,start,end), data=data, native=native,
+        reader=build_spending_report(source.get('entries', []), start, end, mode=selected['mode']), **selected)
+
+
+@finance.route('/hq/finance/spending-reader', methods=['GET', 'POST'])
+@required
+def spending_reader():
+    from hq_finance_live_source import get_source
+
+    if request.method == 'POST':
+        _check_finance_post()
+    try:
+        page = int(request.args.get('payee_page', '1'))
+    except ValueError:
+        abort(400, 'Choose a valid payee page.')
+    if page < 1:
+        abort(400, 'Choose a valid payee page.')
+    selected = _finance_period()
+    source = get_source()
+    reader = build_spending_report(source.get('entries', []), selected['start'], selected['end'],
+                                   mode=selected['mode'])
+    pages = _spending_payee_page(reader, page)
+    ready = hq_openai.configured()
+    result = None
+    notice = None
+    if request.method == 'POST':
+        if not source.get('refreshed') or source.get('error'):
+            notice = 'Refresh the connected transactions before requesting an AI review.'
+        elif not ready:
+            notice = 'AI review is unavailable. The payee breakdown and spending checks are available below.'
+        else:
+            result = hq_spending_ai.review_spending(reader)
+            if result['status'] == 'unavailable':
+                notice = 'The AI review could not be completed. Your spending checks are available below.'
+            elif result['status'] == 'no_evidence':
+                notice = 'There are no eligible spending patterns to send for this period.'
+    return _private_finance_page('spending_reader.html', source=source, reader=reader,
+        ai_available=ready, ai_result=result, ai_notice=notice, **pages, **selected)
