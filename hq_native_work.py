@@ -1282,3 +1282,6 @@ register_staff_allocation(native_work)
 # Private workshop physical material inventory, separate from job costing.
 from hq_workshop_stock import register as register_workshop_stock
 register_workshop_stock(native_work)
+
+# Private, customer-safe saved labour valuation and PDF.
+import hq_labour_breakdown  # noqa: E402,F401

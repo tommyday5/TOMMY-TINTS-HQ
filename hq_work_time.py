@@ -10,6 +10,7 @@ import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from flask import current_app
 from customer_request_store import connect
@@ -47,6 +48,9 @@ def _tables(db):
         created_at TEXT NOT NULL,
         voided_at TEXT,
         voided_by_fingerprint TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_work_time_intervals (
+        entry_id TEXT PRIMARY KEY REFERENCES hq_work_time_entries(entry_id),
+        started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_hq_work_time_work ON hq_work_time_entries(work_id,created_at)")
     db.execute("""CREATE TABLE IF NOT EXISTS hq_work_time_rate_corrections (
         replacement_entry_id TEXT PRIMARY KEY REFERENCES hq_work_time_entries(entry_id),
@@ -106,6 +110,26 @@ def _validate_payload(payload):
     # Preserve fingerprints of existing exact and manual entry submissions.
     if correction.strip():
         fields["timer_correction_reason"] = correction.strip()
+    if payload.get("earlier_start") or payload.get("earlier_end"):
+        try:
+            start = datetime.fromisoformat(payload.get("earlier_start", ""))
+            end = datetime.fromisoformat(payload.get("earlier_end", ""))
+            def uk_time(value):
+                if value.tzinfo is not None:return value
+                zone=ZoneInfo('Europe/London')
+                a=value.replace(tzinfo=zone,fold=0)
+                if a.utcoffset()!=value.replace(tzinfo=zone,fold=1).utcoffset():raise ValueError()
+                if datetime.fromtimestamp(a.timestamp(),zone).replace(tzinfo=None)!=value:raise ValueError()
+                return a
+            start,end=uk_time(start),uk_time(end)
+            start, end = int(start.timestamp()), int(end.timestamp())
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Enter earlier start and finish with a timezone, for example 2026-11-26T16:55+00:00") from None
+        if not 0 < start < end <= int(datetime.now(timezone.utc).timestamp()) or minutes * 60 > end-start:
+            raise ValueError("Earlier minutes must fit within a finished past interval, excluding breaks")
+        if payload.get("earlier_confirm") != "yes":
+            raise ValueError("Confirm earlier minutes exclude breaks and any labour already saved")
+        fields.update(earlier_start=start, earlier_end=end)
     return fields
 
 
@@ -166,11 +190,13 @@ def time_ledger_snapshot(work_id, history_offset=0):
         history_offset = min(history_offset, max(0, (history_count - 1) // 100 * 100))
         entries = [dict(row) for row in db.execute("""SELECT
             e.entry_id,e.minutes,e.stage,e.note,e.hourly_cost_pence,e.created_at,e.voided_at,
+            interval.started_at,interval.ended_at,
             r.original_entry_id AS corrected_from, r.reason AS rate_correction_reason,
             n.replacement_entry_id AS rate_replaced_by,
             m.original_entry_id AS minutes_corrected_from, m.reason AS minute_correction_reason,
             COALESCE(n.replacement_entry_id, x.replacement_entry_id) AS replaced_by
             FROM hq_work_time_entries e
+            LEFT JOIN hq_work_time_intervals interval ON interval.entry_id=e.entry_id
             LEFT JOIN hq_work_time_rate_corrections r ON r.replacement_entry_id=e.entry_id
             LEFT JOIN hq_work_time_rate_corrections n ON n.original_entry_id=e.entry_id
             LEFT JOIN hq_work_time_minute_corrections m ON m.replacement_entry_id=e.entry_id
@@ -230,7 +256,20 @@ def append_work_time(work_id, payload, expected_revision, owner_identity):
         from hq_work_timer import tables as timer_tables
         timer_tables(db)
         timer = db.execute("SELECT * FROM hq_timer_sessions WHERE id=?", (fields["operation_id"],)).fetchone()
-        if not timer and db.execute("""SELECT 1 FROM hq_timer_sessions WHERE work_id=?
+        earlier = "earlier_start" in fields
+        if earlier:
+            start, end = fields['earlier_start'], fields['earlier_end']
+            if timer:
+                raise ValueError("Earlier work must be separate from a measured timer")
+            if db.execute("""SELECT 1 FROM hq_work_time_intervals x JOIN hq_work_time_entries e
+                ON e.entry_id=x.entry_id WHERE e.voided_at IS NULL AND x.started_at<? AND x.ended_at>?""",(end,start)).fetchone():
+                raise ValueError("Earlier interval overlaps saved labour")
+            if db.execute("""SELECT 1 FROM hq_timer_sessions t JOIN hq_timer_events e ON e.session_id=t.id
+                AND e.action='start' WHERE e.occurred_at<? AND
+                (CASE WHEN t.state IN ('running','paused','review') THEN ? ELSE t.changed_at END)>?""",
+                (end,int(datetime.now(timezone.utc).timestamp()),start)).fetchone():
+                raise ValueError("Earlier interval overlaps a recorded timer session; review that session instead")
+        if not timer and not earlier and db.execute("""SELECT 1 FROM hq_timer_sessions WHERE work_id=?
             AND state IN ('running','paused','review')""", (work_id,)).fetchone():
             raise ValueError("Finish or correct the persistent timer before entering manual time")
         correction = fields.get("timer_correction_reason")
@@ -261,6 +300,9 @@ def append_work_time(work_id, payload, expected_revision, owner_identity):
             (entry_id, work_id, fields["operation_id"], fingerprint,
              fields["minutes"], fields["stage"], fields["note"],
              fields["hourly_cost_pence"], actor, _now()))
+        if earlier:
+            db.execute('INSERT INTO hq_work_time_intervals VALUES(?,?,?)',
+                (entry_id, fields['earlier_start'], fields['earlier_end']))
         if timer:
             if correction:
                 # Retain original measured seconds; only the reviewed ledger posting changes.

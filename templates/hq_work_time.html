@@ -80,6 +80,20 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p id="serverSyncNotice" role="status">Live clock verification pending. No background push is sent.</p>
 <a id="serverReload" href="{{ url_for('.edit_work_time', work_id=work.id) }}" hidden>Reload current job timer (unsaved form edits will be lost)</a>
 </section>
+<section class="panel"><h2>Earlier work and customer labour value</h2>
+<p><a href="/hq/work/{{ work.id }}/labour-breakdown">Preview customer labour value / download PDF</a> · <a href="/hq/work/{{ work.id }}/review">Review job price and customer hourly rate</a></p>
+<p>The customer charge rate comes from this job's saved workshop plan. Trade and Retail classification alone never substitutes an internal cost or silently sets a selling price.</p>
+{% if work.can_edit_time %}<details><summary>Add hours worked before this timer</summary>
+<p>Enter actual working minutes after breaks. Dates use UK local time, with GMT/BST handled automatically. This saves a separate audited entry; it does not backdate or reset the running timer.</p>
+<form method="post" action="/hq/work/{{ work.id }}/time">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ work.revision }}"><input type="hidden" name="operation_id" value="{{ timer_operation }}">
+<label>Earlier start (UK time)<input type="datetime-local" name="earlier_start" required></label>
+<label>Earlier finish (UK time)<input type="datetime-local" name="earlier_end" required></label>
+<label>Working minutes excluding breaks<input name="minutes" type="number" min="1" max="1440" required></label>
+<label>Activity<select name="stage" required>{% for key,label in stages.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+<label>Work note<input name="note" maxlength="160"></label>
+<label><input type="checkbox" name="earlier_confirm" value="yes" required> These minutes exclude breaks and labour already saved, including any undated manual entries.</label>
+<button>Save earlier work to this job</button></form></details>{% endif %}</section>
 <details id="legacyTimer"><summary>Previous device-only timer (recovery only)</summary><p>Only use this to recover previously recorded local work. Do not run both timers or save overlapping time.</p>
 <section class="timer-cockpit" id="jobCockpit" data-work="{{ work.id }}" data-recorded="{{ work.minutes_total }}" data-editable="{{ 'yes' if work.can_edit_time else 'no' }}" data-saved="{{ 'yes' if request.args.get('saved') == '1' else 'no' }}">
 <article class="timer-job"><div><strong>{{ work.service }}</strong><p>{{ work.customer_name }} · {{ work.make }} {{ work.model }} · {{ work.registration }}</p></div><a href="/hq/timer">Change job ›</a></article>
