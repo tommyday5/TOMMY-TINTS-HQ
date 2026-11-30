@@ -101,6 +101,40 @@ class GroupedJobPDFTests(unittest.TestCase):
         output=pdf_bytes(rows,True,'Synthetic layout check')
         self.assertTrue(output.getvalue().startswith(b'%PDF-'))
 
+    def test_downloaded_pages_draw_the_shield_and_only_customer_values(self):
+        from reportlab.pdfgen.canvas import Canvas
+
+        append_work_time(self.job, {"operation_id": uuid.uuid4().hex, "minutes": "343",
+                                     "stage": "repair", "hourly_cost_pence": "1234"}, 0, "owner")
+        snapshot = grouped_snapshot([self.job], False)[0]
+        rows = [dict(snapshot, reference=f"J{number:04d}") for number in range(1, 9)]
+        pages = []
+        show_page = Canvas.showPage
+
+        def capture_page(canvas):
+            pages.append(canvas.getCurrentPageContent())
+            return show_page(canvas)
+
+        with patch.object(Canvas, "showPage", capture_page):
+            pdf = pdf_bytes(rows, False, "30 November 2026").read()
+        self.assertIn(b"/Subtype /Image", pdf)
+        self.assertIn(b"/FontFile2", pdf)
+        self.assertGreater(len(pages), 1)
+        for number, page in enumerate(pages, 1):
+            self.assertIn("(TOMMY TINTS LTD)", page)
+            self.assertIn("(Work breakdown)", page)
+            self.assertIn(f"(Page {number})", page)
+            self.assertRegex(page, r"/FormXob\.[0-9a-f]+ Do")
+        document = "\n".join(pages)
+        for row in rows:
+            self.assertEqual(document.count(row["reference"]), 1)
+        self.assertIn("5h 43m", document)
+        self.assertIn("400.17", document)
+        self.assertIn("550.00", document)
+        self.assertNotIn("12.34", document)
+        self.assertNotIn("PRIVATE SECRET", document)
+        self.assertNotIn("Recorded material cost", document)
+
     def test_material_unknowns_and_expired_preview_do_not_become_zero(self):
         append_work_material(self.job,{'operation_id':uuid.uuid4().hex,'material_name':'Synthetic clearcoat','quantity':'100','unit':'ml','actual_cost_pence':'2500'},0,'owner')
         self.assertEqual(grouped_snapshot([self.job],True)[0]['actual_materials'],2500)

@@ -112,10 +112,14 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 .brand-logo{display:block;width:110px;height:110px;object-fit:contain;flex-shrink:0;border:0}.brand{gap:8px}@media(max-width:750px){.brand-logo{width:70px;height:70px}.brand{align-items:center}}
 #jobCardFocus:not([hidden]) ~ #hqJobCards article{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0;overflow-wrap:anywhere}
 #jobCardFocus:not([hidden]) ~ #hqJobCards article>p{margin:0}
+.job-actuals{background:#10151d;border:1px solid #41454e;border-radius:10px;padding:14px;margin:.5rem 0}
+.job-actuals h4{font-size:1.05rem;margin:0 0 .5rem}.job-actuals dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));gap:.65rem;margin:.5rem 0}
+.job-actuals dt{font-size:.83rem;color:#b9c0c9}.job-actuals dd{margin:2px 0 0;font-size:1.05rem;font-weight:700}.job-overrun dd{color:#ffd36b}
+.job-actual-actions{display:flex;flex-wrap:wrap;gap:.25rem 1rem}.job-actual-actions a{display:inline-flex;align-items:center;min-height:44px}
 #jobCardFocus:not([hidden]) ~ #hqJobCards details{border-top:1px solid #40444d}
 #jobCardFocus:not([hidden]) ~ #hqJobCards summary{padding:.8rem 0;cursor:pointer;font-weight:650}
 #jobCardFocus:not([hidden]) ~ #hqJobCards details>.button,#jobCardFocus:not([hidden]) ~ #hqJobCards details>button{display:inline-block;margin:.25rem}
-</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
+</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><script src="/static/hq-job-actuals.js"></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
 <section id="overview" class="page{% if pane != 'overview' %} hidden{% endif %}"><div class="dashboard-intro"><div><span class="eyebrow">BUSINESS COMMAND CENTRE</span><h2>Welcome to Tommy Tints HQ</h2><p><a href="/hq/integrations">Integration health</a></p><p>Everything you need to run the workshop, in one place.</p></div><button class="primary" data-go="calculator">＋ New Quote</button></div><div class="grid metric-grid"><a class="card metric hq-jobs-shortcut" href="/hq/jobs"><span class="metric-icon" aria-hidden="true">▤</span><small>Workshop</small><div class="value">Jobs</div><span class="metric-note">Browse by customer or vehicle</span></a><div class="card metric"><span class="metric-icon">▦</span><small>Bookings &amp; availability</small><div class="value">Calendar</div><span class="metric-note">Check appointment conflicts</span></div><div class="card metric"><span class="metric-icon">£</span><small>Job profitability</small><div class="value">Costing</div><span class="metric-note">Calculate before accepting work</span></div><div class="card metric"><span class="metric-icon">⌖</span><small>Maintenance routes</small><div class="value">Planner</div><span class="metric-note">Find customers due together</span></div></div><div class="dashboard-panels"><div class="card action-panel"><div class="panel-title"><h2>Quick actions</h2><span class="eyebrow">WORKSHOP TOOLS</span></div><div class="action-grid"><button class="primary" data-go="calculator">＋ Create Quote</button><a class="button" href="/hq/jobs">▤ View Jobs</a><button data-go="maintenance">▦ Calendar &amp; Routes</button><button data-go="materials">⚒ Job Costing</button><button data-go="timer">◷ Job Timer</button><button data-go="integrations">⚙ Connections</button></div></div><div class="card status-panel"><h2>HQ connection status</h2><div class="status-line"><span>Google Sheets</span><span class="status-pill">Connect to view live data</span></div><div class="status-line"><span>Google Calendar</span><span class="status-pill">Check in Maintenance</span></div><div class="status-line"><span>Square appointments</span><span class="status-pill muted-pill">Not yet integrated</span></div><p class="status-footnote">This dashboard deliberately does not show invented bookings, income or customer balances. Live KPI cards will be enabled after data sources are verified.</p></div></div></section>
 <section id="calculator" class="page{% if pane != 'calculator' %} hidden{% endif %}"><div class="card"><h2>Quick Quote · Internal estimator</h2><p>Select a live Cost Library service to prefill labour and materials. Estimates require your approval; prices are not automatically sent to customers.</p><label>Cost Library service</label><select id="service"><option value="">Manual estimate — no service selected</option></select><p id="serviceInfo" class="muted">Load HQ records to select a live service.</p><label>Customer type</label><select id="tier"><option value="retail">Retail — £85/hour</option><option value="trade">Trade — £70/hour</option></select><label>Work description (for your notes only)</label><input id="workDescription" maxlength="300" placeholder="e.g. Hyundai bonnet repair and repaint"><label>Labour hours</label><input id="hours" type="number" min="0" step=".1" value="2.1"><p id="rateDisplay" class="muted">Confirmed retail labour rate: £85/hour</p><label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" value="8.27"><label>Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" value="2.97"><label>Additional overhead allowance (£)</label><input id="overhead" type="number" min="0" step=".01" value="0"><label>Quoted price (£, optional)</label><input id="quoted" type="number" min="0" step=".01" value="150"><p><button class="primary" id="calculate">Calculate</button></p><div id="quoteResult" aria-live="polite"></div></div></section>
 <section id="materials" class="page{% if pane != 'materials' %} hidden{% endif %}"><div class="card"><h2>Materials & consumables · job costing</h2><p>Calculate actual material cost. Nothing is written to Sheets. Add each clearcoat component separately; basecoat can use the mixing system's actual price.</p><label>Job reference</label><select id="matJob"><option value="">Unassigned</option></select><p id="matJobHelp">Choose a linked job from an HQ job card, select a Sheets job or enter a manual reference.</p><label>Manual job reference (when not listed)</label><input id="matManualJob" placeholder="e.g. J0057"><button id="matUseManual">Use reference</button><p id="matHqPriceHint" role="status" class="muted">The internal HQ job card controls the recorded selling price; editing costing cannot change it.</p><label>Selling price (£)</label><input id="matSale" type="number" min="0" step=".01"><label>Active labour hours</label><input id="matLabour" type="number" min="0" step=".1"><label>Actual labour cost (£ per hour, not customer rate)</label><input id="matActualRate" type="number" min="0" step=".01" placeholder="Required for meaningful profit"><label>Allocated overhead for this job (£)</label><input id="matOverhead" type="number" min="0" step=".01" placeholder="Enter job overhead"><label>Other job costs (£)</label><input id="matOther" type="number" min="0" step=".01" placeholder="Transport, subcontractors, etc."><label>Material name</label><input id="matName" value="Clearcoat"><label>Cost method</label><select id="matMethod"><option value="clearcoat_kit">Clearcoat kit (clear + hardener)</option><option value="quantity">Quantity from purchased pack</option><option value="direct">Actual cost from mixing system</option><option value="filler_preset">Filler size estimate</option></select><label>Clearcoat volume in kit (ml)</label><input id="matClear" type="number" min="0" value="5000"><label>Hardener volume in kit (ml)</label><input id="matHardener" type="number" min="0" value="2500"><label>Purchase price (£)</label><input id="matPrice" type="number" min="0" step=".01" value="100"><label>Pack quantity (ml, g, discs, etc.)</label><input id="matPack" type="number" min=".01" step=".01" value="5000"><label>Quantity used (same units)</label><input id="matUsed" type="number" min="0" step=".01" value="300"><label>Actual direct cost (£)</label><input id="matDirect" type="number" min="0" step=".01" value="8.61"><label>Filler repair size</label><select id="matPreset"><option value="small">Small skim (30 g)</option><option value="medium">Medium (90 g)</option><option value="heavy">Heavy (200 g)</option></select><label>Waste allowance (%)</label><input id="matWaste" type="number" min="0" max="100" value="0"><p><button id="addMaterial">Add material to job</button></p><p id="matStatus" role="status"></p><div id="matLines"></div><h2 id="matTotal">Total material cost: £0.00</h2><p id="matProfit"></p><div id="matBreakdown"></div><hr><h3>Price negotiation</h3><p>Set a minimum sustainable margin. The slider never changes the agreed job price automatically.</p><label>Minimum sustainable margin (%)</label><input id="matMinMargin" type="number" min="0" max="99" step="1" placeholder="Set your policy"><label>Proposed customer price (£)</label><input id="matOffer" type="range" min="0" max="2000" step="5" value="0"><p id="matOfferLabel">Proposed price: £0.00</p><p id="matNegotiation" role="status"></p><h3>Quiet-period cashflow check</h3><p id="matQuiet">Cash-only acceptance is not a sustainable pricing recommendation. Costs and capacity must be verified first.</p><hr><h3>Customer-facing job breakdown</h3><p>Only the work description, work stages, job reference and agreed selling price are printed. Internal costs and margins are excluded. Save job to HQ after editing the description or stages, then print.</p><label>Customer-facing job description</label><input id="matDescription" maxlength="200" placeholder="e.g. Hyundai bonnet preparation and repaint"><label>Work completed (one stage per line)</label><textarea id="matStages" rows="5" placeholder="Preparation and masking&#10;Surface repair&#10;Primer and paint&#10;Clearcoat and finishing"></textarea><button id="matPrint">Open printable customer breakdown</button><button id="clearMaterials">Clear list</button> <button id="syncMaterials" class="primary">Save job to HQ</button><p id="syncStatus" role="status">Material lines are local until saved to HQ.</p></div></section>
@@ -219,6 +223,10 @@ const jobCardNext=document.getElementById("jobCardNext");
 let jobCardOffset=0;
 const jobCardLimit=25;
 let jobCardRequestId=0;
+window.addEventListener("pageshow",event=>{
+ const params=new URLSearchParams(location.search);
+ if(event.persisted && params.get("page")==="jobs" && params.has("job_id"))void loadJobCards();
+});
 let jobPaymentSummaryRequestId=0;
 async function loadJobPaymentSummary(){
  const requestId=++jobPaymentSummaryRequestId;
@@ -286,6 +294,12 @@ async function loadJobCards(){
    };
    const pricing=section("Price, deposit and job costs");
    const admin=section("Customer, history and Sheets");
+   const actuals=document.createElement("section");
+   actuals.className="job-actuals";actuals.setAttribute("aria-label","Saved time and job costs");
+   const costingUrl="/api/hq/work-records/"+encodeURIComponent(job.id)+"/costing";
+   function showActuals(snapshot){
+    renderJobActuals(actuals,job.id,snapshot.actual_time_costs,"Saved time and costs are unavailable.");
+   }
    line(box,"h3",[job.make,job.model,job.registration].filter(Boolean).join(" ")||"Vehicle not recorded");
    line(box,"p",job.name+" · "+job.service);
    if(job.job_ref)line(box,"p","Job reference "+job.job_ref);
@@ -301,6 +315,13 @@ async function loadJobCards(){
    line(pricing,"p",(approved?"Approved price ":"Recorded price ")+(job.price_pence===null?"not recorded":currency(job.price_pence)));
    line(pricing,"p","Planned deposit (not verified as received) "+currency(job.deposit_pence));
    if(job.price_pence!==null)line(pricing,"p","Price less planned deposit "+currency(job.price_pence-job.deposit_pence)+" · illustrative only, not verified amount owed");
+   if(focused){
+    box.append(actuals);
+    renderJobActuals(actuals,job.id,null,"Loading saved time and costs…");
+    assistantTaskApi(costingUrl).then(showActuals).catch(()=>{
+     renderJobActuals(actuals,job.id,null,"Couldn’t load saved time and costs. Open Full job costs to check.");
+    });
+   }
    const syncDetail=document.createElement("p");syncDetail.textContent="Sheets: not yet verified";
    const syncButton=document.createElement("button");syncButton.type="button";syncButton.textContent="Check Sheets sync";
    syncButton.addEventListener("click",async()=>{try{const info=await assistantTaskApi("/api/hq/work-records/"+encodeURIComponent(job.id)+"/sheet-sync");syncDetail.textContent="Sheets: "+info.state.replace(/_/g," ")+" · write access and verified mapping required";}catch(error){syncDetail.textContent=error.message;}});
@@ -349,9 +370,13 @@ async function loadJobCards(){
    costReview.addEventListener("click",async()=>{
     costReview.disabled=true;costDetail.textContent="Checking saved internal job costs…";
     try{
-     const snapshot=await assistantTaskApi("/api/hq/work-records/"+encodeURIComponent(job.id)+"/costing");
+     const snapshot=await assistantTaskApi(costingUrl);
      costDetail.replaceChildren();
-     if(!snapshot.costing_saved){line(costDetail,"p","No saved cost log yet for this internal job.");return;}
+     showActuals(snapshot);
+     if(!focused)costDetail.append(actuals);
+     if(!snapshot.costing_saved){line(costDetail,"p","No separate costing worksheet saved.");return;}
+     line(costDetail,"h4","Manually entered costing worksheet");
+     line(costDetail,"small","Worksheet figures are separate from the saved time and job costs shown above.");
      if(snapshot.price_pence===null)line(costDetail,"p","No HQ selling price recorded; margin cannot be calculated.");
      else line(costDetail,"p",(snapshot.price_approved?"Approved ":"Unapproved ")+"HQ price: "+currency(snapshot.price_pence));
      if(snapshot.saved_sale_matches_record===false)line(costDetail,"p","Warning: saved costing uses a different selling price. The HQ work-record price takes precedence.");
@@ -1073,7 +1098,7 @@ def job_negotiation_calculate():
 @app.get("/customer-breakdown/<path:job_key>")
 @required
 def customer_breakdown(job_key):
-    from markupsafe import escape
+    from hq_single_job_document import job_document
     if not job_key or len(job_key)>100 or "/" in job_key: return "Invalid job reference",400
     owner=str(session.get("google_sub") or "")
     if not owner: return "Owner identity missing",403
@@ -1086,7 +1111,8 @@ def customer_breakdown(job_key):
     # A 32-character internal HQ work ID must use its approved HQ selling
     # price, never the independently editable sale in the costing log.
     # Legacy manual/Sheets job keys retain their existing print behaviour.
-    if len(job_key) == 32 and all(ch in "0123456789abcdef" for ch in job_key):
+    native_job = len(job_key) == 32 and all(ch in "0123456789abcdef" for ch in job_key)
+    if native_job:
         try:
             work = read_work_record(job_key)
         except LookupError:
@@ -1108,11 +1134,12 @@ def customer_breakdown(job_key):
                           else "Not recorded")
         except Exception:
             price_text = "Not recorded"
-    response = make_response(render_template_string("""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Job breakdown</title><style>body{font:16px Arial,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#222}h1{border-bottom:3px solid #b71c1c;padding-bottom:12px}li{margin:12px 0}.small{font-size:13px;color:#555}@media print{button{display:none}body{margin:20px auto}}</style></head><body><h1>Tommy Tints — Job Work Summary</h1><p><strong>Job reference:</strong> {{ job }}</p><p><strong>Work:</strong> {{ description }}</p><h2>Work completed</h2><ol>{% for stage in stages %}<li>{{ stage }}</li>{% endfor %}</ol><p><strong>Agreed job price:</strong> {{ price }}</p><p class="small">Summary of work undertaken; not an itemised supplier-cost disclosure, VAT invoice or proof of payment.</p><button onclick="window.print()">Print / Save PDF</button></body></html>""",job=job_key,description=description,stages=stages,price=price_text))
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
+    return job_document(
+        'Work summary', job_key, [('Work', description)], [('Agreed job price', price_text)],
+        ['Summary of work undertaken. This document is not an itemised supplier-cost disclosure, '
+         'VAT invoice or proof of payment.'], native=native_job, stages=stages,
+    )
+
 
 @app.post("/api/hq/maintenance/check-window")
 @required

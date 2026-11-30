@@ -99,6 +99,21 @@ class WorkEstimateTests(unittest.TestCase):
         self.assertEqual(self.owner.get(self.path + "?library_id=wrong").status_code, 400)
         self.assertEqual(self.owner.get("/hq/work/" + ("f"*32) + "/estimate").status_code, 404)
 
+    def test_cost_overview_uses_active_job_estimate_when_no_workshop_plan_exists(self):
+        from hq_work_cost_overview import cost_overview_snapshot
+
+        self.form["hours"] = "2.76"
+        self.save()
+        with app.app_context():
+            actual = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+        self.assertEqual((actual["expected_source"], actual["expected_minutes"]), ("Cost estimate", 166))
+        archived = {"csrf": self.csrf, "operation_id": uuid.uuid4().hex,
+                    "action": "archive", "work_revision": "0", "expected_revision": "0"}
+        self.assertEqual(self.owner.post(self.path, data=archived).status_code, 303)
+        with app.app_context():
+            after = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+        self.assertIsNone(after["expected_minutes"])
+
     def test_persistent_revisions_idempotency_and_archive_restore(self):
         self.save()
         self.assertEqual(self.owner.post(self.path, data=self.form).status_code, 303)

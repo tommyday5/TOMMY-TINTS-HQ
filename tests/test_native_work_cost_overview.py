@@ -139,6 +139,99 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
             self.assertIsNone(absent["recorded_labour_material_total_pence"])
             self.assertEqual(absent["partial_known_subtotal_pence"], 0)
 
+    def test_saved_timer_revises_the_same_card_and_overview_once(self):
+        from hq_work_timer import snapshot, transition
+        from hq_work_expenses import append_work_expense
+
+        self.approve()
+        self.login()
+        with app.app_context(), patch("hq_work_timer.now", return_value=100000) as clock:
+            with connect() as db:
+                db.execute("""INSERT OR REPLACE INTO hq_native_workshop_plans
+                    (work_id,planned_minutes,planned_sale_rate_pence) VALUES(?,60,7000)""",
+                    (self.work_id,))
+            transition(self.work_id, "start", -1, uuid.uuid4().hex, allowance="60")
+            timer = snapshot(self.work_id)["id"]
+            transition(self.work_id, "allowance", 0, uuid.uuid4().hex, timer, allowance="90")
+            clock.return_value += 90 * 60
+            transition(self.work_id, "finish", 1, uuid.uuid4().hex, timer)
+            pending = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+            self.assertEqual((pending["open_timer_state"], pending["saved_minutes"]), ("review", None))
+            self.assertEqual((pending["expected_source"], pending["expected_minutes"]), ("Workshop plan", 60))
+            self.assertEqual(pending["timer_allowance_minutes"], 90)
+            payload = dict(operation_id=timer, minutes="90", stage="repair", hourly_cost_pence="1500")
+            append_work_time(self.work_id, payload, 3, "cost-owner")
+            append_work_time(self.work_id, payload, 3, "cost-owner")
+            self.material(4, "250")
+            append_work_expense(self.work_id, dict(operation_id=uuid.uuid4().hex, expense_type="overhead",
+                description="Booth", allocated_cost_pence="500", source_note="Test meter"), 5, "cost-owner")
+            actual = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+            self.assertEqual((actual["open_timer_state"], actual["saved_minutes"], actual["variance_minutes"]),
+                             (None, 90, 30))
+            self.assertEqual((actual["timer_allowance_minutes"], actual["variance_against_timer_minutes"]), (90, 0))
+            self.assertEqual((actual["labour_cost_pence"], actual["overrun_labour_cost_pence"],
+                              actual["labour_sale_value_pence"], actual["overrun_sale_value_pence"]),
+                             (2250, 750, 10500, 3500))
+            self.assertEqual((actual["approved_price_pence"], actual["recorded_cost_pence"],
+                              actual["recorded_contribution_pence"], actual["recorded_margin_percent"]),
+                             (35000, 3000, 32000, "91.43"))
+        api = self.client.get("/api/hq/work-records/" + self.work_id + "/costing")
+        self.assertEqual(api.status_code, 200)
+        self.assertFalse(api.json["costing_saved"])
+        self.assertEqual(api.json["actual_time_costs"], actual)
+        page = self.client.get(self.url).get_data(as_text=True)
+        for item in ("0h 30m over", "£22.50", "£7.50", "£35.00", "£350.00", "timer allowance reached", "Private · Internal costs"):
+            self.assertIn(item, page)
+
+    def test_timer_only_estimate_is_used_without_a_saved_job_plan(self):
+        from hq_work_timer import transition
+
+        self.approve()
+        with app.app_context():
+            transition(self.work_id, "start", -1, uuid.uuid4().hex, allowance="45")
+            actual = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+            self.assertEqual((actual["expected_source"], actual["expected_minutes"], actual["timer_allowance_minutes"]),
+                             ("Timer allowance", 45, 45))
+            self.assertIsNone(actual["variance_minutes"])
+
+    def test_missing_and_mixed_cost_rates_keep_verified_hours_without_guessing_cost(self):
+        self.approve()
+        self.login()
+        with app.app_context():
+            with connect() as db:
+                db.execute("""INSERT OR REPLACE INTO hq_native_workshop_plans
+                    (work_id,planned_minutes,planned_sale_rate_pence) VALUES(?,30,8500)""",
+                    (self.work_id,))
+            first = self.time(3, "", "30")
+            self.time(4, "1800", "60")
+            actual = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+            self.assertEqual((actual["expected_source"], actual["variance_minutes"], actual["missing_rate_count"]),
+                             ("Workshop plan", 60, 1))
+            self.assertEqual(actual["known_labour_cost_pence"], 1800)
+            self.assertIsNone(actual["labour_cost_pence"])
+            self.assertIsNone(actual["overrun_labour_cost_pence"])
+            self.assertIsNone(actual["recorded_margin_percent"])
+            self.assertIn(b"rates=missing#saved-time-entries", self.client.get(self.url).data)
+            void_work_time(self.work_id, first, 5, "cost-owner")
+            self.time(6, "2400", "30")
+            actual = cost_overview_snapshot(self.work_id)["actual_time_costs"]
+            self.assertEqual((actual["saved_minutes"], actual["labour_cost_pence"]), (90, 3000))
+            self.assertIsNone(actual["overrun_labour_cost_pence"])
+            self.assertEqual(actual["overrun_sale_value_pence"], 8500)
+
+    def test_missing_rate_action_respects_existing_time_edit_rules(self):
+        self.approve()
+        self.time(3, "")
+        self.login()
+        self.assertIn(b"Add missing rates", self.client.get(self.url).data)
+        change_work_status(self.work_id, "in_progress", expected_revision=4)
+        change_work_status(self.work_id, "completed", expected_revision=5)
+        result = self.client.get("/api/hq/work-records/" + self.work_id + "/costing")
+        self.assertFalse(result.json["actual_time_costs"]["can_edit_time"])
+        page = self.client.get(self.url)
+        self.assertIn(b"View saved time entries", page.data)
+        self.assertNotIn(b"Add missing rates", page.data)
+
     def test_private_records_and_validation(self):
         self.assertEqual(self.client.get(self.url).status_code, 302)
         public_page = self.client.get("/book")
