@@ -87,7 +87,8 @@ def preview(db, batch, source, ref):
     if reserved(db,ref=ref,source=source):
         raise ValueError("Withdraw the supplier evidence link before replacing this comparison.")
     origin = db.execute("SELECT native_id FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone()
-    if origin and origin["native_id"] != ref:
+    reverse_origin = db.execute("SELECT source FROM finance_statement_native_origins WHERE native_id=?", (ref,)).fetchone()
+    if (origin and origin["native_id"] != ref) or (reverse_origin and reverse_origin["source"] != source):
         raise ValueError("Use the original statement-created native record; restore or correct it first.")
     data = evidence(review, event, native(db, ref))
     previous = latest(db, source)
@@ -121,10 +122,22 @@ def save(db, batch, source, ref, approval, op, actor):
         (batch,source,ref,json.dumps(proposal,sort_keys=True),op,actor,datetime.now(timezone.utc).isoformat()))
 
 
+def creation_available(db, review, event):
+    from hq_supplier_statement_links import reserved
+    source = event["evidence_id"]
+    if review["statement"]["withdrawal_reason"] is not None or not 0 < abs(event["amount_pence"]) <= 1000000000:
+        return False
+    if latest(db, source) or reserved(db, source=source) or db.execute(
+            "SELECT 1 FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone():
+        return False
+    # Deliberately conservative, including archived and other-account records.
+    return not db.execute("SELECT 1 FROM finance_transactions WHERE day=? AND amount=? LIMIT 1",
+                          (uk_day(event), event["amount_pence"])).fetchone()
+
+
 def creation_preview(db, batch, source, description):
     """A single owner-reviewed source movement; never a bank-verified receipt."""
     from hq_native_finance import money, text
-    from hq_supplier_statement_links import reserved
     description = text(description)
     review = _statement_review(db, batch)
     if not review or review["statement"]["withdrawal_reason"] is not None:
@@ -132,14 +145,8 @@ def creation_preview(db, batch, source, description):
     event = next((e for e in review["events"] if e["evidence_id"] == source), None)
     if not event or not money(event["amount_pence"], signed=True):
         raise ValueError("Choose a nonzero retained movement.")
-    if latest(db, source) or reserved(db, source=source) or db.execute(
-            "SELECT 1 FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone():
-        raise ValueError("Source already has native history; review the existing record.")
-    # Deliberately conservative, including archived and other-account records:
-    # a plausible duplicate must be reviewed, not copied.
-    if db.execute("SELECT 1 FROM finance_transactions WHERE day=? AND amount=? LIMIT 1",
-                  (uk_day(event), event["amount_pence"])).fetchone():
-        raise ValueError("Possible native duplicate; review the existing register.")
+    if not creation_available(db, review, event):
+        raise ValueError("Source history or possible native duplicate; review the existing register.")
     data = dict(batch=batch, source=source, event=event,
                 account=review["statement"]["account_ref"], day=uk_day(event),
                 description=description, amount=event["amount_pence"],
@@ -161,6 +168,7 @@ def create_native(db, batch, source, description, approval, op, actor):
         if (prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source
                 and prior["approval"] == approval and old["description"] == description.strip()
                 and current and current["state"] == "linked" and current["native_id"] == prior["native_id"]
+                and current["id"] == old["comparison_id"] and current["batch"] == batch
                 and review and review["statement"]["withdrawal_reason"] is None and event
                 and evidence(review, event, native(db, prior["native_id"])) == json.loads(current["evidence"])["data"]):
             return prior["native_id"]
@@ -183,7 +191,7 @@ def create_native(db, batch, source, description, approval, op, actor):
         comparison = preview(db, batch, source, ref)
         save(db, batch, source, ref, comparison["approval"], secrets.token_hex(16), actor)
         db.execute("INSERT INTO finance_statement_native_origins VALUES(?,?,?,?,?,?,?,?)",
-                   (source, batch, ref, approval, op, actor, json.dumps(data, sort_keys=True),
+                   (source, batch, ref, approval, op, actor, json.dumps(dict(data, comparison_id=latest(db, source)["id"]), sort_keys=True),
                     datetime.now(timezone.utc).isoformat()))
     except Exception:
         db.execute("ROLLBACK TO statement_create")
@@ -242,13 +250,7 @@ def report(db, review):
                               scope_allows(dict(r), account_current(db,r["id"]), review["statement"]["account_ref"])]
         origin = db.execute("SELECT native_id FROM finance_statement_native_origins WHERE source=?",
                             (event["evidence_id"],)).fetchone()
-        can_create = False
-        if not link and not candidates:
-            try:
-                creation_preview(db, batch, event["evidence_id"], "Review")
-                can_create = True
-            except ValueError:
-                pass
+        can_create = not link and not candidates and creation_available(db, review, event)
         result.append(dict(event=event,link=link,status=status,candidates=candidates,
                            origin=origin["native_id"] if origin else None,can_create=can_create))
     history = [dict(r, data=json.loads(r["evidence"])) for r in db.execute(
