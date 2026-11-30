@@ -109,8 +109,15 @@ def current_month_report(today):
         jobs = job_contribution(db)
         expenses = expense_review(ledger)
         payables = commitment_review(db, today)
-        bills = db.execute("SELECT amount,due,status,archived FROM finance_bills WHERE due<=?",
+        from hq_bill_allocations import active_by_bill
+        allocations = active_by_bill(db)
+        bills = db.execute("SELECT id,amount,due,status,archived FROM finance_bills WHERE due<=?",
                            (end,)).fetchall()
+        # Current active reported instalments by actual entered payment date,
+        # irrespective of the bill's due month. Never additional cash movement.
+        paid_in_period = db.execute("""SELECT COUNT(*) count, SUM(amount) amount
+            FROM hq_bill_allocations WHERE reversed_at IS NULL AND paid_on BETWEEN ? AND ?""",
+            (start, today.isoformat())).fetchone()
     incoming = refunds = pending = ambiguous = included = 0
     for entry in ledger["entries"]:
         # A saved split is an explicit classification overlay; never add the parent.
@@ -138,18 +145,31 @@ def current_month_report(today):
     gap = max(target-net, 0) if target is not None and net is not None and not (pending or ambiguous) else None
     daily = (gap + days - 1)//days if gap is not None else None
     planned_month = overdue = reported_paid = 0
+    month_remaining = earlier_remaining = archived_remaining = 0
+    archived_count = 0
     month_count = overdue_count = paid_count = 0
     for bill in bills:
         if type(bill["amount"]) is not int or bill["amount"] < 0:
             raise ValueError("Invalid commitment amount.")
+        allocated = allocations.get(bill['id'], {}).get('amount', 0)
+        if type(allocated) is not int or not 0 <= allocated <= bill['amount']:
+            raise ValueError('Invalid supplier allocation total.')
+        if allocated and bill['status'] != 'planned':
+            raise ValueError('Supplier allocations conflict with legacy bill status.')
+        remaining = bill['amount'] - allocated
         if bill["archived"]:
+            if bill['status'] == 'planned':
+                archived_remaining += remaining
+                archived_count += 1
             continue
         if bill["status"] == "planned":
             if bill["due"] < start:
                 overdue += bill["amount"]
+                earlier_remaining += remaining
                 overdue_count += 1
             else:
                 planned_month += bill["amount"]
+                month_remaining += remaining
                 month_count += 1
         elif bill["status"] == "reported_paid" and bill["due"] >= start:
             reported_paid += bill["amount"]
@@ -162,6 +182,11 @@ def current_month_report(today):
                 planned_month=planned_month if month_count else None,
                 overdue=overdue if overdue_count else None,
                 reported_paid=reported_paid if paid_count else None,
+                supplier_commitments=dict(month_remaining=month_remaining if month_count else None,
+                    earlier_remaining=earlier_remaining if overdue_count else None,
+                    archived_remaining=archived_remaining if archived_count else None,
+                    reported_instalments=paid_in_period['amount'] if paid_in_period['count'] else None,
+                    instalment_count=paid_in_period['count'], bank_verified=False),
                 cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
