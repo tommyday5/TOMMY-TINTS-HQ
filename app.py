@@ -1842,5 +1842,8 @@ def customer_booking_preview():
 @app.get("/health")
 def health():
     return jsonify(status="ok",application="tommy-tints-hq",stage="authenticated-preview" if configured() else "authentication-setup-required",live_data=False,sheets_credentials_configured=sheets_configured())
+from hq_residential import residential
+app.register_blueprint(residential)
+
 if __name__=="__main__":
     app.run(host="0.0.0.0",port=int(os.environ.get("PORT","8080")))

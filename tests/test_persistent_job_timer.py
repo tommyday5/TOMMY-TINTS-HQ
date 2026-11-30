@@ -79,7 +79,7 @@ class PersistentTimerTests(unittest.TestCase):
         self.now.return_value+=60
         page=c.get("/hq/work/"+self.job+"/time")
         self.assertEqual(page.status_code,200)
-        self.assertIn(b'Pause / break',page.data)
+        self.assertIn(b'Take a break',page.data)
         self.assertIn(b'data-seconds="60"',page.data)
         self.assertIn(b'id="serverTotalClock"',page.data)
         self.assertIn(b'id="serverBreakClock"',page.data)
@@ -1313,3 +1313,20 @@ class PersistentTimerTests(unittest.TestCase):
         self.assertEqual(valuation(self.job)[2],10500)
         self.assertEqual(time_ledger_snapshot(self.job)['price_pence'],before_price)
         self.assertEqual(client.post(url,data={**form,'rate':'85'}).status_code,409)
+
+
+    def test_saved_work_shows_continue_and_total_allowance_before_new_session(self):
+        from hq_native_work import _tables
+        append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'343','stage':'repair'},0,'owner')
+        with connect() as db:
+            _tables(db)
+            db.execute('INSERT INTO hq_native_workshop_plans(work_id,planned_minutes) VALUES(?,?)',(self.job,390))
+        client=app.test_client()
+        with client.session_transaction() as s,auth_db() as db:
+            s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+        response=client.get('/hq/work/'+self.job+'/time')
+        self.assertIn(b'Continue this job',response.data)
+        self.assertIn(b'data-allowance="390"',response.data)
+        self.assertIn(b'5h 43m',response.data)
+        self.assertIn(b'0h 47m remaining',response.data)
+        self.assertIsNone(snapshot(self.job))

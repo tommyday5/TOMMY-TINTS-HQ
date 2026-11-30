@@ -150,5 +150,20 @@ class CustomerDirectoryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_customers").fetchone()[0], 1)
 
 
+    def test_create_customer_address_picker_uses_browser_key_only_with_manual_fallback(self):
+        self.login()
+        with patch.dict(os.environ,{'HQ_GOOGLE_MAPS_BROWSER_KEY':'synthetic-browser-key','HQ_GOOGLE_MAPS_API_KEY':'synthetic-server-secret'}):
+            response=self.client.get('/hq/customers/new')
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b'id="findAddress"',response.data)
+            self.assertIn(b'synthetic-browser-key',response.data)
+            self.assertNotIn(b'synthetic-server-secret',response.data)
+            self.assertIn('no-store',response.headers['Cache-Control'])
+        with patch.dict(os.environ,{'HQ_GOOGLE_MAPS_BROWSER_KEY':''}):
+            response=self.client.get('/hq/customers/new')
+            self.assertNotIn(b'id="findAddress"',response.data)
+            self.assertIn(b'known address manually',response.data)
+
+
 if __name__ == "__main__":
     unittest.main()

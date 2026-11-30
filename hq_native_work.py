@@ -68,6 +68,8 @@ def _field(payload, name, limit, required=False):
 
 def _edit_fields(payload):
     service = _field(payload, "service", 80, True)
+    if service == "Residential Window Tinting":
+        raise ValueError("Use Residential property quote at /hq/residential-tinting; no vehicle is required")
     if service not in SERVICES:
         raise ValueError("Choose a supported service")
     tier = _field(payload, "customer_tier", 15, True)

@@ -75,6 +75,7 @@ def create_internal_work_record(request_id):
         db.execute("BEGIN IMMEDIATE")
         row=db.execute("SELECT * FROM customer_requests WHERE id=?",(request_id,)).fetchone()
         if row is None: raise LookupError("Customer request not found")
+        if row["service"]=="Residential Window Tinting": raise ValueError("Use the property quote workspace at /hq/residential-tinting; residential work must not create a fictional vehicle")
         if row["status"] in ("declined","closed"): raise ValueError("Cannot convert a closed or declined request")
         draft=db.execute("SELECT * FROM customer_request_drafts WHERE request_id=?",(request_id,)).fetchone()
         if draft is None: raise ValueError("Prepare an internal quote or job draft first")

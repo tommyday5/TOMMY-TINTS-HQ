@@ -1,0 +1,45 @@
+import os,tempfile,unittest,uuid,re
+from unittest.mock import patch
+from app import app
+from customer_request_store import connect,create_request
+from hq_core_records import create_test_job,read_work_record
+from hq_auth import issue_session
+from hq_auth_store import auth_db
+from hq_residential import calculate
+P={'Retail Labour Rate':'85','Trader Labour Rate':'70','Mobile Free One-Way Miles':'10','Dynamic Mileage Rate':'0.56'}
+class ResidentialTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.dirname(__file__)));self.addCleanup(self.tmp.cleanup)
+  env=patch.dict(os.environ,HQ_DATA_DIR=self.tmp.name,HQ_SESSION_SECRET='test',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid');env.start();self.addCleanup(env.stop)
+  ctx=app.app_context();ctx.push();self.addCleanup(ctx.pop)
+  wid=create_test_job()
+  with connect() as db:self.cid=db.execute('SELECT customer_id FROM hq_work_records WHERE id=?',(wid,)).fetchone()[0]
+  self.c=app.test_client()
+  with self.c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+  self.form={'csrf':'test','action':'preview','operation':uuid.uuid4().hex,'customer_id':self.cid,'address':'Synthetic property','film_description':'Synthetic film','hours':'2','metres':'3.5','film_rate':'12','tier':'retail','mobile':'yes','one_way_miles':'15'}
+ def test_price_and_mobile_boundary_no_overhead_added(self):
+  r=calculate(self.form,P);self.assertEqual((r['labour'],r['film'],r['travel'],r['total']),('170.00','42.00','5.60','217.60'))
+  self.assertEqual(calculate({**self.form,'tier':'trade'},P)['labour'],'140.00')
+  self.assertEqual(calculate({**self.form,'one_way_miles':'10'},P)['travel'],'0.00')
+  for key in ('hours','metres','film_rate','one_way_miles'):
+   with self.assertRaises(ValueError):calculate({**self.form,key:''},P)
+ def test_preview_save_replay_pdf_and_owner_isolation(self):
+  url='/hq/residential-tinting'
+  self.assertEqual(app.test_client().get(url).status_code,302)
+  self.assertEqual(self.c.post(url,data={**self.form,'csrf':'bad'}).status_code,403)
+  with patch('hq_residential.rules',return_value=P):
+   preview=self.c.post(url,data=self.form);self.assertEqual(preview.status_code,200)
+   stamp=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+   saved=self.c.post(url,data={**self.form,'action':'save','confirm':'yes','stamp':stamp});self.assertEqual(saved.status_code,303)
+   self.assertEqual(self.c.post(url,data={**self.form,'action':'save','confirm':'yes','stamp':stamp}).status_code,303)
+  with connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_quotes').fetchone()[0],1)
+  page=self.c.get(saved.location);self.assertIn(b'217.60',page.data);self.assertIn('no-store',page.headers['Cache-Control'])
+  pdf=self.c.get(saved.location+'&format=pdf');self.assertEqual(pdf.status_code,200);self.assertTrue(pdf.data.startswith(b'%PDF-'))
+ def test_changed_rules_block_approval_and_residential_enquiry_needs_no_vehicle(self):
+  with patch('hq_residential.rules',return_value=P):
+   page=self.c.post('/hq/residential-tinting',data=self.form);stamp=re.search(rb'name="stamp" value="([a-f0-9]+)"',page.data)[1].decode()
+  with patch('hq_residential.rules',return_value={**P,'Dynamic Mileage Rate':'0.60'}):
+   self.assertEqual(self.c.post('/hq/residential-tinting',data={**self.form,'action':'save','confirm':'yes','stamp':stamp}).status_code,409)
+  rid=create_request({'kind':'quote','service':'Residential Window Tinting','name':'Synthetic Owner','email':'home@example.invalid','phone':'07700900111','notes':'House windows and address to review','privacy_acknowledged':True},'synthetic')
+  with connect() as db:self.assertEqual(db.execute('SELECT vehicle_make FROM customer_requests WHERE id=?',(rid,)).fetchone()[0],'')
+  public=self.c.get('/static/customer-booking-preview.html');self.assertIn(b'Residential window tinting',public.data)
