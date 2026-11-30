@@ -1,7 +1,8 @@
 """Owner-reviewed comparison of retained statement movements to native records.
 
-No new cash events, payment allocations, bank authentication or changes to
-either source. An exact date/amount match is a candidate, never automatic.
+Explicitly approved missing native movements retain source provenance.
+No new bank cash event, payment allocation, bank authentication or change to
+the retained statement. An exact date/amount match is a candidate, never automatic.
 """
 from contextlib import closing
 from datetime import datetime, timezone
@@ -34,6 +35,10 @@ def schema(db):
         actor TEXT NOT NULL, created_at TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS statement_native_source ON finance_statement_native_links(source,id)")
     db.execute("CREATE INDEX IF NOT EXISTS statement_native_record ON finance_statement_native_links(native_id,id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS finance_statement_native_origins (
+        source TEXT PRIMARY KEY, batch TEXT NOT NULL, native_id TEXT NOT NULL UNIQUE,
+        approval TEXT NOT NULL, operation TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
+        payload TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
 
 def latest(db, source):
@@ -82,6 +87,10 @@ def preview(db, batch, source, ref):
     from hq_supplier_statement_links import reserved
     if reserved(db,ref=ref,source=source):
         raise ValueError("Withdraw the supplier evidence link before replacing this comparison.")
+    origin = db.execute("SELECT native_id FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone()
+    reverse_origin = db.execute("SELECT source FROM finance_statement_native_origins WHERE native_id=?", (ref,)).fetchone()
+    if (origin and origin["native_id"] != ref) or (reverse_origin and reverse_origin["source"] != source):
+        raise ValueError("Use the original statement-created native record; restore or correct it first.")
     data = evidence(review, event, native(db, ref))
     previous = latest(db, source)
     if previous and previous["state"] == "linked":
@@ -112,6 +121,85 @@ def save(db, batch, source, ref, approval, op, actor):
         (batch,source,native_id,state,evidence,operation,actor,created_at)
         VALUES(?,?,?,'linked',?,?,?,?)""",
         (batch,source,ref,json.dumps(proposal,sort_keys=True),op,actor,datetime.now(timezone.utc).isoformat()))
+
+
+def creation_available(db, review, event):
+    from hq_supplier_statement_links import reserved
+    source = event["evidence_id"]
+    if review["statement"]["withdrawal_reason"] is not None or not 0 < abs(event["amount_pence"]) <= 1000000000:
+        return False
+    if latest(db, source) or reserved(db, source=source) or db.execute(
+            "SELECT 1 FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone():
+        return False
+    # Deliberately conservative, including archived and other-account records.
+    return not db.execute("SELECT 1 FROM finance_transactions WHERE day=? AND amount=? LIMIT 1",
+                          (uk_day(event), event["amount_pence"])).fetchone()
+
+
+def creation_preview(db, batch, source, description):
+    """A single owner-reviewed source movement; never a bank-verified receipt."""
+    from hq_native_finance import money, text
+    description = text(description)
+    review = _statement_review(db, batch)
+    if not review or review["statement"]["withdrawal_reason"] is not None:
+        raise ValueError("Active retained statement required.")
+    event = next((e for e in review["events"] if e["evidence_id"] == source), None)
+    if not event or not money(event["amount_pence"], signed=True):
+        raise ValueError("Choose a nonzero retained movement.")
+    if not creation_available(db, review, event):
+        raise ValueError("Source history or possible native duplicate; review the existing register.")
+    data = dict(batch=batch, source=source, event=event,
+                account=review["statement"]["account_ref"], day=uk_day(event),
+                description=description, amount=event["amount_pence"],
+                category="unclassified", reviewed=0)
+    return dict(data=data, approval=digest(data))
+
+
+def create_native(db, batch, source, description, approval, op, actor):
+    from hq_native_finance import capture_transaction, audit
+    from hq_transaction_accounts import set_account
+    if not HEX.fullmatch(op):
+        raise ValueError("Operation required.")
+    prior = db.execute("SELECT * FROM finance_statement_native_origins WHERE operation=?", (op,)).fetchone()
+    if prior:
+        old = json.loads(prior["payload"])
+        current = latest(db, source)
+        review = _statement_review(db, batch)
+        event = next((e for e in review["events"] if e["evidence_id"] == source), None) if review else None
+        if (prior["actor"] == actor and prior["batch"] == batch and prior["source"] == source
+                and prior["approval"] == approval and old["description"] == description.strip()
+                and current and current["state"] == "linked" and current["native_id"] == prior["native_id"]
+                and current["id"] == old["comparison_id"] and current["batch"] == batch
+                and review and review["statement"]["withdrawal_reason"] is None and event
+                and evidence(review, event, native(db, prior["native_id"])) == json.loads(current["evidence"])["data"]):
+            return prior["native_id"]
+        raise ValueError("Creation already used or evidence changed.")
+    proposal = creation_preview(db, batch, source, description)
+    if not secrets.compare_digest(proposal["approval"], approval):
+        raise ValueError("Creation evidence changed; preview again.")
+    data = proposal["data"]
+    ref = secrets.token_hex(16)
+    # The route handles validation failures without aborting its outer transaction.
+    # A savepoint ensures no orphan transaction/account/comparison can survive.
+    db.execute("SAVEPOINT statement_create")
+    try:
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   (ref, data["day"], data["description"], data["amount"], "unclassified", 0, 1))
+        capture_transaction(db, db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref,)).fetchone(), "saved")
+        audit(db, "transaction", ref, 1)
+        set_account(db, ref, 1, 0, data["account"], "Owner-approved retained statement creation",
+                    secrets.token_hex(16), actor)
+        comparison = preview(db, batch, source, ref)
+        save(db, batch, source, ref, comparison["approval"], secrets.token_hex(16), actor)
+        db.execute("INSERT INTO finance_statement_native_origins VALUES(?,?,?,?,?,?,?,?)",
+                   (source, batch, ref, approval, op, actor, json.dumps(dict(data, comparison_id=latest(db, source)["id"]), sort_keys=True),
+                    datetime.now(timezone.utc).isoformat()))
+    except Exception:
+        db.execute("ROLLBACK TO statement_create")
+        db.execute("RELEASE statement_create")
+        raise
+    db.execute("RELEASE statement_create")
+    return ref
 
 
 def withdraw(db, batch, source, target, reason, op, actor):
@@ -161,7 +249,11 @@ def report(db, review):
             else:
                 candidates = [dict(r) for r in rows if r["id"] not in used and
                               scope_allows(dict(r), account_current(db,r["id"]), review["statement"]["account_ref"])]
-        result.append(dict(event=event,link=link,status=status,candidates=candidates))
+        origin = db.execute("SELECT native_id FROM finance_statement_native_origins WHERE source=?",
+                            (event["evidence_id"],)).fetchone()
+        can_create = not link and not candidates and creation_available(db, review, event)
+        result.append(dict(event=event,link=link,status=status,candidates=candidates,
+                           origin=origin["native_id"] if origin else None,can_create=can_create))
     history = [dict(r, data=json.loads(r["evidence"])) for r in db.execute(
         "SELECT * FROM finance_statement_native_links WHERE batch=? ORDER BY id DESC LIMIT 100",(batch,))]
     return result,history
@@ -182,6 +274,7 @@ def register(bp):
                 schema(db)
                 db.commit()
                 db.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
+                creation = None
                 if request.method == "POST":
                     request.max_content_length = 4096
                     csrf,actor=session.get("csrf"),session.get("google_sub")
@@ -193,12 +286,16 @@ def register(bp):
                     try:
                         if action=="preview":
                             proposal=preview(db,batch,source,request.form.get("native_id",""))
-                        elif action in ("save","withdraw"):
+                        elif action=="preview_create":
+                            creation=creation_preview(db,batch,source,request.form.get("description",""))
+                        elif action in ("save","withdraw","create"):
                             op=request.form.get("operation","")
                             if not HEX.fullmatch(op) or request.form.get("confirm")!="yes":
                                 raise ValueError("Explicit confirmation required.")
                             if action=="save":
                                 save(db,batch,source,request.form.get("native_id",""),request.form.get("approval",""),op,actor)
+                            elif action=="create":
+                                create_native(db,batch,source,request.form.get("description",""),request.form.get("approval",""),op,actor)
                             else:
                                 withdraw(db,batch,source,int(request.form.get("target","")),request.form.get("reason",""),op,actor)
                             return "",303,{"Location":f"/hq/finance/statement-evidence/{batch}/native","Cache-Control":"no-store"}
@@ -216,5 +313,5 @@ def register(bp):
         except (sqlite3.Error,OSError):
             return "Persistent evidence unavailable.",503,{"Cache-Control":"no-store"}
         return render_template("finance_statement_native.html",batch=batch,review=review,
-            rows=rows,history=history,proposal=proposal,error=error,
+            rows=rows,history=history,proposal=proposal,creation=creation,error=error,
             csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}

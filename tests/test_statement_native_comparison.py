@@ -31,6 +31,115 @@ class StatementNativeTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
+    def test_create_missing_native_is_atomic_and_bound_to_source(self):
+        from hq_statement_native import creation_preview, create_native
+        from hq_transaction_accounts import current
+        from unittest.mock import patch
+        # Existing same-date/amount record is a possible duplicate even if archived.
+        with self.assertRaises(ValueError):
+            creation_preview(self.db,self.batch,self.source,"Synthetic")
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?",(self.ref,))
+        p=creation_preview(self.db,self.batch,self.source,"Synthetic fuel")
+        self.assertEqual(p["data"]["amount"],-2500)
+        with self.assertRaises(ValueError):
+            create_native(self.db,self.batch,self.source,"Changed",p["approval"],"1"*32,"owner")
+        with patch("hq_statement_native.save",side_effect=ValueError("Synthetic failure")):
+            with self.assertRaises(ValueError):
+                create_native(self.db,self.batch,self.source,"Synthetic fuel",p["approval"],"1"*32,"owner")
+        for table in ("finance_transactions","finance_transaction_accounts","finance_edit_audit",
+                      "finance_transaction_history","finance_statement_native_origins","finance_statement_native_links"):
+            self.assertEqual(self.db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+        ref=create_native(self.db,self.batch,self.source,"Synthetic fuel",p["approval"],"1"*32,"owner")
+        self.assertEqual(ref,create_native(self.db,self.batch,self.source,"Synthetic fuel",p["approval"],"1"*32,"owner"))
+        row=self.db.execute("SELECT * FROM finance_transactions WHERE id=?",(ref,)).fetchone()
+        self.assertEqual((row["category"],row["reviewed"],row["revision"],row["amount"]),("unclassified",0,1,-2500))
+        self.assertEqual(current(self.db,ref)["account_ref"],"account")
+        rows,history=report(self.db,_statement_review(self.db,self.batch))
+        self.assertEqual(rows[0]["origin"],ref)
+        self.assertEqual(rows[0]["status"],"Owner-reviewed agreement")
+        self.assertFalse(rows[1]["can_create"])
+        with self.assertRaises(ValueError):
+            creation_preview(self.db,self.batch,self.other,"Possible duplicate")
+        withdraw(self.db,self.batch,self.source,history[0]["id"],"Review again","2"*32,"owner")
+        with self.assertRaises(ValueError):
+            creation_preview(self.db,self.batch,self.source,"Duplicate")
+        with self.assertRaises(ValueError):
+            preview(self.db,self.batch,self.other,ref)
+        with self.assertRaises(ValueError):
+            create_native(self.db,self.batch,self.source,"Synthetic fuel",p["approval"],"1"*32,"owner")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
+
+    def test_archived_duplicate_and_original_source_reservation(self):
+        from hq_statement_native import creation_preview, create_native
+        from hq_native_finance import transaction_archived
+        self.db.execute("INSERT INTO finance_transaction_archive VALUES(?,?,?,?,?)",
+                        (self.ref, 2, 1, "Synthetic archive", "now"))
+        self.assertTrue(transaction_archived(self.db, self.ref))
+        rows, _ = report(self.db, _statement_review(self.db, self.batch))
+        self.assertFalse(rows[0]["can_create"])
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.source, "Archived duplicate")
+        self.db.execute("DELETE FROM finance_transaction_archive WHERE transaction_id=?", (self.ref,))
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?", (self.ref,))
+        p = creation_preview(self.db, self.batch, self.source, "Synthetic movement")
+        ref = create_native(self.db, self.batch, self.source, "Synthetic movement",
+                            p["approval"], "8"*32, "owner")
+        self.db.execute("INSERT INTO finance_transaction_archive VALUES(?,?,?,?,?)",
+                        (ref, 2, 1, "Synthetic archive", "now"))
+        self.assertTrue(transaction_archived(self.db, ref))
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.source, "Do not recreate")
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.other, "Possible duplicate")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0], 1)
+
+    def test_http_create_missing_native_requires_explicit_confirmation(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+        from customer_request_store import connect
+        from hq_statement_evidence import save as save_statement
+        from hq_statement_native import creation_preview
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, patch.dict(os.environ,{
+            "HQ_DATA_DIR":folder,"HQ_SESSION_SECRET":"synthetic-native-create-secret",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            p=prepare("id,amount,currency,date\ntx-a,-2500,GBP,2026-11-01T10:00:00Z\n",
+                dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+                "account","2026-11-01","2026-11-01",10000,7500)
+            batch=save_statement(p,p["stamp"],"owner")
+            client=app.test_client()
+            url="/hq/finance/statement-evidence/"+batch+"/native"
+            self.assertEqual(client.get(url).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="create-csrf")
+            self.assertIn(b"Review missing native transaction",client.get(url).data)
+            form=dict(csrf="create-csrf",action="preview_create",source=self.source,description="Synthetic fuel")
+            self.assertEqual(client.post(url,data=dict(form,csrf="bad")).status_code,403)
+            response=client.post(url,data=form)
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"Review one missing native transaction",response.data)
+            with connect() as db:
+                approval=creation_preview(db,batch,self.source,"Synthetic fuel")["approval"]
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],0)
+            form.update(action="create",approval=approval,operation="a"*32)
+            self.assertEqual(client.post(url,data=form).status_code,409)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
+            response=client.get(url)
+            self.assertIn(b"Originally created native record",response.data)
+            self.assertIn("no-store",response.headers["Cache-Control"])
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],1)
+
     def test_save_replay_stale_revision_and_reversal(self):
         original = dict(self.db.execute("SELECT * FROM finance_transactions").fetchone())
         p = preview(self.db,self.batch,self.source,self.ref)
