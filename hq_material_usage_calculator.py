@@ -1,0 +1,166 @@
+"""Owner-only reusable pack costs, exact consumption previews and native ledger posting."""
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import uuid
+from decimal import Decimal
+from flask import abort, current_app, redirect, render_template, request, session, url_for
+from itsdangerous import URLSafeTimedSerializer, BadSignature
+from customer_request_store import connect
+from hq_auth import required
+from hq_core_records import StaleWorkRecordError
+from hq_native_work import native_work
+from hq_work_materials import (_tables, _payload, _fingerprint, _append_in_transaction,
+                               material_ledger_snapshot)
+from hq_work_progress import _actor_fingerprint
+from materials_costing import cost_line
+
+
+def tables(db):
+    _tables(db)
+    db.execute('''CREATE TABLE IF NOT EXISTS hq_material_cost_products(
+        id TEXT PRIMARY KEY,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,
+        unit TEXT NOT NULL,basis TEXT NOT NULL,revision INTEGER NOT NULL)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS hq_material_cost_product_events(
+        operation TEXT PRIMARY KEY,product_id TEXT NOT NULL,revision INTEGER NOT NULL,
+        payload TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS hq_material_calculated_entries(
+        operation TEXT PRIMARY KEY,entry_id TEXT NOT NULL UNIQUE,work_id TEXT NOT NULL,
+        preview TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+
+
+def number(raw,places,maximum,positive=False):
+    if not isinstance(raw,str) or not re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,'+str(places)+'})?',raw):
+        raise ValueError('Enter a valid exact decimal quantity or price.')
+    value=Decimal(raw)
+    if value>maximum or (positive and value<=0):raise ValueError('Quantity or price is outside the allowed range.')
+    return str(value)
+
+
+def ident(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9a-f]{32}',value):raise ValueError('Invalid record reference.')
+    return value
+
+
+def save_product(form,actor):
+    operation=ident(form.get('operation',''));pid=form.get('product_id') or operation
+    ident(pid)
+    name=form.get('name','').strip()
+    if not name or len(name)>100 or any(ord(c)<32 for c in name):raise ValueError('Enter a product name up to 100 characters.')
+    unit=form.get('unit');method=form.get('method')
+    if unit not in ('ml','g','each','m','sqm') or method not in ('quantity','clearcoat_kit'):raise ValueError('Choose a product unit and costing method.')
+    basis=dict(method=method,purchase_price=number(form.get('price',''),2,1000000))
+    if method=='clearcoat_kit':
+        if unit!='ml':raise ValueError('A complete kit must use millilitres.')
+        basis.update(clear_ml=number(form.get('clear_ml',''),3,1000000,True),hardener_ml=number(form.get('hardener_ml',''),3,1000000,True))
+    else:basis['package_quantity']=number(form.get('pack',''),3,1000000,True)
+    revision=int(form.get('product_revision','0'))
+    if not 0<=revision<=1000000000:raise ValueError('Invalid product revision.')
+    data=json.dumps(dict(id=pid,name=name,unit=unit,basis=basis,revision=revision),sort_keys=True)
+    who=_actor_fingerprint(actor)
+    with connect() as db:
+        tables(db);db.execute('BEGIN IMMEDIATE')
+        prior=db.execute('SELECT payload,actor FROM hq_material_cost_product_events WHERE operation=?',(operation,)).fetchone()
+        if prior:
+            if prior['payload']!=data or prior['actor']!=who:raise ValueError('This save was already used for different details.')
+            return pid
+        old=db.execute('SELECT revision FROM hq_material_cost_products WHERE id=?',(pid,)).fetchone()
+        if (old is None and revision!=0) or (old is not None and old['revision']!=revision):raise StaleWorkRecordError('Product changed. Reload its current pack price.')
+        if db.execute('SELECT 1 FROM hq_material_cost_products WHERE name_key=? AND id<>?',(name.casefold(),pid)).fetchone():raise ValueError('That product name already exists. Edit its saved pack instead.')
+        db.execute('''INSERT INTO hq_material_cost_products VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,name_key=excluded.name_key,unit=excluded.unit,basis=excluded.basis,revision=excluded.revision''',(pid,name,name.casefold(),unit,json.dumps(basis,sort_keys=True),revision+1))
+        db.execute('INSERT INTO hq_material_cost_product_events(operation,product_id,revision,payload,actor) VALUES(?,?,?,?,?)',(operation,pid,revision+1,data,who))
+    return pid
+
+
+def products():
+    with connect() as db:
+        tables(db)
+        return [dict(r,basis=json.loads(r['basis'])) for r in db.execute('SELECT * FROM hq_material_cost_products ORDER BY name_key LIMIT 500')]
+
+
+def preview(work_id,form,actor):
+    work=material_ledger_snapshot(work_id)
+    if not work['can_edit_materials']:raise ValueError('Use an approved or in-progress job.')
+    method=form.get('entry_method','product')
+    used=number(form.get('used',''),3,1000000,True)
+    if method=='direct':
+        name=form.get('direct_name','').strip()
+        if not name or len(name)>100:raise ValueError('Enter the paint or material name.')
+        unit=form.get('direct_unit','ml')
+        if unit not in ('ml','g','each','m','sqm'):raise ValueError('Choose a unit.')
+        basis=dict(method='direct',cost=number(form.get('direct_cost',''),2,1000000))
+        pid=None;product_revision=None
+    elif method=='product':
+        pid=ident(form.get('product',''))
+        with connect() as db:
+            tables(db)
+            row=db.execute('SELECT * FROM hq_material_cost_products WHERE id=?',(pid,)).fetchone()
+        if row is None:raise ValueError('Select a saved product.')
+        name=row['name'];unit=row['unit'];basis=json.loads(row['basis']);product_revision=row['revision']
+    else:raise ValueError('Choose a costing method.')
+    # No filler-size guess and no assumed waste: measured consumption is posted exactly.
+    result=cost_line(dict(basis,name=name,used_quantity=used,waste_percent='0'))
+    return dict(work_id=work_id,revision=work['revision'],operation=uuid.uuid4().hex,
+        product=pid,product_revision=product_revision,name=name,unit=unit,used=used,
+        basis=basis,cost_pence=int(Decimal(result['cost'])*100),detail=result['detail'],actor=_actor_fingerprint(actor))
+
+
+def post_preview(data,actor):
+    who=_actor_fingerprint(actor)
+    if data['actor']!=who:raise ValueError('This preview belongs to a different owner session.')
+    operation=ident(data['operation']);work_id=ident(data['work_id'])
+    payload=json.dumps(data,sort_keys=True)
+    with connect() as db:
+        tables(db);db.execute('BEGIN IMMEDIATE')
+        prior=db.execute('SELECT * FROM hq_material_calculated_entries WHERE operation=?',(operation,)).fetchone()
+        if prior:
+            if prior['preview']!=payload or prior['actor']!=who:raise ValueError('This preview was already used for different work.')
+            return prior['entry_id']
+        if data['product']:
+            p=db.execute('SELECT revision FROM hq_material_cost_products WHERE id=?',(data['product'],)).fetchone()
+            if p is None or p['revision']!=data['product_revision']:raise StaleWorkRecordError('Pack price changed. Calculate a fresh preview before saving.')
+        calculated=cost_line(dict(data['basis'],name=data['name'],used_quantity=data['used'],waste_percent='0'))
+        if int(Decimal(calculated['cost'])*100)!=data['cost_pence']:raise ValueError('Cost changed; calculate again.')
+        fields=_payload(dict(operation_id=operation,material_name=data['name'],quantity=data['used'],unit=data['unit'],
+            actual_cost_pence=str(data['cost_pence']),source_note='Calculated from saved pack basis; measured usage. No automatic stock movement.'))
+        entry=_append_in_transaction(db,work_id,fields,data['revision'],who,_fingerprint(fields))
+        db.execute('INSERT INTO hq_material_calculated_entries(operation,entry_id,work_id,preview,actor) VALUES(?,?,?,?,?)',(operation,entry,work_id,payload,who))
+    return entry
+
+
+def serializer():return URLSafeTimedSerializer(current_app.secret_key,salt='hq-material-consumption-v1')
+
+
+@native_work.route('/hq/work/<work_id>/materials/calculate',methods=['GET','POST'])
+@required
+def material_usage_calculator(work_id):
+    error=None;calculation=None;token=None;status=200
+    try:work=material_ledger_snapshot(work_id)
+    except (ValueError,LookupError):abort(404)
+    if request.method=='POST':
+        if request.content_length is None or request.content_length>12000:abort(413)
+        if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
+        try:
+            action=request.form.get('action')
+            if action=='product':
+                save_product(request.form,session.get('google_sub'))
+                return redirect(request.path+'?product_saved=1',303)
+            elif action=='preview':
+                calculation=preview(work_id,request.form,session.get('google_sub'));token=serializer().dumps(calculation)
+            elif action=='save':
+                if request.form.get('confirm')!='yes':raise ValueError('Confirm this consumption is measured and not already recorded.')
+                data=serializer().loads(request.form.get('preview',''),max_age=900)
+                if data['work_id']!=work_id:abort(403)
+                post_preview(data,session.get('google_sub'))
+                return redirect(url_for('.edit_work_materials',work_id=work_id,saved='1'),303)
+            else:raise ValueError('Choose a valid action.')
+        except StaleWorkRecordError as exc:error=str(exc);status=409
+        except (ValueError,KeyError,BadSignature):error='Check the entered amounts and product details, or refresh an expired preview.';status=400
+        except sqlite3.Error:abort(503)
+    saved_products=products()
+    response=current_app.make_response((render_template('hq_material_usage_calculator.html',work=work,products=saved_products,product_operations={p["id"]:uuid.uuid4().hex for p in saved_products},calculation=calculation,token=token,error=error,csrf=session['csrf'],operation=uuid.uuid4().hex),status))
+    response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
+    return response

@@ -5,7 +5,7 @@ if($('clockStart')){$('clockStart').onclick=()=>{if(!state.start){if(state.pause
 (()=>{'use strict';
 const root=document.getElementById('serverTimer');if(!root)return;
 const get=id=>document.getElementById(id),clock=get('serverClock'),totalClock=get('serverTotalClock'),breakClock=get('serverBreakClock'),ring=get('serverAllowanceRing'),percent=get('serverPercent'),notice=get('serverAllowanceNotice'),syncNotice=get('serverSyncNotice'),reload=get('serverReload');
-let initial=Number(root.dataset.seconds),initialBreak=Number(root.dataset.break||0),started=performance.now(),stale=false,pending=false,unverified=false;
+let initial=Number(root.dataset.seconds),initialBreak=Number(root.dataset.break||0),started=performance.now(),stale=false,pending=false,unverified=false,detailsChanged=false;
 const recorded=Number(root.dataset.recorded)*60;let allowance=Number(root.dataset.allowance)*60;
 const format=s=>[Math.floor(s/3600),Math.floor(s%3600/60),Math.floor(s%60)].map(v=>String(v).padStart(2,'0')).join(':');
 function render(){
@@ -33,9 +33,19 @@ async function refresh(){
     if(!response.ok)throw Error('status unavailable');
     const data=await response.json();
     if(!Number.isSafeInteger(data.work_revision)||!Number.isSafeInteger(data.timer_revision)||!Number.isSafeInteger(data.saved_minutes)||!Number.isSafeInteger(data.active_seconds)||!Number.isSafeInteger(data.break_seconds)||data.active_seconds<0||data.break_seconds<0||data.saved_minutes<0)throw Error('invalid status');
-    if(data.work_revision!==Number(root.dataset.workRevision)||data.timer_revision!==Number(root.dataset.timerRevision)||(data.session_id||'')!==root.dataset.sessionId||data.saved_minutes*60!==recorded){markStale();return}
+    if(data.timer_revision!==Number(root.dataset.timerRevision)||(data.session_id||'')!==root.dataset.sessionId||data.saved_minutes*60!==recorded){markStale();return}
+    if(data.work_revision!==Number(root.dataset.workRevision)){
+      // Non-time edits must not freeze a verified unchanged running/paused clock.
+      // Keep stale work-ledger forms disabled; timer commands have their own revision.
+      if(root.dataset.hasSession!=='yes'||!['running','paused'].includes(data.state)||data.work_state!==root.dataset.workState){markStale();return}
+      detailsChanged=true;root.dataset.workRevision=String(data.work_revision);
+      for(const input of root.querySelectorAll('form input[name="revision"]')){
+        for(const button of input.closest('form').querySelectorAll('button'))button.disabled=true;
+      }
+      if(reload)reload.hidden=false;
+    }
     unverified=false;initial=data.active_seconds;initialBreak=data.break_seconds;started=performance.now();
-    setNotice('Clock checked against server. No background push is sent.');render();
+    setNotice(detailsChanged?'Job details updated. Timer checked against server and continues. Reload before editing other job records.':'Clock checked against server. No background push is sent.');render();
   }catch{
     unverified=true;if(ring)ring.dataset.motion='unverified';setNotice('Live verification unavailable. Display is estimated from the last known server state; reconnect or sign in and reload to verify.');
   }finally{pending=false}

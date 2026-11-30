@@ -847,7 +847,7 @@ class PersistentTimerTests(unittest.TestCase):
         self.now.return_value += 121
         running = c.get(url).json
         self.assertEqual((running["active_seconds"], running["break_seconds"], running["timer_revision"]), (121, 0, 0))
-        self.assertEqual(set(running), {"work_revision", "saved_minutes", "session_id",
+        self.assertEqual(set(running), {"work_revision", "work_state", "saved_minutes", "session_id",
             "timer_revision", "state", "active_seconds", "break_seconds", "allowance_minutes"})
         self.command("pause", 0, sid)
         self.now.return_value += 86400
