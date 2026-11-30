@@ -583,6 +583,8 @@ class ProductProceedTests(unittest.TestCase):
         with commerce_db() as db:
             self.assertEqual(db.execute("SELECT stock FROM products WHERE id=?",(self.product,)).fetchone()[0],4)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM commerce_order_stock_events").fetchone()[0],1)
+        with app.app_context(), self.assertRaisesRegex(ValueError,"active stock reservation"):
+            owner_save_product_order(ident,0,"cancelled","","owner")
         self.assertEqual(self.owner.post(path,data=dict(form,revision="1")).status_code,409)
         self.assertEqual(self.owner.post(path,data=dict(form,revision="1",stock_action="fulfil")).status_code,409)
         self.assertEqual(self.owner.post(path,data=dict(form,revision="1",stock_action="release")).status_code,303)
