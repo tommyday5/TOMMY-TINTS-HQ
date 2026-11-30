@@ -187,3 +187,60 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertIn(b"Unavailable",page.data)
         self.assertIn(b"Native monthly target progress",page.data)
         self.assertIn(b"/hq/finance/monthly-target",self.client.get("/hq/finance/command").data)
+
+    def test_expense_and_payable_review_uses_current_status_and_cash_once(self):
+        url = "/hq/finance/monthly-target"
+        self.assertIsNone(current_month_report(self.today)["expenses"]["total"])
+        self.assertEqual(self.client.get(url).status_code,302)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        headers={"X-HQ-CSRF":"target-csrf"}
+        api="/api/hq/finance/native"
+        for ref,due,amount,status,archived,paid in [
+            ("a","2026-11-27",1000,"planned",False,None),
+            ("b","2026-11-28",2000,"planned",False,None),
+            ("c","2026-12-02",3000,"planned",False,None),
+            ("d","2026-10-01",4000,"planned",True,None),
+            ("e","2026-10-01",5000,"reported_paid",False,"2026-11-02"),
+            ("f","2026-11-01",6000,"reported_paid",True,"2026-10-30"),
+            ("1","2026-11-20",7000,"reported_paid",False,"2026-12-01"),
+            ("2","2026-11-22",8000,"cancelled",False,None)]:
+            payload=dict(kind="bill",id=ref*32,revision=0,name="Synthetic payable "+ref,
+                         due=due,amount=amount,status=status,archived=archived,status_date=paid)
+            self.assertEqual(self.client.post(api,json=payload,headers=headers).status_code,200)
+        self.add("a",-10000,"materials")
+        self.add("b",-3000,"fuel",0)
+        self.add("c",-2000,"internal_transfer")
+        self.add("d",-5000,"unclassified",0)
+        save("d"*32,1,"save",[dict(category="insurance",pence=-4000),
+                              dict(category="loan_repayment",pence=-1000)],"synthetic-owner")
+        self.add("e",1500,"materials")
+        self.add("f",-800,"processor_fee")
+        self.add("1",-999,"fuel",day="2026-11-29")
+        report=current_month_report(self.today)
+        self.assertEqual(report["expenses"],dict(categories=[("insurance",4000),("materials",10000),
+            ("processor_fee",800)],total=14800,unresolved=3000,other=3000,count=3))
+        self.assertEqual(report["cash_movement"]["outgoing"],20800)
+        groups=report["payables"]["groups"]
+        self.assertEqual({key:group["amount"] for key,group in groups.items()},
+            dict(overdue=1000,due_today=2000,future=3000,archived_unpaid=4000,
+                 paid_this_month=5000,paid_earlier=6000,paid_date_review=7000,cancelled=8000))
+        self.assertEqual(report["payables"]["count"],8)
+        # Edit an existing canonical bill, preserving history and not creating a transaction.
+        payload=dict(kind="bill",id="a"*32,revision=1,name="Synthetic payable a",
+                     due="2026-11-27",amount=1000,status="reported_paid",
+                     archived=False,status_date="2026-11-28")
+        self.assertEqual(self.client.post(api,json=payload,headers=headers).status_code,200)
+        self.assertEqual(self.client.post(api,json=payload,headers=headers).status_code,409)
+        updated=current_month_report(self.today)
+        self.assertNotIn("overdue",updated["payables"]["groups"])
+        self.assertEqual(updated["payables"]["groups"]["paid_this_month"]["amount"],6000)
+        self.assertEqual(updated["cash_movement"],report["cash_movement"])
+        self.assertEqual(updated["expenses"],report["expenses"])
+        page=self.client.get(url)
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Recorded expense cash and other outflows",page.data)
+        self.assertIn(b"Current payable and commitment review",page.data)
+        self.assertIn(("/hq/finance/command?bill="+"a"*32).encode(),page.data)
+        self.assertNotIn(b"Synthetic payable",app.test_client().get("/book").data)
+        self.assertFalse(updated["bank_verified"])

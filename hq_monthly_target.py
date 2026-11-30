@@ -81,6 +81,7 @@ def current_month_report(today):
     from hq_work_materials import _tables as material_tables
     from hq_work_expenses import _tables as expense_tables
     from hq_job_contribution import exposure as job_contribution
+    from hq_expense_payables import expense_review, commitment_review
     start = today.replace(day=1).isoformat()
     end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
     days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
@@ -106,6 +107,8 @@ def current_month_report(today):
         receivables = exposure(db, today)
         creditors = creditor_exposure(db, today)
         jobs = job_contribution(db)
+        expenses = expense_review(ledger)
+        payables = commitment_review(db, today)
         bills = db.execute("SELECT amount,due,status,archived FROM finance_bills WHERE due<=?",
                            (end,)).fetchall()
     incoming = refunds = pending = ambiguous = included = 0
@@ -162,7 +165,8 @@ def current_month_report(today):
                 cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
-                settlements=settlements, receivables=receivables, creditors=creditors, jobs=jobs, bank_verified=False)
+                settlements=settlements, receivables=receivables, creditors=creditors, jobs=jobs,
+                expenses=expenses, payables=payables, bank_verified=False)
 
 
 def register(bp):
