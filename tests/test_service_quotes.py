@@ -384,6 +384,56 @@ class ServiceQuoteTests(unittest.TestCase):
         self.assertNotIn(work_id.encode(), self.other_client.get("/customer/availability").data)
         self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
 
+    def test_publish_revised_native_quote_and_gate_job_approval(self):
+        from hq_core_records import set_draft_financials
+        ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                               "retail", [SERVICE], "Synthetic private scope")
+        review_request(ident, 0, "quoted", "150.00", "Original terms")
+        work_id = convert_approved_service_quote(ident, 1, "retail")
+        set_draft_financials(work_id, 16500, 2000, expected_revision=0)
+        self.login_owner()
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        other_csrf = self.login_customer(self.other_client, self.customer_b)
+        owner_url = "/hq/service-enquiries"
+        customer_url = "/customer/service-enquiries"
+        pub = {"csrf": "owner-csrf", "action": "publish_native", "request_id": ident,
+               "revision": "1", "public_note": "Revised customer-visible scope"}
+        self.assertNotIn(b"Accept native quote", self.customer_client.get(customer_url).data)
+        self.assertEqual(self.owner_client.post(owner_url, data={**pub, "csrf": "bad"}).status_code, 403)
+        self.assertEqual(self.owner_client.post(owner_url, data=pub).status_code, 303)
+        self.assertEqual(self.owner_client.post(owner_url, data=pub).status_code, 303)
+        with self.assertRaisesRegex(ValueError, "requires customer acceptance"):
+            change_work_status(work_id, "approved", expected_revision=1)
+        own = self.customer_client.get(customer_url).data
+        self.assertIn(b"Published total", own)
+        self.assertIn(b"165.00", own)
+        self.assertIn(b"Revised customer-visible scope", own)
+        self.assertNotIn(b"Revised customer-visible scope", self.other_client.get(customer_url).data)
+        form = {"csrf": csrf, "action": "native_response", "request_id": ident,
+                "revision": "1", "decision": "declined"}
+        self.assertEqual(self.other_client.post(customer_url, data={**form, "csrf": other_csrf}).status_code, 404)
+        self.assertEqual(self.customer_client.post(customer_url, data={**form, "csrf": "bad"}).status_code, 403)
+        self.assertEqual(self.customer_client.post(customer_url, data=form).status_code, 303)
+        with self.assertRaisesRegex(ValueError, "requires customer acceptance"):
+            change_work_status(work_id, "approved", expected_revision=1)
+        set_draft_financials(work_id, 16000, 1500, expected_revision=1)
+        self.assertEqual(self.customer_client.post(customer_url, data=form).status_code, 409)
+        self.assertEqual(self.owner_client.post(owner_url, data={**pub, "revision": "2",
+            "public_note": "Second revised scope"}).status_code, 303)
+        accept = {**form, "revision": "2", "decision": "accepted"}
+        self.assertEqual(self.customer_client.post(customer_url, data=accept).status_code, 303)
+        self.assertEqual(self.customer_client.post(customer_url, data=accept).status_code, 303)
+        self.assertIn(b"Your response: Accepted", self.customer_client.get(customer_url).data)
+        with connect() as db:
+            rows = db.execute("SELECT * FROM hq_native_quote_publications ORDER BY work_revision").fetchall()
+            self.assertEqual([(x["work_revision"], x["price_pence"], x["deposit_pence"], x["decision"]) for x in rows],
+                             [(1, 16500, 2000, "declined"), (2, 16000, 1500, "accepted")])
+        change_work_status(work_id, "approved", expected_revision=2)
+        self.assertEqual(read_work_record(work_id)["kind"], "job")
+        self.assertIn(work_id.encode(), self.customer_client.get("/customer/availability").data)
+        self.assertNotIn(work_id.encode(), self.other_client.get("/customer/availability").data)
+        self.assertEqual(sheet_sync_status(work_id)["state"], "not_linked")
+
     def test_parallel_conversion_replays_one_work_record(self):
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
                                "retail", [SERVICE], "Synthetic enquiry")

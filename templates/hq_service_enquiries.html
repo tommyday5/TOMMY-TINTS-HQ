@@ -23,6 +23,12 @@
 <button type="submit">Create linked native HQ quote</button></form>
 {% elif e.customer_decision == 'declined' %}<p>Customer declined these terms. Save revised terms before creating a native quote.</p>
 {% endif %}
+{% if e.native_publication %}{% set p=e.native_publication %}<p><strong>Published native quote revision {{ p.work_revision }}:</strong> £{{ '%.2f'|format(p.price_pence/100) }} · planned deposit £{{ '%.2f'|format(p.deposit_pence/100) }} · {{ p.decision|title if p.decision else 'Awaiting customer response' }}{% if not p.current %} · Historical revision{% endif %}</p><p>{{ p.public_note }}</p>{% endif %}
+{% if e.publish_revision is not none and e.publish_price and (not e.native_publication or not e.native_publication.current) %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="publish_native"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ e.publish_revision }}">
+<p>Publish current native quote total £{{ '%.2f'|format(e.publish_price/100) }} and planned deposit £{{ '%.2f'|format(e.publish_deposit/100) }} to this customer only. After publication, acceptance of the exact current revision is required before job approval.</p>
+<label>Customer-visible scope and terms<textarea name="public_note" required maxlength="400"></textarea></label><button type="submit">Publish current native quote</button></form>
+{% endif %}
 {% if not e.linked_work_id and e.status not in ('closed','declined') %}<form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ e.revision }}">
 <label>Status<select name="status">{% for st in ('reviewing','quoted','declined','closed') %}<option value="{{ st }}" {{ 'selected' if st == e.status else '' }}>{{ st|title }}</option>{% endfor %}</select></label>

@@ -10,7 +10,7 @@
 <p>Reference <code>{{ e.id }}</code> · {{ e.requested_tier|title }} requested (not verified)</p>
 <ul>{% for s in e.services %}<li>{{ s }}</li>{% endfor %}</ul>
 {% if e.status == 'quoted' and e.approved_total_pence is not none %}
-<p><strong>Owner-reviewed quote: £{{ '%.2f'|format(e.approved_total_pence/100) }}</strong></p><p>{{ e.public_note }}</p>
+<p><strong>{% if e.native_publication %}Original enquiry quote (historical): £{% else %}Owner-reviewed quote: £{% endif %}{{ '%.2f'|format(e.approved_total_pence/100) }}</strong></p><p>{{ e.public_note }}</p>
 {% if e.customer_decision %}
 <p><strong>Your response to this quote: {{ e.customer_decision|title }}</strong> · {{ e.response_at[:10] }}. Applies only to the reviewed amount and note above, not any later changes.</p>
 {% elif not e.already_linked %}
@@ -19,6 +19,17 @@
 <button name="decision" value="accepted" type="submit">Accept reviewed quote</button> <button name="decision" value="declined" type="submit">Decline reviewed quote</button></form>
 {% else %}<p>No online response recorded for this enquiry. Contact Tommy Tints to review the current native quote.</p>{% endif %}
 {% else %}<p>Price requires owner review. No payment has been taken.</p>{% endif %}
+{% if e.native_publication %}{% set p=e.native_publication %}
+<h3>Published native quotation{% if not p.current %} (historical revision){% endif %}</h3>
+<p>Published total £{{ '%.2f'|format(p.price_pence/100) }} · Planned deposit £{{ '%.2f'|format(p.deposit_pence/100) }} (not paid)</p>
+<p>{{ p.public_note }}</p>
+{% if p.decision %}<p>Your response: {{ p.decision|title }} · revision {{ p.work_revision }}</p>{% endif %}
+{% if p.current and not p.decision %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="native_response"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ p.work_revision }}">
+<p>Respond to these exact published terms. This does not reserve an appointment or take payment.</p>
+<button type="submit" name="decision" value="accepted">Accept native quote</button> <button type="submit" name="decision" value="declined">Decline native quote</button></form>
+{% elif not p.current %}<p>This response applies only to the published revision, not any subsequent changes. Contact Tommy Tints for current terms if needed.</p>{% endif %}
+{% endif %}
 {% if e.approved_lines %}
 <p><a href="/customer/service-enquiries/{{ e.id }}/quote.pdf">Download approved quote PDF</a> · Private, for your verified account only.</p>
 <p><strong>Approved itemised services</strong> (included in the total above):</p>
