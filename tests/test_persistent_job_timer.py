@@ -1260,3 +1260,56 @@ class PersistentTimerTests(unittest.TestCase):
             self.assertEqual(c.get("/hq/timer?offset=" + offset).status_code, 400)
         self.assertIsNone(snapshot(self.job))
         self.assertEqual(time_ledger_snapshot(self.job)["minutes_total"], 0)
+
+    def test_earlier_work_can_be_saved_while_timer_runs_without_double_counting(self):
+        self.command('start')
+        payload={'operation_id':uuid.uuid4().hex,'minutes':'30','stage':'repair','note':'Prior work',
+                 'earlier_start':'1970-01-01T00:16:40+00:00','earlier_end':'1970-01-01T01:16:40+00:00','earlier_confirm':'yes'}
+        first=append_work_time(self.job,payload,0,'owner')
+        self.assertEqual(append_work_time(self.job,payload,0,'owner'),first)
+        self.assertEqual(time_ledger_snapshot(self.job)['minutes_total'],30)
+        self.assertEqual(snapshot(self.job)['state'],'running')
+        corrected=correct_work_time_rate(self.job,first,{'operation_id':uuid.uuid4().hex,'hourly_cost_pounds':'18','reason':'Verified internal rate'},1,'owner')
+        with connect() as db:
+            self.assertIsNotNone(db.execute('SELECT 1 FROM hq_work_time_intervals WHERE entry_id=?',(corrected,)).fetchone())
+        with self.assertRaisesRegex(ValueError,'overlaps saved'):
+            append_work_time(self.job,{**payload,'operation_id':uuid.uuid4().hex},1,'owner')
+        overlap={**payload,'operation_id':uuid.uuid4().hex,'earlier_start':'1970-01-02T03:46:40+00:00','earlier_end':'1970-01-02T04:46:40+00:00'}
+        with self.assertRaisesRegex(ValueError,'overlaps a recorded timer'):
+            append_work_time(self.job,overlap,1,'owner')
+        with self.assertRaises(ValueError):
+            append_work_time(self.job,{**payload,'earlier_confirm':'no'},1,'owner')
+
+    def test_customer_labour_valuation_uses_job_rate_not_internal_cost_and_private_pdf(self):
+        from hq_labour_breakdown import valuation
+        from hq_native_work import save_workshop_plan
+        append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'90','stage':'repair','hourly_cost_pounds':'18'},0,'owner')
+        # Same mechanism for Trade and Retail: use the job's explicitly saved selling rate.
+        for rate,expected in [('70',10500),('85',12750)]:
+            current=time_ledger_snapshot(self.job)
+            with connect() as db:
+                from hq_native_work import _tables
+                _tables(db)
+                db.execute('INSERT INTO hq_native_workshop_plans(work_id,planned_sale_rate_pence) VALUES(?,?) ON CONFLICT(work_id) DO UPDATE SET planned_sale_rate_pence=excluded.planned_sale_rate_pence',(self.job,int(rate)*100))
+            self.assertEqual(valuation(self.job)[2],expected)
+        client=app.test_client()
+        self.assertEqual(client.get('/hq/work/'+self.job+'/labour-breakdown').status_code,302)
+        with client.session_transaction() as s,auth_db() as db:
+            s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
+        html=client.get('/hq/work/'+self.job+'/labour-breakdown')
+        self.assertEqual(html.status_code,200)
+        self.assertIn(b'127.50',html.data);self.assertNotIn(b'18.00',html.data)
+        pdf=client.get('/hq/work/'+self.job+'/labour-breakdown?format=pdf')
+        self.assertEqual(pdf.status_code,200);self.assertTrue(pdf.data.startswith(b'%PDF-'))
+        self.assertIn('no-store',pdf.headers['Cache-Control'])
+
+        before_price=time_ledger_snapshot(self.job)['price_pence']
+        form={'csrf':'test','revision':str(time_ledger_snapshot(self.job)['revision']),
+              'operation':uuid.uuid4().hex,'rate':'70.00'}
+        url='/hq/work/'+self.job+'/labour-breakdown'
+        self.assertEqual(client.post(url,data={**form,'csrf':'bad'}).status_code,403)
+        self.assertEqual(client.post(url,data=form).status_code,303)
+        self.assertEqual(client.post(url,data=form).status_code,303)
+        self.assertEqual(valuation(self.job)[2],10500)
+        self.assertEqual(time_ledger_snapshot(self.job)['price_pence'],before_price)
+        self.assertEqual(client.post(url,data={**form,'rate':'85'}).status_code,409)
