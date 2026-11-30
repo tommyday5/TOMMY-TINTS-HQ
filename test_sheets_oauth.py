@@ -30,6 +30,24 @@ class SheetsOAuthTests(unittest.TestCase):
             self.assertEqual(result.status_code,401)
             self.assertIn("connect_url",result.json)
 
+    def test_sheet_job_labels_are_requested_only_for_authenticated_history_view(self):
+        with patch.dict(os.environ,ENV,clear=True), \
+             patch("app._google_connection", return_value=("fixture", float("inf"))), \
+             patch("app.read_workbook_with_access_token", return_value={"jobs": {}}) as read, \
+             patch("app.record_check", return_value=True):
+            self.assertEqual(self.client.get("/api/hq/pricing?view=sheet_jobs").status_code,302)
+            read.assert_not_called()
+            with self.client.session_transaction() as session:
+                with auth_db() as db:
+                    session["hq_sid"] = issue_session(db, "test-owner")
+            response = self.client.get("/api/hq/pricing?view=sheet_jobs")
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            read.assert_called_once_with("fixture", include_job_labels=True)
+            read.reset_mock()
+            self.assertEqual(self.client.get("/api/hq/pricing").status_code,200)
+            read.assert_called_once_with("fixture")
+
     def test_expired_token_rejected(self):
         with patch.dict(os.environ,ENV,clear=True):
             with self.client.session_transaction() as s:

@@ -4,3 +4,26 @@ function setup({supported=true,error=null,ok=true,type='application/pdf'}={}){le
 test('share only after an explicit click; uses PDF and never claims verified delivery',async()=>{const t=setup();assert.equal(t.button.hidden,false);assert.equal(t.fetches(),0);assert.equal(t.shares(),0);await t.button.click();assert.equal(t.fetches(),1);assert.equal(t.shares(),1);assert.match(t.status.textContent,/cannot verify delivery/);assert.equal(t.button.disabled,false)});
 test('unsupported sharing retains download, cancellation is clear',async()=>{const no=setup({supported:false});assert.equal(no.button.hidden,true);assert.equal(no.fetches(),0);const t=setup({error:{name:'AbortError'}});await t.button.click();assert.match(t.status.textContent,/cancelled/)});
 test('expired session, changed records or non-PDF responses cannot be shared',async()=>{for(const opts of [{ok:false},{type:'text/html'}]){const t=setup(opts);await t.button.click();assert.equal(t.shares(),0);assert.match(t.status.textContent,/Download/);assert.equal(t.button.disabled,false)}});
+
+test('job limit counts choices carried from earlier pages and allows deselection', () => {
+  const choices = [{checked: true}, {checked: false}];
+  let update;
+  const picker = {
+    querySelectorAll(selector) {
+      return selector.includes('checkbox') ? choices : Array(19);
+    },
+    addEventListener(event, handler) {
+      if (event === 'change') update = handler;
+    }
+  };
+  const nodes = {jobPicker: picker, selectionCount: {}, clearSelected: {}};
+  vm.runInNewContext(src, {document: {getElementById: id => nodes[id]}});
+  assert.equal(nodes.selectionCount.textContent, '20 of 20 jobs selected.');
+  assert.equal(nodes.clearSelected.hidden, false);
+  assert.equal(choices[0].disabled, false);
+  assert.equal(choices[1].disabled, true);
+  choices[0].checked = false;
+  update();
+  assert.equal(nodes.selectionCount.textContent, '19 of 20 jobs selected.');
+  assert.equal(choices[1].disabled, false);
+});

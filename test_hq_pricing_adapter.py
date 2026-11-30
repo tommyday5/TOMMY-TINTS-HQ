@@ -24,6 +24,20 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(jobs["J0057"]["estimated_hours"],"3")
         self.assertTrue(jobs["J0057 (sheet row 6)"]["duplicate_reference"])
         self.assertEqual(jobs["J0057 (sheet row 6)"]["estimated_hours"],"4")
+    def test_job_labels_are_opt_in_for_the_owner_sheet_browser(self):
+        rows = [["Job ID", "Customer", "Vehicle/Reg", "Email", "Status"],
+                ["J0057", "  Sam  ", "Golf / AB12 XXX", "private@example.test", "Booked"],
+                ["J0057", "", "", "hidden@example.test", "Complete"]]
+        self.assertNotIn("customer_label", jobs_for_timer(rows)["J0057"])
+        self.assertNotIn("vehicle_label", jobs_for_timer(rows)["J0057"])
+        jobs = jobs_for_timer(rows, include_job_labels=True)
+        self.assertEqual(jobs["J0057"]["customer_label"], "Sam")
+        self.assertEqual(jobs["J0057"]["vehicle_label"], "Golf / AB12 XXX")
+        self.assertEqual(jobs["J0057 (sheet row 6)"]["customer_label"], "")
+        self.assertNotIn("example.test", repr(jobs))
+        changed_headers = [["Job ID", "Owner Name", "Unrelated"], ["J0001", "Sam", "Golf"]]
+        self.assertEqual(jobs_for_timer(changed_headers, include_job_labels=True)["J0001"]["customer_label"], "")
+
     def test_missing_rates(self):
         with self.assertRaises(ValueError):settings_from_values([["Setting","Value"]])
 if __name__=="__main__":

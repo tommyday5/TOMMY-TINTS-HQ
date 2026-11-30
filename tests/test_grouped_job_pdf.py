@@ -113,3 +113,75 @@ class GroupedJobPDFTests(unittest.TestCase):
             sign.return_value.loads.side_effect=SignatureExpired('expired')
             r=self.client.post('/hq/jobs/breakdown',data={'csrf':'test','action':'pdf','preview':token})
         self.assertNotEqual(r.mimetype,'application/pdf');self.assertIn(b'expired',r.data)
+
+    def test_exact_customer_scope_and_eligibility(self):
+        other = create_test_job()  # Same display name, distinct customer record.
+        cancelled = create_test_job()
+        archived = create_test_job()
+        with connect() as db:
+            customer = db.execute('SELECT customer_id FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0]
+            db.execute("UPDATE hq_work_records SET customer_id=?,status='cancelled' WHERE id=?", (customer, cancelled))
+            db.execute('UPDATE hq_work_records SET customer_id=? WHERE id=?', (customer, archived))
+            db.execute('INSERT INTO hq_work_archive_state(work_id,is_archived) VALUES(?,1)', (archived,))
+        url = '/hq/jobs/breakdown?customer_id=' + customer
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'2 matching jobs', response.data)
+        self.assertIn(b'data-hq-section="jobs" aria-current="page"', response.data)
+        self.assertIn(('/hq/jobs?group_by=customer&amp;selected=' + customer).encode(), response.data)
+        self.assertEqual(self.client.get('/hq/jobs?group_by=customer&selected=' + customer).status_code, 200)
+        for work in (self.job, self.second):
+            self.assertIn(('name="jobs" value="' + work + '"').encode(), response.data)
+        for work in (cancelled, archived, other):
+            self.assertNotIn(work.encode(), response.data)
+        self.assertEqual(self.client.get('/hq/jobs/breakdown?customer_id=bad').status_code, 400)
+        self.assertEqual(self.client.get('/hq/jobs/breakdown?customer_id=' + 'f' * 32).status_code, 404)
+        crafted = self.client.post(url, data={'csrf': 'test', 'jobs': other})
+        self.assertNotIn(b'name="preview"', crafted.data)
+        self.assertIn(b'one customer', crafted.data)
+        preview = self.client.post(url, data={'csrf': 'test', 'jobs': self.job})
+        download = {'csrf': 'test', 'action': 'pdf', 'preview': self.token(preview)}
+        self.assertEqual(self.client.post('/hq/jobs/breakdown', data=download).status_code, 403)
+        result = self.client.post(url, data=download)
+        self.assertEqual(result.mimetype, 'application/pdf')
+        result.close()
+
+    @patch('hq_grouped_job_pdf.PICKER_PAGE_SIZE', 1)
+    def test_selection_follows_paging_and_search_without_browser_storage(self):
+        # Force stable page order and two different search terms for one customer.
+        with connect() as db:
+            customer = db.execute('SELECT customer_id FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0]
+            db.execute("UPDATE hq_work_records SET created_at='2025-01-02',service='Bonnet' WHERE id=?", (self.job,))
+            db.execute("UPDATE hq_work_records SET created_at='2025-01-01',service='Roof' WHERE id=?", (self.second,))
+        url = '/hq/jobs/breakdown?customer_id=' + customer
+        first = self.client.get(url)
+        self.assertIn(self.job.encode(), first.data)
+        self.assertNotIn(self.second.encode(), first.data)
+        form = dict(csrf='test', action='next', q='', offset='0', jobs=self.job, materials='yes')
+        second = self.client.post(url, data=form)
+        carried = '<input type="hidden" name="jobs" value="' + self.job + '">'
+        self.assertIn(carried.encode(), second.data)
+        self.assertIn(('type="checkbox" name="jobs" value="' + self.second + '"').encode(), second.data)
+        self.assertIn(b'name="offset" value="1"', second.data)
+        self.assertIn(b'name="materials" value="yes" checked', second.data)
+        self.assertIn(b'1 of 20 jobs selected', second.data)
+        self.assertEqual(second.headers['Referrer-Policy'], 'no-referrer')
+        form.update(action='search', offset='1', find='Bonnet', jobs=[self.job, self.second])
+        search = self.client.post(url, data=form)
+        self.assertIn(b'1 matching job', search.data)
+        self.assertIn(b'name="offset" value="0"', search.data)
+        self.assertIn(b'name="q" value="Bonnet"', search.data)
+        self.assertIn(('name="jobs" value="' + self.job + '" checked').encode(), search.data)
+        self.assertIn(('<input type="hidden" name="jobs" value="' + self.second + '">').encode(), search.data)
+        form.update(action='preview', q='Bonnet', offset='0', jobs=[self.second, self.job])
+        preview = self.client.post(url, data=form)
+        self.assertEqual(signer().loads(self.token(preview))['ids'], [self.second, self.job])
+        # Untick the visible job while the other one remains off the page.
+        form['jobs'] = [self.second]
+        revised = self.client.post(url, data=form)
+        self.assertEqual(signer().loads(self.token(revised))['ids'], [self.second])
+        form.update(action='clear')
+        cleared = self.client.post(url, data=form)
+        self.assertIn(b'0 of 20 jobs selected', cleared.data)
+        self.assertNotIn(self.second.encode(), cleared.data)
+        self.assertNotIn(b'jobs=', search.data)

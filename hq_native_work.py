@@ -351,13 +351,17 @@ def private_no_cache(response):
 @native_work.route("/hq/work/new", methods=["GET", "POST"])
 @required
 def new_work():
+    jobs_return = job_directory_return_url()
     if request.method == "GET":
         search = request.args.get("q", "")
         preferred_customer = request.args.get("customer_id", "")
+        preferred_vehicle = request.args.get("vehicle_id", "")
         preferred_kind = request.args.get("kind", "")
         if preferred_kind not in ("", "job", "quote"):
             abort(400)
         if preferred_customer and not HEX_ID.fullmatch(preferred_customer):
+            abort(404)
+        if preferred_vehicle and (not preferred_customer or not HEX_ID.fullmatch(preferred_vehicle)):
             abort(404)
         try:
             customers, vehicles = _choices(search, preferred_customer)
@@ -365,8 +369,13 @@ def new_work():
             abort(400)
         except LookupError:
             abort(404)
-        return render_template("native_work.html", new=True,
-                               values={"customer_id": preferred_customer, "kind": preferred_kind or "quote"},
+        if preferred_vehicle and not any(
+            row["id"] == preferred_vehicle and row["customer_id"] == preferred_customer for row in vehicles
+        ):
+            abort(404)
+        return render_template("native_work.html", new=True, jobs_return=jobs_return,
+                               values={"customer_id": preferred_customer, "vehicle_id": preferred_vehicle,
+                                       "kind": preferred_kind or "quote"},
                                csrf=session["csrf"],
                                operation_id=uuid.uuid4().hex, customers=customers,
                                vehicles=vehicles, search=search, services=sorted(SERVICES),
@@ -387,19 +396,20 @@ def new_work():
         except LookupError:
             customers, vehicles = _choices()
         status = 409 if isinstance(exc, StaleWorkRecordError) else 400
-        return render_template("native_work.html", new=True, values=values,
+        return render_template("native_work.html", new=True, values=values, jobs_return=jobs_return,
             csrf=session["csrf"], operation_id=values.get("operation_id", ""),
             customers=customers, vehicles=vehicles, search="", services=sorted(SERVICES),
             tiers=TIERS, error=str(exc)), status
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Native work creation unavailable")
         abort(503)
-    return redirect(url_for(".edit_work", work_id=work_id, created="1"), 303)
+    return redirect(url_for(".edit_work", work_id=work_id, created="1", return_to=jobs_return), 303)
 
 
 @native_work.route("/hq/work/<work_id>/edit", methods=["GET", "POST"])
 @required
 def edit_work(work_id):
+    jobs_return = job_directory_return_url()
     try:
         current = native_work_record(work_id)
     except (ValueError, LookupError):
@@ -416,18 +426,18 @@ def edit_work(work_id):
             update_native_work(work_id, request.form.to_dict(flat=True), int(raw_revision))
         except StaleWorkRecordError as exc:
             current = native_work_record(work_id)
-            return render_template("native_work.html", new=False, record=current,
+            return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return,
                 values={}, csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS,
                 error=str(exc)), 409
         except ValueError as exc:
-            return render_template("native_work.html", new=False, record=current,
+            return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return,
                 values=request.form, csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS,
                 error=str(exc)), 400
         except (OSError, sqlite3.Error):
             current_app.logger.exception("Native work edit unavailable")
             abort(503)
-        return redirect(url_for(".edit_work", work_id=work_id, saved="1"), 303)
-    return render_template("native_work.html", new=False, record=current, values={},
+        return redirect(url_for(".edit_work", work_id=work_id, saved="1", return_to=jobs_return), 303)
+    return render_template("native_work.html", new=False, record=current, jobs_return=jobs_return, values={},
         csrf=session["csrf"], services=sorted(SERVICES), tiers=TIERS, error=None)
 
 
@@ -1297,3 +1307,6 @@ import hq_grouped_job_pdf  # noqa: E402,F401
 import hq_material_usage_calculator  # noqa: E402,F401
 
 import hq_job_price_room  # noqa: E402,F401
+
+from hq_job_directory import job_directory_return_url, register_job_directory
+register_job_directory(native_work)

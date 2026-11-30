@@ -50,7 +50,7 @@ def library_from_values(rows):
         raise ValueError("No Cost Library services found")
     return result
 
-def jobs_for_timer(rows):
+def jobs_for_timer(rows, *, include_job_labels=False):
     headers=None
     output={}
     for sheet_row, row in enumerate(rows, start=4):
@@ -74,4 +74,8 @@ def jobs_for_timer(rows):
             "duplicate_reference":key != job_id,"estimated_hours":str(hours),
             "status":str(rec.get("Status","")).strip(),
             "services":[str(rec.get("Service "+str(i),"")).strip() for i in range(1,6) if str(rec.get("Service "+str(i),"")).strip()]}
+        if include_job_labels:
+            for field, heading in (("customer_label", "Customer"), ("vehicle_label", "Vehicle/Reg")):
+                cell = rec.get(heading)
+                output[key][field] = cell.strip() if isinstance(cell, str) else ""
     return output
