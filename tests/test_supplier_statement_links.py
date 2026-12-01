@@ -112,6 +112,29 @@ class SupplierStatementTests(unittest.TestCase):
         db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(TX,))
         self.assertEqual(review_candidates(db,BILL,allocations)[ALLOC],[])
 
+
+    def test_equal_amount_candidates_are_all_returned_without_selection(self):
+        db=self.db
+        other="d"*32
+        p=prepare("id,amount,currency,date\nother-supplier,-2500,GBP,2025-11-01T11:00:00Z\n",
+            dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+            "other-account",DAY,DAY,10000,7500)
+        m=p["manifest"]
+        db.execute("INSERT INTO finance_statement_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (p["stamp"],m["account"],m["start"],m["end"],m["opening"],m["closing"],
+                    m["source_digest"],json.dumps(m,sort_keys=True),"now","owner"))
+        db.executemany("INSERT INTO finance_statement_events VALUES(?,?,?,?)",
+            [(p["stamp"],e["evidence_id"],e["amount_pence"],e["occurred_at"]) for e in p["events"]])
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   (other,DAY,"Other expense",-2500,"equipment",1,1))
+        set_account(db,other,1,0,"other-account","Reviewed","5"*32,"owner")
+        source=p["events"][0]["evidence_id"]
+        c=compare(db,p["stamp"],source,other)
+        save_comparison(db,p["stamp"],source,other,c["approval"],"6"*32,"owner")
+        allocations=db.execute("SELECT * FROM hq_bill_allocations WHERE bill_id=?",(BILL,)).fetchall()
+        self.assertEqual([m["id"] for m in review_candidates(db,BILL,allocations)[ALLOC]],[TX,other])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_supplier_statement_links").fetchone()[0],0)
+
     def test_owner_http_preview_save_and_reload(self):
         from app import app
         from hq_auth import issue_session
