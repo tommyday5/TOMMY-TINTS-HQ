@@ -2,7 +2,7 @@
 <header><a href="/hq/finance/spending-reader#expense-review">Back to expenses</a> · <a href="/hq/finance/command">Back to Finance Command Centre</a></header>
 <h1>Monzo transaction classification review</h1>
 <p>Review the bank category, any worksheet override and your HQ proposal. You can apply a saved proposal to the Money expense report or withdraw it here.</p>
-<p><a href="/auth/sheets/connect">Connect existing Sheets read-only access</a></p>
+<p><a href="/hq/finance/category-rules">Manage expense category rules</a></p><p><a href="/auth/sheets/connect">Connect existing Sheets read-only access</a></p>
 {% if focus_ref %}<p><a href="/hq/finance/monzo-classifications">Browse the full feed</a></p>{% else %}
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="load"><input type="hidden" name="offset" value="0"><button>Load current Monzo feed for review</button></form>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
@@ -12,6 +12,7 @@
 {% for entry in entries %}<article>
 <h2>{{ entry.name or "Unnamed transaction" }}</h2><p>{{ entry.day }} · {{ entry.kind }} · £{{ "%.2f"|format(entry.pence/100) }}</p>
 <p>Original ID: <code>{{ entry.ref }}</code> · Source category: {{ entry.category or "Unknown" }}</p>
+{% if entry.rule_hint %}<p><strong>Owner review hint — not applied:</strong> {{ entry.rule_hint.category|replace('_',' ') }} · {{ entry.rule_hint.guidance }}. Check original evidence.</p>{% endif %}
 {% if entry.legacy_present %}<p>Existing Sheets override: <strong>{{ entry.legacy_category or "Unknown" }}</strong> · {{ entry.legacy_source or "Source unspecified" }}</p>{% else %}<p>No existing Sheets override matched this transaction ID.</p>{% endif %}
 {% if entry.legacy_changed %}<p role="alert">Existing Sheets override differs from the last HQ review, or that review predates override tracking. Review the current source before saving again.</p>{% endif %}
 {% if entry.stale %}<p role="alert">Source changed since review. Saved proposal is stale; no further edits until separately investigated.</p>{% else %}
