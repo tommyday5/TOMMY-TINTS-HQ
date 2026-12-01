@@ -17,7 +17,7 @@ from customer_request_store import SERVICES, connect, storage_ready
 from hq_auth import required
 from hq_core_records import _schema, _audit_work, StaleWorkRecordError
 from hq_native_work import _tables
-from hq_customer_portal import active_customer
+from hq_customer_portal import active_customer, _digest as portal_digest, _now as portal_now
 
 service_quotes = Blueprint("service_quotes", __name__)
 HEX = re.compile(r"[0-9a-f]{32}\Z")
@@ -271,6 +271,43 @@ def review_request(ident, revision, status, approved_pounds, public_note, actor=
                     status, str(actor)[:100], timestamp))
         return revision + 1
 
+
+
+def withdraw_pending_request(customer_id, ident, revision, sid):
+    """Close only an unquoted, unlinked enquiry, retaining its original evidence."""
+    _id(customer_id, "customer")
+    _id(ident, "service request")
+    if type(revision) is not int or not 0 <= revision <= 100000000:
+        raise ValueError("Invalid enquiry revision")
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}", sid):
+        raise LookupError("Customer session not found")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("""SELECT 1 FROM hq_customer_portal_sessions
+            WHERE sid_hash=? AND customer_id=? AND revoked_at IS NULL AND expires_at>?""",
+            (portal_digest(sid), customer_id, portal_now())).fetchone():
+            raise LookupError("Customer session not found")
+        row = db.execute("""SELECT q.* FROM hq_service_quote_requests q
+            JOIN hq_vehicles v ON v.id=q.vehicle_id AND v.customer_id=q.customer_id
+            WHERE q.id=? AND q.customer_id=?""", (ident, customer_id)).fetchone()
+        if not row:
+            raise LookupError("Service request not found")
+        if db.execute("SELECT 1 FROM hq_service_quote_work_links WHERE request_id=?",
+                      (ident,)).fetchone():
+            raise ValueError("A native quote already exists; contact Tommy Tints")
+        if row["status"] == "closed" and row["revision"] == revision + 1 and db.execute(
+            """SELECT 1 FROM hq_service_quote_audit WHERE request_id=? AND revision=?
+                AND action='customer_withdrawn' AND actor=?""",
+            (ident, revision + 1, customer_id)).fetchone():
+            return
+        if row["revision"] != revision or row["status"] not in ("submitted", "reviewing"):
+            raise ValueError("Enquiry changed; reload. Reviewed quotes must be answered separately.")
+        timestamp = _now()
+        db.execute("""UPDATE hq_service_quote_requests SET status='closed',
+            revision=revision+1,updated_at=? WHERE id=? AND revision=?""",
+            (timestamp, ident, revision))
+        db.execute("INSERT INTO hq_service_quote_audit VALUES (?,?,?,?,?,?)",
+                   (uuid.uuid4().hex, ident, revision + 1, "customer_withdrawn", customer_id, timestamp))
 
 
 def respond_to_service_quote(customer_id, ident, revision, decision):
@@ -681,6 +718,8 @@ def customer_requests(customer_id):
             q.approved_total_pence,q.public_note,q.created_at,q.revision,v.make,v.model,v.registration,
             r.decision AS customer_decision,r.created_at AS response_at,
             l.work_id IS NOT NULL AS already_linked,
+            EXISTS (SELECT 1 FROM hq_service_quote_audit a WHERE a.request_id=q.id
+                AND a.revision=q.revision AND a.action='customer_withdrawn' AND a.actor=q.customer_id) AS customer_withdrawn,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
                 THEN w.id ELSE NULL END AS linked_work_id,
             CASE WHEN w.status IN ('approved','in_progress','completed','cancelled')
@@ -713,6 +752,8 @@ def owner_requests():
         rows = db.execute("""SELECT q.*,c.name AS customer_name,
             v.make,v.model,v.registration,l.work_id AS linked_work_id,
             l.customer_tier AS confirmed_tier,w.status AS linked_work_status,
+            EXISTS (SELECT 1 FROM hq_service_quote_audit a WHERE a.request_id=q.id
+                AND a.revision=q.revision AND a.action='customer_withdrawn' AND a.actor=q.customer_id) AS customer_withdrawn,
             r.decision AS customer_decision,r.created_at AS response_at,
             (SELECT count(*) FROM hq_service_quote_responses h
                 WHERE h.request_id=q.id AND h.quote_revision<>q.revision) AS prior_response_count
@@ -825,6 +866,12 @@ def customer_index():
         if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", revision):
             abort(400)
         try:
+            if request.form.get("action") == "withdraw_pending":
+                if request.form.get("confirm_withdraw") != "yes":
+                    raise ValueError("Confirm withdrawal before saving")
+                withdraw_pending_request(ident, request.form.get("request_id"),
+                                         int(revision), session.get("customer_portal_sid"))
+                return redirect("/customer/service-enquiries?withdrawn=1", code=303)
             responder = respond_to_native_quote if request.form.get("action") == "native_response" else respond_to_service_quote
             responder(ident, request.form.get("request_id"), int(revision), request.form.get("decision"))
             return redirect("/customer/service-enquiries?responded=1", code=303)
