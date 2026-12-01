@@ -56,6 +56,9 @@ button.alt{background:#333842;border-color:#90949b}button:focus-visible,a:focus-
 {% endif %}
 {% elif item.booking_status == 'cancelled' %}
 <p role="status"><strong>Your HQ appointment was cancelled.</strong> {{ item.cancel_reason }}. Please request another preferred date if needed.</p>
+{% elif item.offer_release_reason %}
+<p role="status"><strong>Tommy Tints could not confirm your accepted tentative offer.</strong> {{ item.offer_release_reason }}. No appointment was booked. Please request another date above.</p>
+<p>Previous accepted tentative offer: {{ item.offered_date }} at {{ item.offered_time }}.</p>
 {% elif item.status == 'offered' and item.customer_decision == 'accepted' %}
 <p role="status"><strong>You accepted this tentative offer.</strong> Tommy Tints still needs to confirm availability separately. This is not a booked appointment.</p>
 {% elif item.status == 'offered' and item.customer_decision == 'declined' %}

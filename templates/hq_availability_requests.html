@@ -58,6 +58,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 {% endif %}
 {% elif item.booking_status == 'cancelled' %}
 <p role="status"><strong>HQ appointment cancelled:</strong> {{ item.cancelled_at }}. {{ item.cancel_reason }}. Ask the customer to request a new date.</p>
+{% elif item.offer_release_reason %}
+<p role="status"><strong>Accepted tentative offer released without booking:</strong> {{ item.offered_date }} at {{ item.offered_time }} · {{ item.offer_release_reason }} ({{ item.offer_released_at }}). Customer can request another date.</p>
 {% elif item.status == 'offered' and item.customer_decision == 'accepted' %}
 <form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ item.id }}">
@@ -73,6 +75,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <p>HQ rejects overlaps with HQ-confirmed slots. If your primary Google Calendar is connected, HQ also checks it live at the moment you confirm and refuses conflicting or unverifiable slots. If not connected, this remains a manual confirmation. Square and other calendars always require your personal review. Calendar reads are point-in-time only: no external appointment, payment or message is created.</p>
 <button type="submit" name="decision" value="confirm">Confirm appointment in HQ</button>
 </form>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ item.id }}"><input type="hidden" name="revision" value="{{ item.revision }}">
+<label for="release-{{ item.id }}">Reason the accepted tentative offer cannot be confirmed (customer-visible)</label>
+<textarea id="release-{{ item.id }}" name="release_reason" maxlength="500" rows="2" required></textarea>
+<p>This closes the unconfirmed offer and retains the customer acceptance. It does not cancel an appointment, change an external calendar or send a message.</p>
+<button type="submit" name="decision" value="release_offer" class="alt">Release accepted tentative offer</button></form>
 {% endif %}
 {% if item.status in ('requested','offered') and not item.customer_decision %}
 <form method="post">
