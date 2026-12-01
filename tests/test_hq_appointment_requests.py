@@ -345,6 +345,59 @@ class AvailabilityRequestTests(unittest.TestCase):
             self.assertEqual(events,[("confirmed",0),("cancelled",1)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0],2)
 
+    def test_customer_cancellation_request_owner_review_and_isolation(self):
+        self.owner_login()
+        csrf=self.signin(self.customer,self.customer_id)
+        other_csrf=self.signin(self.other,self.other_id)
+        customer_url="/customer/availability"
+        owner_url="/hq/availability-requests"
+        self.assertEqual(self.customer.post(customer_url,data=self.payload(csrf)).status_code,303)
+        ref=owner_availability_snapshot()[0]["id"]
+        owner_base={"csrf":"availability-owner-csrf","request_id":ref,"revision":"0"}
+        self.assertEqual(self.owner.post(owner_url,data={
+            **owner_base,"decision":"offered","date":self.next_day,"time":"13:00"}).status_code,303)
+        self.assertEqual(self.customer.post(customer_url,data={
+            "csrf":csrf,"action":"respond","request_id":ref,"revision":"1","decision":"accepted"}).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data={
+            **owner_base,"revision":"1","decision":"confirm","duration_hours":"2",
+            "external_checked":"yes"}).status_code,303)
+        op=uuid.uuid4().hex
+        cancel={"csrf":csrf,"action":"request_cancellation","request_id":ref,
+                "booking_revision":"0","operation_id":op,"reason":"Fixture cancellation reason"}
+        self.assertIn(b"Request cancellation",self.customer.get(customer_url).data)
+        self.assertEqual(self.other.post(customer_url,data={**cancel,"csrf":other_csrf}).status_code,404)
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"csrf":"wrong"}).status_code,403)
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"booking_revision":"1"}).status_code,409)
+        self.assertEqual(self.customer.post(customer_url,data=cancel).status_code,303)
+        self.assertEqual(self.customer.post(customer_url,data=cancel).status_code,303)
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"reason":"Changed reason"}).status_code,409)
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"operation_id":uuid.uuid4().hex}).status_code,409)
+        self.assertEqual(owner_availability_snapshot()[0]["booking_status"],"confirmed")
+        self.assertIn(b"Cancellation requested",self.customer.get(customer_url).data)
+        self.assertNotIn(b"Fixture cancellation reason",self.other.get(customer_url).data)
+        self.assertIn(b"Fixture cancellation reason",self.owner.get(owner_url).data)
+        review={**owner_base,"booking_revision":"0","cancellation_id":op,
+                "decision":"decline_cancellation","cancel_reason":"Please contact us first"}
+        self.assertEqual(self.customer.post(owner_url,data=review).status_code,302)
+        self.assertEqual(self.owner.post(owner_url,data={**review,"decision":"cancel"}).status_code,409)
+        self.assertEqual(self.owner.post(owner_url,data=review).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data=review).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data={**review,"decision":"accept_cancellation"}).status_code,409)
+        self.assertIn(b"Previous cancellation request declined",self.customer.get(customer_url).data)
+        self.assertEqual(owner_availability_snapshot()[0]["booking_status"],"confirmed")
+        next_op=uuid.uuid4().hex
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"operation_id":next_op}).status_code,303)
+        accept={**review,"cancellation_id":next_op,"decision":"accept_cancellation","cancel_reason":"Request accepted"}
+        self.assertEqual(self.owner.post(owner_url,data=accept).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data=accept).status_code,303)
+        self.assertIn(b"Your HQ appointment was cancelled",self.customer.get(customer_url).data)
+        with connect() as db:
+            rows=db.execute("SELECT decision FROM hq_portal_booking_cancel_requests ORDER BY rowid").fetchall()
+            self.assertEqual([row[0] for row in rows],["declined","accepted"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_events").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT status FROM hq_portal_booking_confirmations").fetchone()[0],"cancelled")
+        self.assertEqual(self.customer.post(customer_url,data={**cancel,"operation_id":uuid.uuid4().hex}).status_code,409)
+
     def test_owner_confirmation_requires_owner_session_and_prevents_invalid_saves(self):
         self.owner_login()
         csrf=self.signin(self.customer,self.customer_id)
