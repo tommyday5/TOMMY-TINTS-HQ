@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Private quote follow-ups · Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head>
+<body><main><header><img src="/static/company-logo-header.webp" alt="Tommy Tints"><a href="/?page=jobs">Job cards</a> · <a href="/hq/work/new">Create quote</a></header>
+<h1>Private quote follow-ups</h1>
+<p>Plan your own review or record its outcome. No quote is published, no customer is contacted, and no booking or payment is created. A draft is not a sent quotation.</p>
+{% if work is defined %}
+{% set active = work.kind == 'quote' and work.status in ('draft','ready_for_review') and not work.archived %}
+<p><a href="/hq/quotes/followups">Back to follow-up queue</a> · <a href="/hq/work/{{ work.id }}/edit">Open canonical work</a></p>
+<h2>{{ work.customer_name }} · {{ work.service }}</h2>
+<p>{{ work.kind }} · {{ work.status }}{% if work.archived %} · Archived{% endif %}</p>
+{% if not active %}<p>Not an active quote. Retained plans are history, not pending actions.</p>{% endif %}
+{% if active or history %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="operation_id" value="{{ operation_id }}">
+<input type="hidden" name="revision" value="{{ current.get('revision',0) }}">
+<input type="hidden" name="work_revision" value="{{ work.revision }}">
+<label>Next internal review date<input type="date" name="next_on" value="{{ current.get('next_on','') }}" {% if not active %}disabled{% endif %}></label>
+<label>Planned action<input name="action" maxlength="250" value="{{ current.get('action','') }}" {% if not active %}disabled{% endif %}></label>
+<label>Private reason or outcome (required)<textarea name="note" maxlength="500" rows="4" required></textarea></label>
+<p>Clear both date and action to close the plan, recording the reason. This does not change the quote or job.</p>
+<label><input type="checkbox" name="confirm" value="yes" required> Confirm private record only.</label>
+<button type="submit">Save follow-up record</button></form>
+{% endif %}
+<h2>Retained history</h2>
+{% for item in history %}<article><p>Revision {{ item.revision }} · {{ item.occurred_at }}</p><p>{{ item.next_on or 'Plan cleared' }} · {{ item.action }}</p><p>{{ item.note }}</p></article>{% else %}<p>No saved follow-up history.</p>{% endfor %}
+{% else %}
+<p>Active planned dates first. Converted, cancelled or archived quotes with history remain visible but are not pending follow-ups. Dates are internal review reminders, not scheduled notifications.</p>
+{% for row in rows %}
+{% set active = row.kind == 'quote' and row.status in ('draft','ready_for_review') and not row.archived %}
+<article><h2><a href="/hq/quotes/followups/{{ row.id }}">{{ row.customer_name }} · {{ row.service }}</a></h2>
+<p>{{ row.kind }} · {{ row.status }}{% if row.archived %} · Archived{% endif %}</p>
+{% if not active %}<p>History only · not an active quote</p>{% elif row.next_on %}<p>Next review {{ row.next_on }} · {% if row.next_on < today %}Review date passed{% elif row.next_on == today %}Review today{% else %}Upcoming{% endif %}</p><p>{{ row.action }}</p>{% else %}<p>No active follow-up plan.</p>{% endif %}
+</article>{% else %}<p>No eligible quotes or retained follow-up plans.</p>{% endfor %}
+{% endif %}
+</main></body></html>
