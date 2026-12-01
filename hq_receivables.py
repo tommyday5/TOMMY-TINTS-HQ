@@ -191,6 +191,8 @@ def snapshot():
 
 
 def register(bp):
+    from hq_receivable_followups import register as register_followups
+    register_followups(bp)
     @bp.get("/hq/finance/receivables")
     @required
     def receivables_page():
