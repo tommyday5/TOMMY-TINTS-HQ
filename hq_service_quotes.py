@@ -23,6 +23,9 @@ service_quotes = Blueprint("service_quotes", __name__)
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 TIERS = ("retail", "trade", "maintenance")
 STATUSES = ("submitted", "reviewing", "quoted", "declined", "closed")
+# Trusted in-process callers of create_request retain their API;
+# every customer HTTP mutation supplies a session explicitly, even if absent.
+_INTERNAL_REQUEST = object()
 
 
 def _now():
@@ -178,7 +181,18 @@ def public_services():
             FROM hq_service_prices WHERE published=1 ORDER BY service""")]
 
 
-def create_request(customer_id, operation_id, vehicle_id, requested_tier, services, notes):
+def _require_active_portal_session(db, customer_id, sid):
+    """Recheck the same session inside the write lock, before any replay or mutation."""
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}", sid):
+        raise LookupError("Customer session not found")
+    if not db.execute("""SELECT 1 FROM hq_customer_portal_sessions
+        WHERE sid_hash=? AND customer_id=? AND revoked_at IS NULL AND expires_at>?""",
+        (portal_digest(sid), customer_id, portal_now())).fetchone():
+        raise LookupError("Customer session not found")
+
+
+def create_request(customer_id, operation_id, vehicle_id, requested_tier, services, notes,
+                   *, sid=_INTERNAL_REQUEST):
     _id(customer_id, "customer")
     _id(operation_id, "request")
     _id(vehicle_id, "vehicle")
@@ -200,6 +214,8 @@ def create_request(customer_id, operation_id, vehicle_id, requested_tier, servic
         payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
+        if sid is not _INTERNAL_REQUEST:
+            _require_active_portal_session(db, customer_id, sid)
         prior = db.execute("""SELECT id,customer_id,fingerprint FROM hq_service_quote_requests
             WHERE operation_id=?""", (operation_id,)).fetchone()
         if prior:
@@ -279,14 +295,9 @@ def withdraw_pending_request(customer_id, ident, revision, sid):
     _id(ident, "service request")
     if type(revision) is not int or not 0 <= revision <= 100000000:
         raise ValueError("Invalid enquiry revision")
-    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}", sid):
-        raise LookupError("Customer session not found")
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
-        if not db.execute("""SELECT 1 FROM hq_customer_portal_sessions
-            WHERE sid_hash=? AND customer_id=? AND revoked_at IS NULL AND expires_at>?""",
-            (portal_digest(sid), customer_id, portal_now())).fetchone():
-            raise LookupError("Customer session not found")
+        _require_active_portal_session(db, customer_id, sid)
         row = db.execute("""SELECT q.* FROM hq_service_quote_requests q
             JOIN hq_vehicles v ON v.id=q.vehicle_id AND v.customer_id=q.customer_id
             WHERE q.id=? AND q.customer_id=?""", (ident, customer_id)).fetchone()
@@ -310,7 +321,7 @@ def withdraw_pending_request(customer_id, ident, revision, sid):
                    (uuid.uuid4().hex, ident, revision + 1, "customer_withdrawn", customer_id, timestamp))
 
 
-def respond_to_service_quote(customer_id, ident, revision, decision):
+def respond_to_service_quote(customer_id, ident, revision, decision, *, sid):
     """Record the customer's response to exactly one reviewed enquiry revision.
     This is not a job approval, booking or payment.
     """
@@ -322,6 +333,7 @@ def respond_to_service_quote(customer_id, ident, revision, decision):
         raise ValueError("Choose accept or decline")
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
+        _require_active_portal_session(db, customer_id, sid)
         row = db.execute("""SELECT * FROM hq_service_quote_requests
             WHERE id=? AND customer_id=?""", (ident, customer_id)).fetchone()
         if not row:
@@ -460,13 +472,14 @@ def publish_native_quote(ident, revision, public_note, actor="owner"):
                    (uuid.uuid4().hex,ident,revision,"native_quote_published",str(actor)[:100],now))
 
 
-def respond_to_native_quote(customer_id, ident, revision, decision):
+def respond_to_native_quote(customer_id, ident, revision, decision, *, sid):
     _id(customer_id, "customer")
     _id(ident, "service request")
     if type(revision) is not int or not 0 <= revision <= 100000000 or decision not in ("accepted","declined"):
         raise ValueError("Invalid quote response")
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
+        _require_active_portal_session(db, customer_id, sid)
         row = _linked_native_quote(db, ident)
         if not row or row["customer_id"] != customer_id:
             raise LookupError("Linked native quote not found")
@@ -833,7 +846,8 @@ def customer_catalogue():
         try:
             create_request(ident, request.form.get("operation_id"),
                            request.form.get("vehicle_id"), request.form.get("requested_tier"),
-                           request.form.getlist("services"), request.form.get("notes", ""))
+                           request.form.getlist("services"), request.form.get("notes", ""),
+                           sid=session.get("customer_portal_sid"))
             return redirect("/customer/service-enquiries?saved=1", code=303)
         except (ValueError, LookupError) as exc:
             error = str(exc)
@@ -873,7 +887,8 @@ def customer_index():
                                          int(revision), session.get("customer_portal_sid"))
                 return redirect("/customer/service-enquiries?withdrawn=1", code=303)
             responder = respond_to_native_quote if request.form.get("action") == "native_response" else respond_to_service_quote
-            responder(ident, request.form.get("request_id"), int(revision), request.form.get("decision"))
+            responder(ident, request.form.get("request_id"), int(revision), request.form.get("decision"),
+                      sid=session.get("customer_portal_sid"))
             return redirect("/customer/service-enquiries?responded=1", code=303)
         except LookupError:
             abort(404)
