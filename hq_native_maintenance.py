@@ -320,7 +320,9 @@ def visit_history(visit_id):
             ORDER BY revision DESC LIMIT 100""", (visit_id,)):
             event = {key: row[key] for key in ("revision", "action", "created_at")}
             if row["revision"] == 0:
-                event["source_plan"] = json.loads(row["after_json"]).get("source_plan")
+                source = json.loads(row["after_json"]).get("source_plan")
+                if source:
+                    event["source_plan"] = source
             events.append(event)
         return events
 
