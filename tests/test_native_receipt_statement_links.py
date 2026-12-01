@@ -521,8 +521,28 @@ class SettlementServiceAttributionTests(unittest.TestCase):
         with patch("hq_settlement_review.payment_member",side_effect=lambda db,ref,entry: {"a":a,"b":b}[ref]):
             result=settlement_service_period(db,[batch,dna])
             self.assertEqual(result,dict(gross=1000,attributed=800,without_job=0,unmatched=200,
-                groups=[("Tinting",500),("Bodywork",300)],bank_verified=False))
+                groups=[("Tinting",500),("Bodywork",300)],bank_verified=False,
+                withheld_fees=20,attributed_fees=0,unattributed_fees=20,fee_groups=[]))
             self.assertEqual(settlement_service_period(db,[single])["attributed"],500)
+            self.assertEqual(settlement_service_period(db,[single])["fee_groups"],[("Tinting",10)])
+            self.assertEqual(settlement_service_period(db,[batch,single])["unattributed_fees"],20)
+            exact=dict(known=[dict(allocation_id="a",payment_id="pa",fee_pence=4),
+                              dict(allocation_id="b",payment_id="pb",fee_pence=6)],
+                       missing=0,total_pence=10)
+            db.execute("DELETE FROM hq_square_batch_reviews")
+            put("hq_square_batch_reviews",1,dict(members=[a,b],provider_fees=exact))
+            with patch("hq_settlement_review.provider_fee_comparison",return_value=exact):
+                fees=settlement_service_period(db,[batch,dna])
+                self.assertEqual(fees["fee_groups"],[("Bodywork",6),("Tinting",4)])
+                self.assertEqual((fees["attributed_fees"],fees["unattributed_fees"]),(10,10))
+            with patch("hq_settlement_review.provider_fee_comparison",side_effect=ValueError("stale")):
+                self.assertEqual(settlement_service_period(db,[batch])["unattributed_fees"],10)
+            with patch("hq_settlement_review.provider_fee_comparison",return_value=dict(known=[],missing=2,total_pence=None)):
+                self.assertEqual(settlement_service_period(db,[batch])["unattributed_fees"],10)
+            db.execute("UPDATE hq_work_records SET service='Tinting' WHERE id='x'")
+            self.assertEqual(settlement_service_period(db,[batch])["fee_groups"],[("Tinting",10)])
+            db.execute("UPDATE hq_work_records SET service='Bodywork' WHERE id='x'")
+
             self.assertEqual(settlement_service_period(db,[batch,single])["unmatched"],1300)
             db.execute("UPDATE hq_work_records SET customer_id='wrong' WHERE id='x'")
             self.assertEqual(settlement_service_period(db,[batch])["without_job"],300)
