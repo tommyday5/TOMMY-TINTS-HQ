@@ -235,6 +235,54 @@ class ServiceQuoteTests(unittest.TestCase):
         self.assertEqual(self.customer_client.post(path, data={**form,"request_id":quoted}).status_code, 409)
         self.assertIn(b"Decline reviewed quote", self.customer_client.get(path).data)
 
+    def test_revoked_session_cannot_submit_or_accept_either_quote(self):
+        from hq_core_records import set_draft_financials
+        from hq_customer_portal import _digest
+        from hq_service_quotes import publish_native_quote
+
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        reviewed = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                                  "retail", [SERVICE], "Reviewed")
+        review_request(reviewed, 0, "quoted", "150.00", "Reviewed terms")
+        linked = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                                "retail", [SERVICE], "Native")
+        review_request(linked, 0, "quoted", "150.00", "Original terms")
+        work = convert_approved_service_quote(linked, 1, "retail")
+        set_draft_financials(work, 16500, 2000, expected_revision=0)
+        publish_native_quote(linked, 1, "Revised public terms")
+        create_form = {"csrf": csrf, "operation_id": uuid.uuid4().hex,
+                       "vehicle_id": self.vehicle_a, "requested_tier": "retail",
+                       "services": SERVICE, "notes": "New pending request"}
+        forms = [
+            {"csrf": csrf, "request_id": reviewed, "revision": "1", "decision": "accepted"},
+            {"csrf": csrf, "request_id": linked, "revision": "1", "decision": "accepted",
+             "action": "native_response"},
+        ]
+        with self.customer_client.session_transaction() as sess:
+            sid = sess["customer_portal_sid"]
+        with connect() as db:
+            db.execute("UPDATE hq_customer_portal_sessions SET revoked_at=1 WHERE sid_hash=?",
+                       (_digest(sid),))
+        # Simulate revocation after route-level authentication but before the write.
+        with patch("hq_service_quotes.active_customer", return_value=self.customer_a):
+            self.assertEqual(self.customer_client.post("/book/services", data=create_form).status_code, 409)
+            for form in forms:
+                self.assertEqual(self.customer_client.post("/customer/service-enquiries", data=form).status_code, 404)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_requests").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_responses").fetchone()[0], 0)
+            self.assertIsNone(db.execute("SELECT decision FROM hq_native_quote_publications").fetchone()[0])
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        self.assertEqual(self.customer_client.post("/book/services", data={**create_form, "csrf": csrf}).status_code, 303)
+        for form in forms:
+            self.assertEqual(self.customer_client.post("/customer/service-enquiries",
+                                 data={**form, "csrf": csrf}).status_code, 303)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_requests").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_responses").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT decision FROM hq_native_quote_publications").fetchone()[0], "accepted")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
+
     def test_owner_explicit_conversion_to_native_quote_and_customer_approval_status(self):
         save_service_price("Bodywork & Paint", "270.00", "", "", True, 0)
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
