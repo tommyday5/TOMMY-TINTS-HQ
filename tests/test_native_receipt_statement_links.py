@@ -363,3 +363,69 @@ class RefundReceiptTests(unittest.TestCase):
         self.assertFalse(refunds.report(db)[0]["current"])
         with self.assertRaises(ValueError):
             refunds.save(db,TX,REFUND,"Reviewed",p["approval"],"a"*32,"owner")
+
+
+class ReceiptServiceAttributionTests(unittest.TestCase):
+    def test_grouped_receipt_service_coverage_stale_and_missing_job(self):
+        from hq_receipt_service_attribution import service_period
+        from hq_receipt_statement_links import group_preview, group_save
+        from hq_finance_splits import classification_period
+        db=sqlite3.connect(":memory:")
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        schema(db)
+        grouped_fixture(db)
+        vehicle="7"*32
+        db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                   (vehicle,CUSTOMER,"Synthetic","Car","","","now"))
+        for job, invoice, service in [("1"*32,INVOICE,"Tinting"),("2"*32,SECOND_INVOICE,"Bodywork")]:
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job,"HQ-"+job,CUSTOMER,vehicle,"job",service,"","","","completed",90000,0,0,"now"))
+            db.execute("UPDATE hq_receivables SET work_id=? WHERE id=?",(job,invoice))
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   ("4"*32,STAMP,"Unmatched",700,"customer_income",1,1))
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   ("5"*32,STAMP,"Refund",-200,"customer_refund",1,1))
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   ("6"*32,STAMP,"Settlement",500,"settlement",1,1))
+        db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                   ("7"*32,STAMP,"Unreviewed",800,"customer_income",0,1))
+        def summary():
+            return service_period(db,classification_period(db,STAMP,STAMP))
+        self.assertEqual(summary()["unmatched"],3200)
+        p=group_preview(db,[ALLOC,SECOND],TX,"Reviewed")
+        group_save(db,[ALLOC,SECOND],TX,"Reviewed",p["approval"],"3"*32,"owner")
+        actual=summary()
+        self.assertEqual(actual["groups"],[("Tinting",1500),("Bodywork",1000)])
+        self.assertEqual((actual["total"],actual["attributed"],actual["without_job"],actual["unmatched"]),
+                         (3200,2500,0,700))
+        self.assertFalse(actual["bank_verified"])
+        db.execute("UPDATE hq_work_records SET service='' WHERE id=?",("2"*32,))
+        self.assertEqual(summary()["without_job"],1000)
+        self.assertEqual(summary()["attributed"],1500)
+        db.execute("UPDATE hq_receivable_allocations SET revision=2 WHERE id=?",(SECOND,))
+        changed=summary()
+        self.assertEqual(changed["stale"],1)
+        self.assertEqual(changed["unmatched"],3200)
+        self.assertEqual(changed["groups"],[])
+        self.assertEqual(db.execute("SELECT SUM(amount) FROM finance_transactions").fetchone()[0],4300)
+
+    def test_single_receipt_without_job_keeps_amount_unattributed(self):
+        from hq_receipt_service_attribution import service_period
+        from hq_finance_splits import classification_period
+        db=sqlite3.connect(":memory:")
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        schema(db)
+        fixture(db)
+        p=preview(db,ALLOC,TX,"Reviewed")
+        save(db,ALLOC,TX,"Reviewed",p["approval"],"3"*32,"owner")
+        result=service_period(db,classification_period(db,STAMP,STAMP))
+        self.assertEqual((result["total"],result["without_job"],result["unmatched"]),(2500,2500,0))
+        self.assertEqual(result["matched_count"],1)
+        self.assertEqual(result["groups"],[])
+        empty=service_period(db,classification_period(db,"2026-12-01","2026-12-01"))
+        self.assertIsNone(empty["total"])
