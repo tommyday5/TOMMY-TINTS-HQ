@@ -40,6 +40,9 @@ def schema(db):
         approval TEXT NOT NULL, operation TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
         payload TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
+    db.execute("""CREATE TABLE IF NOT EXISTS finance_statement_native_batches (
+        operation TEXT PRIMARY KEY, batch TEXT NOT NULL, approval TEXT NOT NULL,
+        actor TEXT NOT NULL, manifest TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
 def latest(db, source):
     return db.execute("SELECT * FROM finance_statement_native_links WHERE source=? ORDER BY id DESC LIMIT 1",
@@ -299,6 +302,78 @@ def report(db, review):
     return result,history
 
 
+def batch_preview(db, batch):
+    """Conservative bounded one-to-one suggestions; never infer cash or identity."""
+    from collections import Counter
+    review = _statement_review(db, batch)
+    if not review or review["statement"]["withdrawal_reason"] is not None:
+        raise ValueError("Active retained statement required.")
+    events = review["events"]
+    counts = Counter((uk_day(e), e["amount_pence"]) for e in events)
+    proposals = []
+    for event in sorted(events, key=lambda e: (e["occurred_at"], e["evidence_id"])):
+        source = event["evidence_id"]
+        key = (uk_day(event), event["amount_pence"])
+        if not key[1] or counts[key] != 1 or latest(db, source):
+            continue
+        # Count even archived and other-account records to avoid guessing.
+        candidates = db.execute("SELECT id FROM finance_transactions WHERE day=? AND amount=? LIMIT 2", key).fetchall()
+        if len(candidates) != 1:
+            continue
+        ref = candidates[0]["id"]
+        record = native(db, ref)
+        assignment = record.get("account_assignment") if record else None
+        if not assignment or assignment["account_ref"] != review["statement"]["account_ref"]:
+            continue
+        try:
+            p = preview(db, batch, source, ref)
+        except ValueError:
+            continue
+        proposals.append(p)
+        if len(proposals) == 20:
+            break
+    if not proposals:
+        raise ValueError("No unambiguous account-attributed candidates. Review individual movements.")
+    return dict(proposals=proposals, approval=digest([batch, proposals]))
+
+
+def batch_save(db, batch, approval, operation, actor):
+    """Explicitly approve the entire displayed list, or write nothing."""
+    if not HEX.fullmatch(operation):
+        raise ValueError("Operation required.")
+    prior = db.execute("SELECT * FROM finance_statement_native_batches WHERE operation=?", (operation,)).fetchone()
+    if prior:
+        if (prior["batch"], prior["approval"], prior["actor"]) != (batch, approval, actor):
+            raise ValueError("Operation already used.")
+        proposals = json.loads(prior["manifest"])
+    else:
+        plan = batch_preview(db, batch)
+        if not secrets.compare_digest(plan["approval"], approval):
+            raise ValueError("Batch changed; preview again.")
+        proposals = plan["proposals"]
+    db.execute("SAVEPOINT statement_batch")
+    try:
+        for p in proposals:
+            data = p["data"]
+            source = data["source"]
+            child = digest([operation, source])[:32]
+            if prior:
+                current = latest(db, source)
+                if not current or current["operation"] != child:
+                    raise ValueError("A prior comparison changed; review individually.")
+            save(db, batch, source, data["native"]["id"], p["approval"], child, actor)
+        if not prior:
+            db.execute("INSERT INTO finance_statement_native_batches VALUES(?,?,?,?,?,?)",
+                       (operation,batch,approval,actor,json.dumps(proposals,sort_keys=True),
+                        datetime.now(timezone.utc).isoformat()))
+    except Exception:
+        db.execute("ROLLBACK TO statement_batch")
+        db.execute("RELEASE statement_batch")
+        raise
+    db.execute("RELEASE statement_batch")
+    return len(proposals)
+
+
 def register(bp):
     @bp.route("/hq/finance/statement-evidence/<batch>/native", methods=["GET","POST"])
     @required
@@ -314,7 +389,7 @@ def register(bp):
                 schema(db)
                 db.commit()
                 db.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
-                creation = None
+                creation = batch_plan = None
                 if request.method == "POST":
                     request.max_content_length = 4096
                     csrf,actor=session.get("csrf"),session.get("google_sub")
@@ -324,7 +399,14 @@ def register(bp):
                     action=request.form.get("action")
                     source=request.form.get("source","")
                     try:
-                        if action=="preview":
+                        if action=="preview_batch":
+                            batch_plan=batch_preview(db,batch)
+                        elif action=="save_batch":
+                            if request.form.get("confirm")!="yes":
+                                raise ValueError("Explicit batch confirmation required.")
+                            batch_save(db,batch,request.form.get("approval",""),request.form.get("operation",""),actor)
+                            return "",303,{"Location":f"/hq/finance/statement-evidence/{batch}/native","Cache-Control":"no-store"}
+                        elif action=="preview":
                             proposal=preview(db,batch,source,request.form.get("native_id",""))
                         elif action=="preview_create":
                             creation=creation_preview(db,batch,source,request.form.get("description",""),request.form.get("category","unclassified"))
@@ -354,5 +436,5 @@ def register(bp):
             return "Persistent evidence unavailable.",503,{"Cache-Control":"no-store"}
         from hq_native_finance import CATEGORIES
         return render_template("finance_statement_native.html",batch=batch,review=review,categories=CATEGORIES,
-            rows=rows,history=history,proposal=proposal,creation=creation,error=error,
+            rows=rows,history=history,proposal=proposal,creation=creation,batch_plan=batch_plan,error=error,
             csrf=session.get("csrf",""),operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
