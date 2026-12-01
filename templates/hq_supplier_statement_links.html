@@ -10,6 +10,16 @@
 <label>Exact native transaction ID<input name="transaction_id" required pattern="[0-9a-f]{32}" maxlength="32"></label>
 <label>Evidence review reason (supplier identity and payment checked)<input name="reason" required maxlength="500"></label>
 <button>Preview supplier evidence link</button></form>{% else %}<p>No active reported allocations.</p>{% endif %}
+
+{% if allocations %}<section><h2>Find matching retained expense evidence</h2>
+<p>These are eligible candidates, not proof of supplier identity or bank authentication. Review the description, account and source before saving. If several match, none is preselected. Existing or stale reserved links must be withdrawn before a replacement.</p>
+{% for a in allocations %}<article><h3>{{ money(a.amount) }} · {{ a.paid_on }} · {{ a.evidence }}</h3>
+{% set matches=candidates.get(a.id,[]) %}
+{% if matches %}<p>{{ matches|length }} eligible candidate(s)</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="allocation" value="{{ a.id }}">
+<label>Choose a retained expense movement<select name="transaction_id" required><option value="" selected disabled>Select exact movement</option>{% for m in matches %}<option value="{{ m.id }}">{{ m.description }} · {{ m.category }} · {{ m.account }} · {{ m.source }}</option>{% endfor %}</select></label>
+<label>Evidence review reason<input name="reason" required maxlength="500"></label><button>Preview selected supplier evidence</button></form>
+{% else %}<p>No eligible unreserved movement. Check retained statement comparison, account attribution or active links below.</p>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% if proposal %}{% set d=proposal.data %}
 <h2>Exact evidence preview</h2><p>Reported {{ money(d.allocation.amount) }} on {{ d.allocation.paid_on }} · {{ d.allocation.evidence }}</p>
 <p>Native {{ money(d.record.amount) }} · {{ d.record.day }} · {{ d.record.description }} · {{ d.record.category }} · revision {{ d.record.revision }}</p>
