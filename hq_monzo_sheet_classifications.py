@@ -313,7 +313,13 @@ def register(bp):
                         ordered = sorted(feed.values(),key=lambda e:(e["day"],e["clock"],e["ref"]),reverse=True)
                     count = len(ordered)
                     entries = ordered[offset:offset+PAGE]
+                    from hq_category_rules import read_hints, hint
+                    try:
+                        rules = read_hints()
+                    except (sqlite3.Error, OSError):
+                        rules = {}
                     for entry in entries:
+                        entry["rule_hint"] = hint(rules,entry["name"],entry["pence"]) if entry["kind"].strip().casefold() != "pot transfer" else None
                         events = history.get(entry["ref"],[])
                         entry["report_use"] = uses.get(entry["ref"], {})
                         entry["history"] = events
