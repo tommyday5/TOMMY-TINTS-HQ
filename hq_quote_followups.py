@@ -158,7 +158,7 @@ def register(bp):
             response.headers.update(headers)
             return response
         work,history = detail(work_id)
-        if not invoice:
+        if not work:
             abort(404)
         return render_template("hq_quote_followups.html", work=work,
             history=history, current=history[0] if history else {},
