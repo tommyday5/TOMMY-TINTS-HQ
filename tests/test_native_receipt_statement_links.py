@@ -429,3 +429,56 @@ class ReceiptServiceAttributionTests(unittest.TestCase):
         self.assertEqual(result["groups"],[])
         empty=service_period(db,classification_period(db,"2026-12-01","2026-12-01"))
         self.assertIsNone(empty["total"])
+
+
+class RefundServiceAttributionTests(unittest.TestCase):
+    def test_refund_period_current_single_group_mixed_and_stale(self):
+        from hq_receipt_service_attribution import refund_period
+        from hq_finance_splits import classification_period
+        from hq_receipt_statement_links import group_report, group_withdraw, group_preview, group_save
+        import hq_refund_receipt_links as refunds
+        for services in (["Tinting"], ["Tinting", "Tinting"], ["Tinting", "Bodywork"]):
+            with self.subTest(services=services):
+                db=sqlite3.connect(":memory:")
+                db.row_factory=sqlite3.Row
+                self.addCleanup(db.close)
+                schema(db)
+                grouped=len(services)>1
+                refund_fixture(db,grouped)
+                vehicle="7"*32
+                db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                           (vehicle,CUSTOMER,"Synthetic","Car","","","now"))
+                for i,(invoice,service) in enumerate(zip([INVOICE,SECOND_INVOICE],services),1):
+                    job=str(i)*32
+                    db.execute("""INSERT INTO hq_work_records
+                        (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                         preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (job,"HQ-"+job,CUSTOMER,vehicle,"job",service,"","","","completed",90000,0,0,"now"))
+                    db.execute("UPDATE hq_receivables SET work_id=? WHERE id=?",(job,invoice))
+                if grouped:
+                    group_withdraw(db,group_report(db)[0]["row"]["id"],"Correction","e"*32,"owner")
+                    p=group_preview(db,[ALLOC,SECOND],TX,"Reviewed")
+                    group_save(db,[ALLOC,SECOND],TX,"Reviewed",p["approval"],"f"*32,"owner")
+                else:
+                    withdraw(db,report(db)[0]["row"]["id"],"Correction","e"*32,"owner")
+                    p=preview(db,ALLOC,TX,"Reviewed")
+                    save(db,ALLOC,TX,"Reviewed",p["approval"],"f"*32,"owner")
+                p=refunds.preview(db,TX,REFUND,"Reviewed")
+                refunds.save(db,TX,REFUND,"Reviewed",p["approval"],"a"*32,"owner")
+                day="2026-11-02"
+                def summary():
+                    return refund_period(db,classification_period(db,day,day))
+                actual=summary()
+                expected=1000 if len(set(services))==1 else 0
+                self.assertEqual((actual["total"],actual["attributed"],actual["ambiguous_service"],actual["unmatched"]),
+                                 (2600,expected,1000-expected,1600))
+                self.assertEqual(actual["groups"],[("Tinting",1000)] if expected else [])
+                self.assertFalse(actual["bank_verified"])
+                self.assertIsNone(refund_period(db,classification_period(db,STAMP,STAMP))["total"])
+                db.execute("UPDATE hq_work_records SET service='' WHERE id=?",("1"*32,))
+                self.assertEqual(summary()["ambiguous_service"],1000)
+                db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",(REFUND,))
+                self.assertEqual(summary()["stale"],1)
+                self.assertEqual(summary()["unmatched"],2600)
+                self.assertEqual(db.execute("SELECT SUM(amount) FROM finance_transactions").fetchone()[0],-100)

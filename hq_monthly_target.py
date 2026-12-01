@@ -83,7 +83,7 @@ def current_month_report(today):
     from hq_job_contribution import exposure as job_contribution
     from hq_expense_payables import expense_review, commitment_review
     from hq_receipt_statement_links import schema as receipt_link_schema
-    from hq_receipt_service_attribution import service_period
+    from hq_receipt_service_attribution import service_period, refund_period
     start = today.replace(day=1).isoformat()
     end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
     days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
@@ -108,6 +108,7 @@ def current_month_report(today):
         ledger = classification_period(db, start, today.isoformat())
         settlements = settlement_period(db, ledger)
         receipt_services = service_period(db, ledger)
+        refund_services = refund_period(db, ledger)
         receivables = exposure(db, today)
         creditors = creditor_exposure(db, today)
         jobs = job_contribution(db)
@@ -194,7 +195,7 @@ def current_month_report(today):
                 cash_movement=dict(incoming=ledger["incoming"] if ledger["entries"] else None,
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
-                settlements=settlements, receipt_services=receipt_services, receivables=receivables, creditors=creditors, jobs=jobs,
+                settlements=settlements, receipt_services=receipt_services, refund_services=refund_services, receivables=receivables, creditors=creditors, jobs=jobs,
                 expenses=expenses, payables=payables, bank_verified=False)
 
 
