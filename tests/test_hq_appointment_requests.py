@@ -345,6 +345,56 @@ class AvailabilityRequestTests(unittest.TestCase):
             self.assertEqual(events,[("confirmed",0),("cancelled",1)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0],2)
 
+    def test_owner_releases_unconfirmable_accepted_offer_and_customer_can_rebook(self):
+        self.owner_login()
+        csrf=self.signin(self.customer,self.customer_id)
+        other_csrf=self.signin(self.other,self.other_id)
+        customer_url="/customer/availability"
+        owner_url="/hq/availability-requests"
+        self.assertEqual(self.customer.post(customer_url,data=self.payload(csrf)).status_code,303)
+        ref=owner_availability_snapshot()[0]["id"]
+        owner_base={"csrf":"availability-owner-csrf","request_id":ref,"revision":"0"}
+        self.assertEqual(self.owner.post(owner_url,data={
+            **owner_base,"decision":"offered","date":self.next_day,"time":"13:00",
+            "message":"Original tentative offer"}).status_code,303)
+        release={**owner_base,"revision":"1","decision":"release_offer",
+                 "release_reason":"Fixture slot is no longer available"}
+        self.assertEqual(self.owner.post(owner_url,data=release).status_code,409)
+        self.assertEqual(self.customer.post(customer_url,data={
+            "csrf":csrf,"action":"respond","request_id":ref,"revision":"1","decision":"accepted"}).status_code,303)
+        self.assertIn(b"Release accepted tentative offer",self.owner.get(owner_url).data)
+        self.assertEqual(self.customer.post(owner_url,data={**release,"csrf":csrf}).status_code,302)
+        self.assertEqual(self.owner.post(owner_url,data={**release,"csrf":"wrong"}).status_code,403)
+        self.assertEqual(self.owner.post(owner_url,data={**release,"revision":"0"}).status_code,409)
+        self.assertEqual(self.owner.post(owner_url,data={**release,"release_reason":""}).status_code,409)
+        self.assertEqual(self.owner.post(owner_url,data=release).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data=release).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data={**release,"release_reason":"Different"}).status_code,409)
+        self.assertEqual(self.owner.post(owner_url,data={
+            **owner_base,"revision":"1","decision":"confirm","duration_hours":"1",
+            "external_checked":"yes"}).status_code,409)
+        self.assertIn(b"could not confirm your accepted tentative offer",self.customer.get(customer_url).data)
+        self.assertNotIn(b"Fixture slot is no longer available",self.other.get(customer_url).data)
+        old=owner_availability_snapshot()[0]
+        self.assertEqual((old["status"],old["revision"],old["customer_decision"],old["offered_time"],
+                          old["owner_message"]),("declined",2,"accepted","13:00","Original tentative offer"))
+        self.assertEqual(self.customer.post(customer_url,data=self.payload(csrf)).status_code,303)
+        new=next(x for x in owner_availability_snapshot() if x["id"]!=ref)
+        fresh={"csrf":"availability-owner-csrf","request_id":new["id"],"revision":"0"}
+        self.assertEqual(self.owner.post(owner_url,data={
+            **fresh,"decision":"offered","date":self.next_day,"time":"14:00"}).status_code,303)
+        self.assertEqual(self.customer.post(customer_url,data={
+            "csrf":csrf,"action":"respond","request_id":new["id"],"revision":"1","decision":"accepted"}).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data={
+            **fresh,"revision":"1","decision":"confirm","duration_hours":"1","external_checked":"yes"}).status_code,303)
+        self.assertEqual(self.owner.post(owner_url,data={
+            **release,"request_id":new["id"]}).status_code,409)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_offer_releases").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_availability_offer_responses").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_events").fetchone()[0],1)
+
     def test_customer_cancellation_request_owner_review_and_isolation(self):
         self.owner_login()
         csrf=self.signin(self.customer,self.customer_id)
