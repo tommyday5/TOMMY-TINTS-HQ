@@ -6,6 +6,7 @@ records stay separate until an explicitly approved mapping and reconciliation.
 """
 from contextlib import closing
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 import json
 import re
 import secrets
@@ -25,6 +26,7 @@ STATUSES = ("unreviewed", "disputed", "arrangement_proposed", "arrangement_repor
 INCLUSION = ("unknown", "include", "exclude")
 AMOUNTS = ("claimed_balance", "current_monthly", "proposed_monthly", "committed_monthly")
 TEXT = {"creditor": 160, "reference": 120, "evidence": 160, "notes": 500}
+DEADLINE_FIELDS = ("deadline_date", "deadline_action", "deadline_reference")
 
 
 def _tables(db):
@@ -71,6 +73,17 @@ def _fields(form):
                 raise ValueError("Use a valid date.")
             date.fromisoformat(value)
         state[key] = value
+    deadline = form.get("deadline_date", "")
+    action = form.get("deadline_action", "").strip()
+    source = form.get("deadline_reference", "").strip()
+    if deadline or action or source:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", deadline):
+            raise ValueError("Enter the reported deadline date.")
+        date.fromisoformat(deadline)
+        for value in (action, source):
+            if not value or len(value) > 160 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+                raise ValueError("Enter the deadline action and its original evidence reference.")
+        state.update(deadline_date=deadline, deadline_action=action, deadline_reference=source)
     archived = form.get("archived", "")
     if archived not in ("", "yes"):
         raise ValueError("Invalid archive flag.")
@@ -117,9 +130,11 @@ def save_case(identifier, operation, revision, form, owner):
                     identifier, revision+1, serialized, actor):
                 raise ValueError("Operation already used with different details.")
             return
-        old = db.execute("SELECT revision FROM hq_creditor_cases WHERE id=?", (identifier,)).fetchone()
+        old = db.execute("SELECT revision,state FROM hq_creditor_cases WHERE id=?", (identifier,)).fetchone()
         if (old["revision"] if old else 0) != revision:
             raise ValueError("Case changed elsewhere. Reload before saving.")
+        if old and json.loads(old["state"]).get("deadline_date") and not all(k in form for k in DEADLINE_FIELDS):
+            raise ValueError("Reload the case before editing its existing deadline.")
         if old is None and state["archived"]:
             raise ValueError("Save a new case before archiving it.")
         _collision(db, identifier, state)
@@ -159,6 +174,26 @@ def snapshot(identifier=""):
                                        (identifier,))]
         return records, count, _record(row), history, row["revision"]
 
+
+
+def deadline_queue():
+    """Current reported deadlines, including archives, independent of case list cap."""
+    if not storage_ready():
+        raise RuntimeError("Persistent storage required.")
+    today = datetime.now(ZoneInfo("Europe/London")).date().isoformat()
+    with closing(connect()) as db, db:
+        _tables(db)
+        db.execute("BEGIN")
+        rows = []
+        for row in db.execute("SELECT * FROM hq_creditor_cases"):
+            case = _record(row)
+            deadline = case.get("deadline_date")
+            if deadline:
+                case["deadline_label"] = ("Date passed" if deadline < today else
+                                          "Due today" if deadline == today else "Upcoming")
+                rows.append(case)
+        rows.sort(key=lambda r: (r["deadline_date"], r["id"]))
+        return rows[:250], len(rows)
 
 
 EVIDENCE_KINDS = ("correspondence_received", "correspondence_sent_reported",
@@ -286,6 +321,7 @@ def register(bp):
                     error, code = "Persistent finance storage unavailable; save not confirmed.", 503
         try:
             records, count, selected, history, history_count = snapshot(identifier)
+            deadlines, deadline_count = deadline_queue()
         except LookupError:
             abort(404)
         except ValueError:
@@ -297,7 +333,8 @@ def register(bp):
                             status="unreviewed", inclusion="unknown", archived=False, evidence="", notes="",
                             review_date="", last_confirmed="", **{key:None for key in AMOUNTS})
         return render_template("hq_creditor_cases.html", records=records, count=count, selected=selected,
-                               history=history, history_count=history_count, scopes=SCOPES, statuses=STATUSES,
+                               history=history, history_count=history_count, deadlines=deadlines, deadline_count=deadline_count,
+                               scopes=SCOPES, statuses=STATUSES,
                                inclusions=INCLUSION, amounts=AMOUNTS, csrf=session.get("csrf", ""),
                                operation=uuid.uuid4().hex, error=error, saved=request.args.get("saved")=="1"), code, {"Cache-Control":"no-store"}
 

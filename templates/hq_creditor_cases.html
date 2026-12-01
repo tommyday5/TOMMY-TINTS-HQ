@@ -5,6 +5,10 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}{% if saved and not error %}<p role="status">Creditor case saved. No payment or external action created.</p>{% endif %}
 {% set names={'claimed_balance':'Claimed balance (£)','current_monthly':'Current monthly payment (£)','proposed_monthly':'Proposed monthly payment (£)','committed_monthly':'Reported committed monthly payment (£)'} %}
 {% macro gbp(value) %}{% if value is none %}Unknown{% else %}£{{ '%.2f'|format(value/100) }}{% endif %}{% endmacro %}
+<section><h2>Reported legal and creditor deadlines ({{ deadline_count }})</h2>
+<p>Dates entered by you from original evidence, not calculated legal deadlines. A passed date is not a determination of missed compliance. Archived and closed-reported cases remain visible until you explicitly clear or replace the deadline after reviewing the evidence. No reminder, message or payment is sent.</p>
+{% if deadline_count>250 %}<p>Earliest 250 reported deadlines shown; additional cases remain saved.</p>{% endif %}
+{% for item in deadlines %}<article class="case"><p><strong>{{ item.deadline_date }} · {{ item.deadline_label }}</strong> · <a href="{{ url_for('.creditor_cases',case=item.id) }}">{{ item.creditor }}</a>{% if item.archived %} · Archived{% endif %}</p><p>{{ item.deadline_action }} · Original evidence: {{ item.deadline_reference }}</p></article>{% else %}<p>No reported deadlines recorded. This does not establish that no deadlines exist.</p>{% endfor %}</section>
 <section><h2>{% if selected.revision %}Edit existing creditor case{% else %}Create creditor case{% endif %}</h2>
 <form method="post" action="{{ url_for('.creditor_cases', case=selected.id) if selected.revision else url_for('.creditor_cases') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ selected.id }}"><input type="hidden" name="revision" value="{{ selected.revision }}"><input type="hidden" name="operation" value="{{ operation }}">
@@ -17,6 +21,11 @@
 <label>Next review date<input type="date" name="review_date" value="{{ selected.review_date }}"></label>
 <label>Last owner confirmation date<input type="date" name="last_confirmed" value="{{ selected.last_confirmed }}"></label>
 <label>Evidence reference (document or case ID)<input name="evidence" maxlength="160" value="{{ selected.evidence }}"></label></div>
+<h3>Next reported external deadline (optional)</h3>
+<p>Separate from your internal next review date. Copy the date and required action from the original notice; do not infer an extension. Clear all three fields only after reviewing the original evidence and current case position. Previous values remain in revision history.</p>
+<div class="grid"><label>Reported deadline date<input type="date" name="deadline_date" value="{{ selected.get('deadline_date','') }}"></label>
+<label>Required action<input name="deadline_action" maxlength="160" value="{{ selected.get('deadline_action','') }}"></label>
+<label>Original deadline evidence reference<input name="deadline_reference" maxlength="160" value="{{ selected.get('deadline_reference','') }}"></label></div>
 <label>Private notes / next action<input name="notes" maxlength="500" value="{{ selected.notes }}"></label>
 {% if selected.revision %}<label><input name="archived" type="checkbox" value="yes" {% if selected.archived %}checked{% endif %}> Archive this case (retain all history; not a discharge of debt)</label>{% endif %}
 <label><input name="confirm" type="checkbox" value="yes" required> I approve saving these owner-reported details only.</label><button>Save creditor case</button></form></section>
