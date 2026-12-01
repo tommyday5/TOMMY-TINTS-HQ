@@ -130,6 +130,17 @@ def _tables(db):
         slot_end TEXT NOT NULL
     )""")
 
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_portal_booking_cancel_requests (
+        operation_id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES hq_portal_booking_confirmations(request_id),
+        booking_revision INTEGER NOT NULL,
+        reason TEXT NOT NULL, requested_at TEXT NOT NULL,
+        decision TEXT CHECK(decision IN ('accepted','declined')),
+        decision_note TEXT, decided_at TEXT
+    )""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS hq_pending_booking_cancel
+        ON hq_portal_booking_cancel_requests(request_id) WHERE decision IS NULL""")
+
 
 def submit_availability_request(customer_id, work_id, day, hour, note, operation_id):
     _id(customer_id)
@@ -211,10 +222,14 @@ def customer_availability_snapshot(customer_id):
             a.revision,a.created_at,w.service,v.registration,
             r.decision AS customer_decision,r.responded_at AS customer_responded_at,
             b.status AS booking_status,b.duration_hours,b.confirmed_at,b.cancelled_at,
-            b.revision AS booking_revision,b.confirmation_note,b.cancel_reason
+            b.revision AS booking_revision,b.confirmation_note,b.cancel_reason,
+            cr.operation_id AS cancellation_id,cr.reason AS cancellation_reason,
+            cr.decision AS cancellation_decision,cr.decision_note AS cancellation_note
             FROM hq_portal_availability_requests a
             LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
             LEFT JOIN hq_portal_booking_confirmations b ON b.request_id=a.id
+            LEFT JOIN hq_portal_booking_cancel_requests cr ON cr.rowid=(
+                SELECT MAX(cr2.rowid) FROM hq_portal_booking_cancel_requests cr2 WHERE cr2.request_id=a.id)
             JOIN hq_work_records w ON w.id=a.work_id AND w.customer_id=a.customer_id
             JOIN hq_vehicles v ON v.id=w.vehicle_id AND v.customer_id=a.customer_id
             WHERE a.customer_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 100""",
@@ -233,15 +248,19 @@ def owner_availability_snapshot():
             r.decision AS customer_decision,r.responded_at AS customer_responded_at,
             b.status AS booking_status,b.duration_hours,b.confirmed_at,b.cancelled_at,
             b.revision AS booking_revision,b.confirmation_note,b.cancel_reason,
+            cr.operation_id AS cancellation_id,cr.reason AS cancellation_reason,
+            cr.decision AS cancellation_decision,cr.decision_note AS cancellation_note,
             ce.checked_at AS primary_calendar_checked_at
             FROM hq_portal_availability_requests a
             LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
             LEFT JOIN hq_portal_booking_confirmations b ON b.request_id=a.id
+            LEFT JOIN hq_portal_booking_cancel_requests cr ON cr.rowid=(
+                SELECT MAX(cr2.rowid) FROM hq_portal_booking_cancel_requests cr2 WHERE cr2.request_id=a.id)
             LEFT JOIN hq_portal_booking_calendar_evidence ce ON ce.request_id=a.id
             JOIN hq_work_records w ON w.id=a.work_id AND w.customer_id=a.customer_id
             JOIN hq_vehicles v ON v.id=w.vehicle_id AND v.customer_id=a.customer_id
             JOIN hq_customers c ON c.id=a.customer_id
-            ORDER BY CASE WHEN a.status='requested' THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN cr.operation_id IS NOT NULL AND cr.decision IS NULL THEN 0 WHEN a.status='requested' THEN 1 ELSE 2 END,
                 a.created_at DESC,a.id DESC LIMIT 100""").fetchall()
     return [dict(row) for row in rows]
 
@@ -475,6 +494,88 @@ def confirm_accepted_offer(ref, expected_revision, duration_hours, external_chec
             (ref,now))
 
 
+def request_booking_cancellation(customer_id, ref, expected_booking_revision, reason, operation_id, sid):
+    """Save a customer request only; never release the booking or refund anything."""
+    from hq_customer_portal import _tables as portal_tables, _digest, _now as portal_now
+    _id(customer_id)
+    _id(ref)
+    _id(operation_id)
+    reason = _note(reason)
+    if not reason:
+        raise ValueError("Please enter a cancellation reason")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        portal_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        if not isinstance(sid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}",sid) or not db.execute(
+            """SELECT 1 FROM hq_customer_portal_sessions WHERE sid_hash=? AND customer_id=?
+                AND revoked_at IS NULL AND expires_at>?""",(_digest(sid),customer_id,portal_now())).fetchone():
+            raise LookupError("Customer session not found")
+        booking = db.execute("""SELECT status,revision FROM hq_portal_booking_confirmations
+            WHERE request_id=? AND customer_id=?""",(ref,customer_id)).fetchone()
+        if booking is None:
+            raise LookupError("Booking not found")
+        prior = db.execute("SELECT * FROM hq_portal_booking_cancel_requests WHERE operation_id=?",
+                           (operation_id,)).fetchone()
+        if prior:
+            if (prior["request_id"],prior["booking_revision"],prior["reason"]) != (ref,expected_booking_revision,reason):
+                raise ValueError("Operation already used")
+            return
+        if booking["status"]!="confirmed" or booking["revision"]!=expected_booking_revision:
+            raise ValueError("Booking changed. Reload before requesting cancellation")
+        if db.execute("""SELECT 1 FROM hq_portal_booking_cancel_requests
+            WHERE request_id=? AND decision IS NULL""",(ref,)).fetchone():
+            raise ValueError("A cancellation request is already awaiting review")
+        db.execute("""INSERT INTO hq_portal_booking_cancel_requests
+            (operation_id,request_id,booking_revision,reason,requested_at) VALUES(?,?,?,?,?)""",
+            (operation_id,ref,expected_booking_revision,reason,_now()))
+
+
+def review_booking_cancellation(ref, cancellation_id, expected_booking_revision, decision, note):
+    """Record an explicit owner decision and cancel atomically only if accepted."""
+    _id(ref)
+    _id(cancellation_id)
+    note=_note(note)
+    if decision not in ("accepted","declined") or not note:
+        raise ValueError("A decision and customer-safe explanation are required")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("""SELECT * FROM hq_portal_booking_cancel_requests
+            WHERE request_id=? AND operation_id=?""",(ref,cancellation_id)).fetchone()
+        if not row:
+            raise LookupError("Cancellation request not found")
+        if row["booking_revision"]!=expected_booking_revision:
+            raise ValueError("Booking changed. Reload before reviewing")
+        if row["decision"] is not None:
+            if row["decision"]==decision and row["decision_note"]==note:
+                return
+            raise ValueError("Cancellation request already reviewed")
+        booking=db.execute("""SELECT status,revision FROM hq_portal_booking_confirmations
+            WHERE request_id=?""",(ref,)).fetchone()
+        if not booking or booking["status"]!="confirmed" or booking["revision"]!=expected_booking_revision:
+            raise ValueError("Booking changed. Reload before reviewing")
+        now=_now()
+        if decision=="accepted":
+            _cancel_booking_locked(db,ref,expected_booking_revision,note,now)
+        db.execute("""UPDATE hq_portal_booking_cancel_requests SET decision=?,decision_note=?,decided_at=?
+            WHERE operation_id=? AND decision IS NULL""",(decision,note,now,cancellation_id))
+
+
+def _cancel_booking_locked(db,ref,revision,reason,now):
+    changed=db.execute("""UPDATE hq_portal_booking_confirmations
+        SET status='cancelled',cancel_reason=?,cancelled_at=?,revision=revision+1
+        WHERE request_id=? AND status='confirmed' AND revision=?""",(reason,now,ref,revision))
+    if changed.rowcount!=1:
+        raise ValueError("Booking changed. Reload before cancelling")
+    db.execute("""INSERT INTO hq_portal_booking_events
+        (request_id,revision,action,occurred_at) VALUES (?,?,'cancelled',?)""",(ref,revision+1,now))
+
+
 def cancel_confirmed_booking(ref, expected_booking_revision, reason):
     """Cancels only the native HQ record, never an external booking."""
     _id(ref)
@@ -495,16 +596,10 @@ def cancel_confirmed_booking(ref, expected_booking_revision, reason):
             return
         if row["status"]!="confirmed" or row["revision"]!=expected_booking_revision:
             raise ValueError("Booking changed. Reload before cancelling")
-        now=_now()
-        changed=db.execute("""UPDATE hq_portal_booking_confirmations
-            SET status='cancelled',cancel_reason=?,cancelled_at=?,revision=revision+1
-            WHERE request_id=? AND status='confirmed' AND revision=?""",
-            (reason,now,ref,expected_booking_revision))
-        if changed.rowcount!=1:
-            raise ValueError("Booking changed. Reload before cancelling")
-        db.execute("""INSERT INTO hq_portal_booking_events
-            (request_id,revision,action,occurred_at) VALUES (?,?,'cancelled',?)""",
-            (ref,expected_booking_revision+1,now))
+        if db.execute("""SELECT 1 FROM hq_portal_booking_cancel_requests
+            WHERE request_id=? AND decision IS NULL""",(ref,)).fetchone():
+            raise ValueError("Review the pending customer cancellation request first")
+        _cancel_booking_locked(db,ref,expected_booking_revision,reason,_now())
 
 
 def withdraw_availability_request(customer_id, ref, expected_revision):
@@ -586,6 +681,10 @@ def customer_availability():
                 respond_to_tentative_offer(customer_id,request.form.get("request_id",""),
                                            _revision(request.form.get("revision","")),
                                            request.form.get("decision",""))
+            elif action == "request_cancellation":
+                request_booking_cancellation(customer_id,request.form.get("request_id",""),
+                    _revision(request.form.get("booking_revision","")),request.form.get("reason",""),
+                    request.form.get("operation_id",""),session.get("customer_portal_sid"))
             elif action == "withdraw":
                 withdraw_availability_request(customer_id,request.form.get("request_id",""),
                                               _revision(request.form.get("revision","")))
@@ -623,6 +722,11 @@ def owner_availability():
                 evidence = _google_calendar_preflight(ref, revision, duration)
                 confirm_accepted_offer(ref, revision, duration, attested,
                                        request.form.get("message",""), evidence)
+            elif decision in ("accept_cancellation","decline_cancellation"):
+                review_booking_cancellation(request.form.get("request_id",""),
+                    request.form.get("cancellation_id",""),_revision(request.form.get("booking_revision","")),
+                    "accepted" if decision=="accept_cancellation" else "declined",
+                    request.form.get("cancel_reason",""))
             elif decision=="cancel":
                 cancel_confirmed_booking(request.form.get("request_id",""),
                                          _revision(request.form.get("booking_revision","")),
