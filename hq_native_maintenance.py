@@ -132,6 +132,20 @@ def _audit(db, visit_id, revision, action, before, after, actor):
         hashlib.sha256(actor.encode()).hexdigest(), _now()))
 
 
+def _plan_for_visit(db, plan_id):
+    """Load current eligible plan; no entitlement is consumed by a provisional visit."""
+    from hq_maintenance_packages import _tables as plan_tables
+    from hq_maintenance_entitlements import _tables as link_tables, _count
+    plan_tables(db)
+    link_tables(db)
+    plan = db.execute("SELECT * FROM hq_maintenance_plans WHERE id=?", (plan_id,)).fetchone()
+    if not plan or plan["archived"] or plan["status"] != "active":
+        raise ValueError("Choose an active, unarchived maintenance plan")
+    if plan["visits_included"] is not None and _count(db, plan_id) >= plan["visits_included"]:
+        raise ValueError("This maintenance plan has no remaining included visits")
+    return plan
+
+
 def save_visit(form, *, visit_id=None, expected_revision=None, actor="owner"):
     """Create or edit a visit with one transaction and optimistic concurrency.
 
@@ -143,6 +157,15 @@ def save_visit(form, *, visit_id=None, expected_revision=None, actor="owner"):
     if not isinstance(actor, str) or not actor:
         raise ValueError("Owner identity required")
     is_new = visit_id is None
+    source = None
+    if form.get("source_plan_id") or form.get("source_plan_revision"):
+        if not is_new:
+            raise ValueError("A source plan can only be attached at creation")
+        plan_id = _reference(form.get("source_plan_id"))
+        raw_revision = form.get("source_plan_revision", "")
+        if not isinstance(raw_revision, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", raw_revision):
+            raise ValueError("Invalid maintenance plan revision")
+        source = {"plan_id": plan_id, "revision": int(raw_revision)}
     if is_new:
         op = _reference(form.get("operation_id"))
     else:
@@ -159,7 +182,19 @@ def save_visit(form, *, visit_id=None, expected_revision=None, actor="owner"):
             if existing:
                 if _record(existing) != {**values, "archived": 0}:
                     raise ValueError("Submission reference already used for different details")
+                original = db.execute("""SELECT after_json FROM hq_maintenance_visit_audit
+                    WHERE visit_id=? AND revision=0""", (existing["id"],)).fetchone()
+                if (json.loads(original["after_json"]).get("source_plan") if original else None) != source:
+                    raise ValueError("Submission reference already used for a different source plan")
                 return existing["id"]
+        if source:
+            plan = _plan_for_visit(db, source["plan_id"])
+            if plan["revision"] != source["revision"]:
+                raise ValueError("Maintenance plan changed; reopen the plan before saving")
+            if (any(values[key] != plan[key] for key in ("customer_id", "vehicle_id", "service"))
+                    or values["planned_price_pence"] != plan["visit_price_pence"]
+                    or values["status"] != "planned" or values["actual_minutes"] is not None):
+                raise ValueError("Plan-derived visits must retain current plan details and start as provisional")
         customer = db.execute("SELECT id FROM hq_customers WHERE id=?", (values["customer_id"],)).fetchone()
         vehicle = db.execute("SELECT id FROM hq_vehicles WHERE id=? AND customer_id=?",
                              (values["vehicle_id"], values["customer_id"])).fetchone()
@@ -180,6 +215,8 @@ def save_visit(form, *, visit_id=None, expected_revision=None, actor="owner"):
                      values["status"], values["planned_price_pence"],
                      values["actual_minutes"], values["internal_notes"],
                      values["portal_visible"], now, now))
+                if source:
+                    after["source_plan"] = source
                 _audit(db, visit_id, 0, "create", {}, after, actor)
             else:
                 previous = db.execute("SELECT * FROM hq_maintenance_visits WHERE id=?", (visit_id,)).fetchone()
@@ -277,9 +314,17 @@ def visit_history(visit_id):
     with connect() as db:
         _schema(db)
         _tables(db)
-        return [dict(row) for row in db.execute("""SELECT revision,action,created_at
+        events = []
+        for row in db.execute("""SELECT revision,action,created_at,after_json
             FROM hq_maintenance_visit_audit WHERE visit_id=?
-            ORDER BY revision DESC LIMIT 100""", (visit_id,))]
+            ORDER BY revision DESC LIMIT 100""", (visit_id,)):
+            event = {key: row[key] for key in ("revision", "action", "created_at")}
+            if row["revision"] == 0:
+                source = json.loads(row["after_json"]).get("source_plan")
+                if source:
+                    event["source_plan"] = source
+            events.append(event)
+        return events
 
 
 def _options(query="", selected=""):
@@ -341,6 +386,19 @@ def owner_new():
         if request.method == "POST":
             ref = save_visit(values, actor=session.get("google_sub", "owner"))
             return redirect("/hq/maintenance/visits/" + ref + "?saved=1", code=303)
+        if request.args.get("plan_id"):
+            plan_id = _reference(request.args["plan_id"])
+            with connect() as db:
+                _schema(db)
+                _tables(db)
+                plan = _plan_for_visit(db, plan_id)
+                values = dict(customer_id=plan["customer_id"], vehicle_id=plan["vehicle_id"],
+                              service=plan["service"], visit_day=plan["next_due"],
+                              planned_price="" if plan["visit_price_pence"] is None else
+                              format(Decimal(plan["visit_price_pence"]) / 100, ".2f"),
+                              status="planned", source_plan_id=plan_id,
+                              source_plan_revision=str(plan["revision"]))
+                selected = values["customer_id"]
         customers, vehicles = _options(query, selected)
         return render_template("hq_native_maintenance.html", listing=False, new=True,
                                record=None, values=values, customers=customers, vehicles=vehicles,

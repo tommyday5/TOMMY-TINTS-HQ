@@ -60,6 +60,66 @@ class NativeMaintenanceTests(unittest.TestCase):
         value.update(updates)
         return value
 
+    def test_prepare_provisional_visit_from_current_plan(self):
+        from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
+        from hq_maintenance_entitlements import change_link
+        import json
+        self.login()
+        terms = dict(customer_id=self.customer_a, vehicle_id=self.vehicle_a,
+                     plan_name="Synthetic plan", service="Synthetic maintenance valet",
+                     frequency="fortnightly", next_due="2026-12-10", status="active",
+                     visit_price="80.00", visits_included="1",
+                     internal_notes="PRIVATE PLAN NOTE", portal_visible="1",
+                     operation_id=uuid.uuid4().hex)
+        plan = save_plan(terms)
+        url = "/hq/maintenance/visits/new"
+        self.assertEqual(self.public.get(url + "?plan_id=" + plan).status_code, 302)
+        page = self.owner.get("/hq/maintenance/plans/" + plan)
+        self.assertIn(b"Prepare provisional visit from plan", page.data)
+        page = self.owner.get(url + "?plan_id=" + plan)
+        self.assertEqual(page.status_code, 200)
+        for fragment in (plan.encode(), b"2026-12-10", b"80.00", b"Synthetic maintenance valet"):
+            self.assertIn(fragment, page.data)
+        self.assertNotIn(b"PRIVATE PLAN NOTE", page.data)
+        self.assertEqual(visit_index(), [])
+        data = self.details(source_plan_id=plan, source_plan_revision="0",
+                            planned_price="80.00", portal_visible="1", csrf="fixture-csrf")
+        self.assertEqual(self.owner.post(url, data=dict(data, csrf="bad")).status_code, 403)
+        for invalid in (dict(customer_id=self.customer_b, vehicle_id=self.vehicle_b),
+                        dict(planned_price="1.00"), dict(status="completed"),
+                        dict(actual_minutes="20")):
+            self.assertEqual(self.owner.post(url, data=dict(data, **invalid)).status_code, 400)
+        save_plan(dict(terms, next_due="2026-12-11"), plan_id=plan, expected_revision=0)
+        self.assertEqual(self.owner.post(url, data=data).status_code, 400)
+        self.assertEqual(visit_index(), [])
+        data.update(source_plan_revision="1", visit_day="2026-12-11")
+        saved = self.owner.post(url, data=data)
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(self.owner.post(url, data=data).location, saved.location)
+        visit = saved.location.split("?")[0].rsplit("/", 1)[-1]
+        self.assertEqual(visit_snapshot(visit)["status"], "planned")
+        self.assertEqual(visit_snapshot(visit)["planned_price_pence"], 8000)
+        self.assertEqual(_entitlement_view(plan)["entitlement"]["used"], 0)
+        self.assertEqual(plan_snapshot(plan)["revision"], 1)
+        self.assertIn(b"Prepared from", self.owner.get(saved.location).data)
+        with connect() as db:
+            original = db.execute("SELECT after_json FROM hq_maintenance_visit_audit WHERE visit_id=? AND revision=0", (visit,)).fetchone()
+            self.assertEqual(json.loads(original[0])["source_plan"], {"plan_id": plan, "revision": 1})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+        with patch("hq_native_maintenance.active_customer", return_value=self.customer_a):
+            own = self.public.get("/customer/maintenance")
+        self.assertIn(b"2026-12-11", own.data)
+        self.assertNotIn(b"PRIVATE MARGIN 99", own.data)
+        self.assertNotIn(plan.encode(), own.data)
+        with patch("hq_native_maintenance.active_customer", return_value=self.customer_b):
+            self.assertNotIn(b"2026-12-11", self.public.get("/customer/maintenance").data)
+        # The existing completed-visit entitlement flow is explicit and separate.
+        save_visit(self.details(visit_day="2026-12-11", status="completed", planned_price="80.00",
+                               portal_visible="1"), visit_id=visit, expected_revision=0)
+        change_link(plan, visit, action="link", operation_id=uuid.uuid4().hex, plan_revision=1)
+        self.assertEqual(_entitlement_view(plan)["entitlement"]["used"], 1)
+        self.assertEqual(self.owner.get(url + "?plan_id=" + plan).status_code, 400)
+
     def test_plan_due_rollforward_requires_current_completed_visit_and_owner_confirmation(self):
         from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
         from hq_maintenance_entitlements import change_link

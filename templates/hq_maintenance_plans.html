@@ -76,6 +76,10 @@ code{overflow-wrap:anywhere}
 <p>Current response: {% if customer_plan_response %}<strong>{% if customer_plan_response.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %}</strong> · {{ customer_plan_response.created_at[:10] }}{% else %}No response to current shared details{% endif %}.</p>
 <p>Review requested means contact or clarify through your normal approved process. Responses are not price or contract acceptance, a booking or payment. Changes to a plan revision or visible vehicle details require a new response.</p>
 <details><summary>Customer response history</summary><ul>{% for e in customer_plan_response_history %}<li>Revision {{ e.revision }} · {% if e.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %} · {{ e.created_at }} · customer {{ e.customer_id[:10] }}</li>{% else %}<li>No responses recorded.</li>{% endfor %}</ul></details>
+{% if not record.archived and record.status == 'active' and (entitlement.remaining is none or entitlement.remaining > 0) %}
+<p><a class="button" href="/hq/maintenance/visits/new?plan_id={{ record.id }}">Prepare provisional visit from plan</a></p>
+<p>Review the suggested date and enter a time. Saving a provisional visit does not consume an included visit or confirm a booking.</p>
+{% endif %}
 <h2>Next maintenance due</h2>
 {% if due_preview %}
 <p>Latest linked completed visit: <a href="/hq/maintenance/visits/{{ due_preview.visit_id }}">{{ due_preview.visit_day }}</a>. Current indicative due: {{ due_preview.prior_due or 'Not set' }}. Suggested due: <strong>{{ due_preview.next_due }}</strong> ({{ due_preview.frequency|replace('_',' ') }}).</p>
