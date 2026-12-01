@@ -23,6 +23,15 @@
 <article><h3>Separately debited reviewed processor fees</h3><p class="value">{{ money(report.settlements.separately_debited) }}</p><small>Already included in recorded cash out; withheld fees are not extra cash debits.</small></article></div>
 {% if report.settlements.unresolved %}<p role="alert">Some settlement evidence is missing or changed. Matched figures are incomplete.</p><ul>{% for ref in report.settlements.unresolved %}<li><a href="/hq/finance/transactions/{{ ref }}/classify">Review native transaction {{ ref }}</a></li>{% endfor %}</ul>{% endif %}
 <p><a href="/hq/finance/statement-evidence">Review retained statement and payout evidence</a>. Settlement gross is not added to the direct customer target calculation; overlap and sales-date allocations have not been reconciled.</p>
+<h2>Direct customer receipts by current job service</h2>
+<p>Gross positive reviewed customer-income lines in this period, attributed only through current owner-reviewed retained statement links to native invoice allocations and their exact jobs. This is a subset of recorded cash in, not extra revenue, independently verified bank receipts or profit. Current job service labels may differ from historical labels. Refunds and processor settlements are excluded; no net service revenue is inferred.</p>
+<div class="grid"><article><h3>Recorded direct customer inflows</h3><p class="value">{{ money(report.receipt_services.total) }}</p></article>
+<article><h3>Attributed to a current job service</h3><p class="value">{{ money(report.receipt_services.attributed) }}</p></article>
+<article><h3>Linked but job/service unknown</h3><p class="value">{{ money(report.receipt_services.without_job) }}</p></article>
+<article><h3>Not linked to current receipt evidence</h3><p class="value">{{ money(report.receipt_services.unmatched) }}</p></article></div>
+<p>{{ report.receipt_services.matched_count }} of {{ report.receipt_services.count }} recorded direct receipt movements have current receipt links. {{ report.receipt_services.stale }} active links in this subset require renewed review.</p>
+{% if report.receipt_services.groups %}<ul>{% for service,amount in report.receipt_services.groups %}<li>{{ service }} · {{ money(amount) }}</li>{% endfor %}</ul>{% else %}<p>No current job-service attribution available.</p>{% endif %}
+<p><a href="/hq/finance/receipt-statement-links">Review receipt evidence and grouped invoice links</a> · <a href="/hq/finance/receipt-allocations">Review invoice allocations</a>. Unlinked amounts and missing job/service relationships remain visible; never distribute them by quoted prices.</p>
 <h2>Current native customer receivables</h2>
 <p>Current issued and disputed invoices dated through today, less active owner-reported allocations dated through today. This is not month-to-date sales, historical as-of accounting, verified receipts or bank balance. No invoice is assumed paid from job completion. Archived and disputed open balances require separate review; do not add any of these amounts to cash.</p>
 <div class="grid"><article><h3>Recorded invoice face amounts</h3><p class="value">{{ money(report.receivables.invoiced) }}</p></article>
