@@ -140,6 +140,10 @@ def _tables(db):
     )""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS hq_pending_booking_cancel
         ON hq_portal_booking_cancel_requests(request_id) WHERE decision IS NULL""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_portal_offer_releases (
+        request_id TEXT PRIMARY KEY REFERENCES hq_portal_availability_requests(id),
+        offer_revision INTEGER NOT NULL, reason TEXT NOT NULL, released_at TEXT NOT NULL
+    )""")
 
 
 def submit_availability_request(customer_id, work_id, day, hour, note, operation_id):
@@ -224,10 +228,12 @@ def customer_availability_snapshot(customer_id):
             b.status AS booking_status,b.duration_hours,b.confirmed_at,b.cancelled_at,
             b.revision AS booking_revision,b.confirmation_note,b.cancel_reason,
             cr.operation_id AS cancellation_id,cr.reason AS cancellation_reason,
-            cr.decision AS cancellation_decision,cr.decision_note AS cancellation_note
+            cr.decision AS cancellation_decision,cr.decision_note AS cancellation_note,
+            rel.reason AS offer_release_reason,rel.released_at AS offer_released_at
             FROM hq_portal_availability_requests a
             LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
             LEFT JOIN hq_portal_booking_confirmations b ON b.request_id=a.id
+            LEFT JOIN hq_portal_offer_releases rel ON rel.request_id=a.id
             LEFT JOIN hq_portal_booking_cancel_requests cr ON cr.rowid=(
                 SELECT MAX(cr2.rowid) FROM hq_portal_booking_cancel_requests cr2 WHERE cr2.request_id=a.id)
             JOIN hq_work_records w ON w.id=a.work_id AND w.customer_id=a.customer_id
@@ -250,10 +256,12 @@ def owner_availability_snapshot():
             b.revision AS booking_revision,b.confirmation_note,b.cancel_reason,
             cr.operation_id AS cancellation_id,cr.reason AS cancellation_reason,
             cr.decision AS cancellation_decision,cr.decision_note AS cancellation_note,
+            rel.reason AS offer_release_reason,rel.released_at AS offer_released_at,
             ce.checked_at AS primary_calendar_checked_at
             FROM hq_portal_availability_requests a
             LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
             LEFT JOIN hq_portal_booking_confirmations b ON b.request_id=a.id
+            LEFT JOIN hq_portal_offer_releases rel ON rel.request_id=a.id
             LEFT JOIN hq_portal_booking_cancel_requests cr ON cr.rowid=(
                 SELECT MAX(cr2.rowid) FROM hq_portal_booking_cancel_requests cr2 WHERE cr2.request_id=a.id)
             LEFT JOIN hq_portal_booking_calendar_evidence ce ON ce.request_id=a.id
@@ -313,6 +321,46 @@ def owner_decide_availability(ref, expected_revision, decision, day="", hour="",
         db.execute("""INSERT INTO hq_portal_availability_events
             (request_id,revision,actor,action,occurred_at)
             VALUES (?,?,'owner',?,?)""",(ref,expected_revision+1,decision,now))
+
+
+def release_accepted_offer(ref, expected_revision, reason):
+    """Close an accepted but never confirmed offer without erasing either decision."""
+    _id(ref)
+    reason = _note(reason)
+    if not reason:
+        raise ValueError("Enter a customer-safe reason for releasing the offer")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT a.status,a.revision,r.offer_revision,r.decision
+            FROM hq_portal_availability_requests a
+            LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
+            WHERE a.id=?""",(ref,)).fetchone()
+        if row is None:
+            raise LookupError("Availability request not found")
+        if db.execute("SELECT 1 FROM hq_portal_booking_confirmations WHERE request_id=?",(ref,)).fetchone():
+            raise ValueError("A booking decision already exists; use the booking workflow")
+        prior = db.execute("SELECT * FROM hq_portal_offer_releases WHERE request_id=?",(ref,)).fetchone()
+        if prior:
+            if (prior["offer_revision"],prior["reason"]) == (expected_revision,reason):
+                return
+            raise ValueError("Offer already released; reload")
+        if (row["status"]!="offered" or row["revision"]!=expected_revision
+                or row["offer_revision"]!=expected_revision or row["decision"]!="accepted"):
+            raise ValueError("Only a current accepted, unconfirmed offer can be released")
+        now = _now()
+        changed = db.execute("""UPDATE hq_portal_availability_requests
+            SET status='declined',revision=revision+1,updated_at=?
+            WHERE id=? AND revision=? AND status='offered'""",(now,ref,expected_revision))
+        if changed.rowcount != 1:
+            raise ValueError("Offer changed; reload")
+        db.execute("""INSERT INTO hq_portal_offer_releases
+            (request_id,offer_revision,reason,released_at) VALUES (?,?,?,?)""",(ref,expected_revision,reason,now))
+        db.execute("""INSERT INTO hq_portal_availability_events
+            (request_id,revision,actor,action,occurred_at)
+            VALUES (?,?,'owner','declined',?)""",(ref,expected_revision+1,now))
 
 
 def respond_to_tentative_offer(customer_id, ref, expected_revision, decision):
@@ -722,6 +770,9 @@ def owner_availability():
                 evidence = _google_calendar_preflight(ref, revision, duration)
                 confirm_accepted_offer(ref, revision, duration, attested,
                                        request.form.get("message",""), evidence)
+            elif decision=="release_offer":
+                release_accepted_offer(request.form.get("request_id",""),
+                    _revision(request.form.get("revision","")),request.form.get("release_reason",""))
             elif decision in ("accept_cancellation","decline_cancellation"):
                 review_booking_cancellation(request.form.get("request_id",""),
                     request.form.get("cancellation_id",""),_revision(request.form.get("booking_revision","")),
