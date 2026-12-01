@@ -4,9 +4,10 @@
 <p>Private requests for your verified HQ customer account only. Owner-reviewed quotes are not confirmed jobs, bookings, invoices or payments.</p>
 {% if request.args.get('saved') %}<p role="status">Request saved. Tommy Tints must review it before confirming any price or booking.</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if request.args.get('withdrawn') %}<p role="status">Enquiry withdrawn. No job, appointment or payment has been changed.</p>{% endif %}
 {% if request.args.get('responded') %}<p role="status">Quote response saved. No job, appointment or payment has been confirmed.</p>{% endif %}
 {% for e in enquiries %}<article>
-<h2>{{ e.status|title }} · {{ e.created_at[:10] }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration or 'Registration not recorded' }}</p>
+<h2>{{ 'Withdrawn by you' if e.customer_withdrawn else e.status|title }} · {{ e.created_at[:10] }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration or 'Registration not recorded' }}</p>
 <p>Reference <code>{{ e.id }}</code> · {{ e.requested_tier|title }} requested (not verified)</p>
 <ul>{% for s in e.services %}<li>{{ s }}</li>{% endfor %}</ul>
 {% if e.status == 'quoted' and e.approved_total_pence is not none %}
@@ -18,7 +19,10 @@
 <p>Accept to tell Tommy Tints you wish to proceed at this reviewed price, or decline if you do not. The owner must separately confirm the work and any appointment. No payment is taken.</p>
 <button name="decision" value="accepted" type="submit">Accept reviewed quote</button> <button name="decision" value="declined" type="submit">Decline reviewed quote</button></form>
 {% else %}<p>No online response recorded for this enquiry. Contact Tommy Tints to review the current native quote.</p>{% endif %}
-{% else %}<p>Price requires owner review. No payment has been taken.</p>{% endif %}
+{% elif e.customer_withdrawn %}<p>This enquiry was withdrawn at your request. The original record is retained; submit a new enquiry if you change your mind.</p>{% elif e.status in ('closed','declined') %}<p>This enquiry is closed. No payment has been taken here.</p>{% else %}<p>Price requires owner review. No payment has been taken.</p>{% endif %}
+{% if e.status in ('submitted','reviewing') and not e.already_linked %}
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="withdraw_pending"><input type="hidden" name="request_id" value="{{ e.id }}"><input type="hidden" name="revision" value="{{ e.revision }}">
+<label><input type="checkbox" name="confirm_withdraw" value="yes" required> I confirm I no longer need this pending enquiry.</label><p>This closes the enquiry, not an existing job or booking.</p><button type="submit">Withdraw pending enquiry</button></form>{% endif %}
 {% if e.native_publication %}{% set p=e.native_publication %}
 <h3>Published native quotation{% if not p.current %} (historical revision){% endif %}</h3>
 <p>Published total £{{ '%.2f'|format(p.price_pence/100) }} · Planned deposit £{{ '%.2f'|format(p.deposit_pence/100) }} (not paid)</p>
