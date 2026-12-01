@@ -482,3 +482,52 @@ class RefundServiceAttributionTests(unittest.TestCase):
                 self.assertEqual(summary()["stale"],1)
                 self.assertEqual(summary()["unmatched"],2600)
                 self.assertEqual(db.execute("SELECT SUM(amount) FROM finance_transactions").fetchone()[0],-100)
+
+
+class SettlementServiceAttributionTests(unittest.TestCase):
+    def test_current_members_gross_conserved_and_stale_overlap_withheld(self):
+        import json
+        from unittest.mock import patch
+        from hq_receipt_service_attribution import settlement_service_period
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        # Minimal isolated schema for the query; retained provider member
+        # validation is covered by existing Square evidence tests.
+        db.executescript("""
+            CREATE TABLE hq_square_settlement_reviews(id INTEGER,state TEXT,manifest TEXT,evidence TEXT);
+            CREATE TABLE hq_square_batch_reviews(id INTEGER,state TEXT,manifest TEXT,evidence TEXT);
+            CREATE TABLE hq_receivable_allocations(id TEXT,invoice_id TEXT);
+            CREATE TABLE hq_receivables(id TEXT,work_id TEXT,customer_id TEXT);
+            CREATE TABLE hq_work_records(id TEXT,customer_id TEXT,kind TEXT,service TEXT);
+            INSERT INTO hq_receivable_allocations VALUES('a','i'),('b','j');
+            INSERT INTO hq_receivables VALUES('i','w','c'),('j','x','c');
+            INSERT INTO hq_work_records VALUES('w','c','job','Tinting'),('x','c','job','Bodywork');
+        """)
+        a=dict(allocation_id="a",payment_id="pa",gross=500,allocation_revision=1)
+        b=dict(allocation_id="b",payment_id="pb",gross=300,allocation_revision=1)
+        def put(table, ref, data):
+            db.execute("INSERT INTO "+table+" VALUES(?,'proposed','manifest',?)",
+                       (ref,json.dumps(dict(data,source_date="2026-11-01"))))
+        def match(kind,ref,gross):
+            return (dict(evidence=dict(proposal_kind=kind,proposal_id=ref,
+                         proposal_manifest="manifest",source="source")),
+                    dict(gross=gross,fee=10,net=gross-10))
+        put("hq_square_batch_reviews",1,dict(members=[a,b]))
+        put("hq_square_settlement_reviews",2,a)
+        batch=match("Square combined payout",1,800)
+        single=match("Square payment",2,500)
+        dna=match("DNA payout",3,200)
+        with patch("hq_settlement_review.payment_member",side_effect=lambda db,ref,entry: {"a":a,"b":b}[ref]):
+            result=settlement_service_period(db,[batch,dna])
+            self.assertEqual(result,dict(gross=1000,attributed=800,without_job=0,unmatched=200,
+                groups=[("Tinting",500),("Bodywork",300)],bank_verified=False))
+            self.assertEqual(settlement_service_period(db,[single])["attributed"],500)
+            self.assertEqual(settlement_service_period(db,[batch,single])["unmatched"],1300)
+            db.execute("UPDATE hq_work_records SET customer_id='wrong' WHERE id='x'")
+            self.assertEqual(settlement_service_period(db,[batch])["without_job"],300)
+            self.assertEqual(settlement_service_period(db,[match("Square combined payout",1,801)])["unmatched"],801)
+        with patch("hq_settlement_review.payment_member",side_effect=lambda db,ref,entry:
+                   dict(a,allocation_revision=2) if ref=="a" else b):
+            self.assertEqual(settlement_service_period(db,[batch])["unmatched"],800)
+        self.assertIsNone(settlement_service_period(db,[])["gross"])

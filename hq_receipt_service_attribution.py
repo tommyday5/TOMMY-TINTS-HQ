@@ -112,3 +112,80 @@ def refund_period(db, ledger):
                 unmatched=total-matched if movements else None,
                 groups=sorted(groups.items(), key=lambda item: (-item[1], item[0])),
                 matched_count=len(seen), count=len(movements), stale=stale, bank_verified=False)
+
+
+def settlement_service_period(db, matches):
+    """Separate gross payout evidence by service, never extra cash or sales.
+
+    Matches already passed retained statement, proposal and native deposit
+    comparison. Revalidate Square member observations and allocation revisions.
+    DNA without invoice members, stale members and overlapping payments remain
+    unattributed. No fee is prorated across services.
+    """
+    import json
+    from collections import Counter
+    from hq_settlement_review import payment_member
+
+    total = sum(amounts["gross"] for _, amounts in matches)
+    candidates = []
+    allocation_counts, payment_counts = Counter(), Counter()
+    for preview, amounts in matches:
+        evidence = preview["evidence"]
+        kind = evidence["proposal_kind"]
+        table = {"Square payment": "hq_square_settlement_reviews",
+                 "Square combined payout": "hq_square_batch_reviews"}.get(kind)
+        if not table:
+            continue
+        try:
+            row = db.execute(f"SELECT * FROM {table} WHERE id=? AND state='proposed' AND manifest=?",
+                             (evidence["proposal_id"], evidence["proposal_manifest"])).fetchone()
+            if not row:
+                raise ValueError("Missing proposal.")
+            data = json.loads(row["evidence"])
+            members = data["members"] if kind == "Square combined payout" else [data]
+            if not members or len(members) > 20:
+                raise ValueError("Missing or oversized membership.")
+            current = []
+            for member in members:
+                actual = payment_member(db, member["allocation_id"],
+                                        {"ref": evidence["source"], "day": data["source_date"]})
+                if any(member.get(key) != value for key, value in actual.items()):
+                    raise ValueError("Retained payment member changed.")
+                if type(actual["gross"]) is not int or actual["gross"] <= 0:
+                    raise ValueError("Invalid member amount.")
+                current.append(actual)
+            if (sum(m["gross"] for m in current) != amounts["gross"]
+                    or len({m["allocation_id"] for m in current}) != len(current)
+                    or len({m["payment_id"] for m in current}) != len(current)):
+                raise ValueError("Payout membership does not conserve gross.")
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+        allocation_counts.update(m["allocation_id"] for m in current)
+        payment_counts.update(m["payment_id"] for m in current)
+        candidates.append(current)
+    groups = defaultdict(int)
+    missing_job = matched = 0
+    for members in candidates:
+        if any(allocation_counts[m["allocation_id"]] != 1
+               or payment_counts[m["payment_id"]] != 1 for m in members):
+            continue
+        for member in members:
+            amount = member["gross"]
+            matched += amount
+            job = db.execute("""SELECT w.service FROM hq_receivable_allocations a
+                JOIN hq_receivables r ON a.invoice_id=r.id
+                JOIN hq_work_records w ON w.id=r.work_id AND w.customer_id=r.customer_id
+                AND w.kind='job' WHERE a.id=?""", (member["allocation_id"],)).fetchone()
+            service = job["service"].strip() if job and isinstance(job["service"], str) else ""
+            if service:
+                groups[service] += amount
+            else:
+                missing_job += amount
+    attributed = sum(groups.values())
+    if attributed + missing_job != matched or matched > total:
+        raise ValueError("Settlement service totals inconsistent.")
+    return dict(gross=total if matches else None, attributed=attributed if matches else None,
+                without_job=missing_job if matches else None,
+                unmatched=total-matched if matches else None,
+                groups=sorted(groups.items(), key=lambda item: (-item[1], item[0])),
+                bank_verified=False)
