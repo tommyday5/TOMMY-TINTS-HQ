@@ -123,6 +123,33 @@ def save(db, batch, source, ref, approval, op, actor):
         (batch,source,ref,json.dumps(proposal,sort_keys=True),op,actor,datetime.now(timezone.utc).isoformat()))
 
 
+def distinct_movement_proof(db, review, event):
+    """Allow equal amounts only when every existing candidate is already
+    accounted for by a different, current movement in this exact statement.
+    None means unresolved ambiguity; an empty list means no duplicates.
+    """
+    by_source = {e["evidence_id"]: e for e in review["events"]}
+    links = {r["native_id"]: r for r in active(db)}
+    proof = []
+    matches = db.execute("SELECT id FROM finance_transactions WHERE day=? AND amount=? ORDER BY id",
+                         (uk_day(event), event["amount_pence"])).fetchall()
+    for match in matches:
+        ref = match["id"]
+        link = links.get(ref)
+        if not link or link["batch"] != review["statement"]["id"] or link["source"] == event["evidence_id"]:
+            return None
+        other = by_source.get(link["source"])
+        if not other:
+            return None
+        try:
+            if evidence(review, other, native(db, ref)) != json.loads(link["evidence"])["data"]:
+                return None
+        except (ValueError, TypeError, KeyError):
+            return None
+        proof.append(dict(native_id=ref, source=link["source"], comparison_id=link["id"]))
+    return proof
+
+
 def creation_available(db, review, event):
     from hq_supplier_statement_links import reserved
     source = event["evidence_id"]
@@ -131,9 +158,8 @@ def creation_available(db, review, event):
     if latest(db, source) or reserved(db, source=source) or db.execute(
             "SELECT 1 FROM finance_statement_native_origins WHERE source=?", (source,)).fetchone():
         return False
-    # Deliberately conservative, including archived and other-account records.
-    return not db.execute("SELECT 1 FROM finance_transactions WHERE day=? AND amount=? LIMIT 1",
-                          (uk_day(event), event["amount_pence"])).fetchone()
+    # Archived, unlinked, stale and other-account candidates still block.
+    return distinct_movement_proof(db, review, event) is not None
 
 
 def creation_preview(db, batch, source, description, category="unclassified"):
@@ -160,6 +186,11 @@ def creation_preview(db, batch, source, description, category="unclassified"):
                 account=review["statement"]["account_ref"], day=uk_day(event),
                 description=description, amount=event["amount_pence"],
                 category=category, reviewed=int(category != "unclassified"))
+    proof = distinct_movement_proof(db, review, event)
+    if proof is None:
+        raise ValueError("Unresolved equal-amount native movements.")
+    if proof:
+        data["distinct_movements"] = proof
     return dict(data=data, approval=digest(data))
 
 

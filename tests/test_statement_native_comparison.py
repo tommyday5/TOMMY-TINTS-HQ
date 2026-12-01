@@ -57,9 +57,9 @@ class StatementNativeTests(unittest.TestCase):
         rows,history=report(self.db,_statement_review(self.db,self.batch))
         self.assertEqual(rows[0]["origin"],ref)
         self.assertEqual(rows[0]["status"],"Owner-reviewed agreement")
-        self.assertFalse(rows[1]["can_create"])
-        with self.assertRaises(ValueError):
-            creation_preview(self.db,self.batch,self.other,"Possible duplicate")
+        self.assertTrue(rows[1]["can_create"])
+        distinct = creation_preview(self.db,self.batch,self.other,"Distinct equal movement")
+        self.assertEqual(distinct["data"]["distinct_movements"][0]["native_id"],ref)
         withdraw(self.db,self.batch,self.source,history[0]["id"],"Review again","2"*32,"owner")
         with self.assertRaises(ValueError):
             creation_preview(self.db,self.batch,self.source,"Duplicate")
@@ -69,6 +69,45 @@ class StatementNativeTests(unittest.TestCase):
             create_native(self.db,self.batch,self.source,"Synthetic fuel",p["approval"],"1"*32,"owner")
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_origins").fetchone()[0],1)
+
+    def test_distinct_equal_amount_movements_require_current_separate_evidence(self):
+        from hq_statement_native import creation_preview, create_native
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?", (self.ref,))
+        first = creation_preview(self.db, self.batch, self.source, "Synthetic first")
+        ref = create_native(self.db, self.batch, self.source, "Synthetic first",
+                            first["approval"], "4"*32, "owner")
+        second = creation_preview(self.db, self.batch, self.other, "Synthetic second")
+        self.assertEqual(len(second["data"]["distinct_movements"]), 1)
+        # An extra unlinked equal amount remains ambiguous even with a valid first link.
+        self.db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                        (self.ref,"2026-11-01","Unlinked",-2500,"fuel",1,1))
+        with self.assertRaises(ValueError):
+            create_native(self.db, self.batch, self.other, "Synthetic second",
+                          second["approval"], "5"*32, "owner")
+        self.db.execute("DELETE FROM finance_transactions WHERE id=?", (self.ref,))
+        # Stale or withdrawn comparisons must not unlock a duplicate.
+        self.db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?", (ref,))
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.other, "Synthetic second")
+        self.db.execute("UPDATE finance_transactions SET revision=1 WHERE id=?", (ref,))
+        rows, history = report(self.db, _statement_review(self.db,self.batch))
+        withdraw(self.db,self.batch,self.source,history[0]["id"],"Re-review","6"*32,"owner")
+        with self.assertRaises(ValueError):
+            creation_preview(self.db, self.batch, self.other, "Synthetic second")
+        renewed = preview(self.db,self.batch,self.source,ref)
+        save(self.db,self.batch,self.source,ref,renewed["approval"],"7"*32,"owner")
+        with self.assertRaises(ValueError):
+            create_native(self.db,self.batch,self.other,"Synthetic second",
+                          second["approval"],"5"*32,"owner")
+        second = creation_preview(self.db,self.batch,self.other,"Synthetic second")
+        other_ref = create_native(self.db,self.batch,self.other,"Synthetic second",
+                                  second["approval"],"5"*32,"owner")
+        self.assertNotEqual(ref,other_ref)
+        self.assertEqual(other_ref,create_native(self.db,self.batch,self.other,"Synthetic second",
+                                                 second["approval"],"5"*32,"owner"))
+        rows,_ = report(self.db,_statement_review(self.db,self.batch))
+        self.assertEqual([row["status"] for row in rows],["Owner-reviewed agreement"]*2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],2)
 
     def test_classification_is_explicit_and_bound_to_original_approval(self):
         from hq_statement_native import creation_preview, create_native

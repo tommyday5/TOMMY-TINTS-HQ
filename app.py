@@ -158,6 +158,9 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 <div id="sheetJobsBrowser" hidden>
 <label for="sheetJobsSearch">Find a sheet job</label><input id="sheetJobsSearch" type="search" placeholder="Reference, customer, vehicle or service">
 <label for="sheetJobsView">Show records</label><select id="sheetJobsView"><option value="rows">In sheet order</option><option value="customer">By customer name on sheet</option></select>
+<section id="sheetJobTotals" hidden aria-label="Worksheet price totals"><h3>Historical job prices</h3>
+<p id="sheetAwaitingPrices"></p><p id="sheetSelectedPrices" role="status"></p>
+<p>Open a job to include its price. Check agreed prices, deposits and later payments before using a subtotal as a balance due.</p></section>
 <p id="sheetJobsCount" role="status"></p><div id="sheetJobsResults"></div><button type="button" id="moreSheetJobs" hidden>Show more</button>
 </div><p><a id="openJobsSheet" href="https://docs.google.com/spreadsheets/d/1B0XULUDiMlVuW9u0kUOYem8WelBtOH-Xey_wWVYdb2M/edit#gid=330634230" target="_blank" rel="noopener noreferrer">Open the live Jobs sheet</a> · <a href="/hq/migration/preview">Review historical migration</a></p>
 </div><script src="/static/sheet-job-browser.js"></script></section>
