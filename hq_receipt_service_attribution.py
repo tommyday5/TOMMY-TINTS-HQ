@@ -120,11 +120,11 @@ def settlement_service_period(db, matches):
     Matches already passed retained statement, proposal and native deposit
     comparison. Revalidate Square member observations and allocation revisions.
     DNA without invoice members, stale members and overlapping payments remain
-    unattributed. No fee is prorated across services.
+    unattributed. Fees are attributed only by exact evidence, never prorated.
     """
     import json
     from collections import Counter
-    from hq_settlement_review import payment_member
+    from hq_settlement_review import payment_member, provider_fee_comparison
 
     total = sum(amounts["gross"] for _, amounts in matches)
     candidates = []
@@ -162,13 +162,16 @@ def settlement_service_period(db, matches):
             continue
         allocation_counts.update(m["allocation_id"] for m in current)
         payment_counts.update(m["payment_id"] for m in current)
-        candidates.append(current)
+        candidates.append((current, data, amounts["fee"]))
     groups = defaultdict(int)
+    fee_groups = defaultdict(int)
+    total_fees = sum(amounts["fee"] for _, amounts in matches)
     missing_job = matched = 0
-    for members in candidates:
+    for members, data, documented_fee in candidates:
         if any(allocation_counts[m["allocation_id"]] != 1
                or payment_counts[m["payment_id"]] != 1 for m in members):
             continue
+        services = {}
         for member in members:
             amount = member["gross"]
             matched += amount
@@ -177,14 +180,39 @@ def settlement_service_period(db, matches):
                 JOIN hq_work_records w ON w.id=r.work_id AND w.customer_id=r.customer_id
                 AND w.kind='job' WHERE a.id=?""", (member["allocation_id"],)).fetchone()
             service = job["service"].strip() if job and isinstance(job["service"], str) else ""
+            services[member["allocation_id"]] = service
             if service:
                 groups[service] += amount
             else:
                 missing_job += amount
+        # A payout whose entire current membership belongs to one service
+        # needs no proration. Mixed-service payouts use only exact, current
+        # per-payment fee reviews retained in the proposal.
+        distinct = set(services.values())
+        if len(distinct) == 1 and "" not in distinct:
+            fee_groups[next(iter(distinct))] += documented_fee
+        elif data.get("provider_fees") is not None:
+            try:
+                comparison = provider_fee_comparison(db, members, documented_fee)
+                if comparison != data["provider_fees"]:
+                    raise ValueError("Retained provider fee review changed.")
+            except (ValueError, TypeError, KeyError, OverflowError):
+                continue
+            for fee in comparison["known"]:
+                service = services.get(fee["allocation_id"])
+                if service:
+                    fee_groups[service] += fee["fee_pence"]
     attributed = sum(groups.values())
     if attributed + missing_job != matched or matched > total:
         raise ValueError("Settlement service totals inconsistent.")
+    attributed_fees = sum(fee_groups.values())
+    if not 0 <= attributed_fees <= total_fees:
+        raise ValueError("Settlement fee attribution totals inconsistent.")
     return dict(gross=total if matches else None, attributed=attributed if matches else None,
+                withheld_fees=total_fees if matches else None,
+                attributed_fees=attributed_fees if matches else None,
+                unattributed_fees=total_fees-attributed_fees if matches else None,
+                fee_groups=sorted(fee_groups.items(), key=lambda item: (-item[1], item[0])),
                 without_job=missing_job if matches else None,
                 unmatched=total-matched if matches else None,
                 groups=sorted(groups.items(), key=lambda item: (-item[1], item[0])),
