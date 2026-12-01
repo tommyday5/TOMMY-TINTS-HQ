@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Expense category rules · Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head><body><main>
+<header><a href="/hq/finance/command">Finance Command Centre</a> · <a href="/hq/finance/monzo-classifications">Monzo review</a></header>
+<h1>Expense category rules</h1><p>Save reusable owner review guidance for an exact merchant name or native transaction description. Case and whitespace are ignored. Hints apply only to outgoing transactions; they never classify, allocate, verify or change a payment. Mixed-use merchants and financing purchases should use Review only and require the actual receipt.</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<p><a href="/hq/finance/category-rules">Create another rule</a></p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ rule_id }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="revision" value="{{ rule.revision or 0 }}">
+<label>Exact merchant name or transaction description<input name="description" maxlength="160" required value="{{ rule.description or '' }}"></label>
+<label>Suggested expense category<select name="category">{% for category in choices %}<option value="{{ category }}"{% if rule.category==category %} selected{% endif %}>{{ category|replace('_',' ') }}</option>{% endfor %}</select></label>
+<label>Review guidance / evidence required<textarea name="guidance" maxlength="500" required>{{ rule.guidance or '' }}</textarea></label>
+{% if rule %}<label><input type="checkbox" name="archived" value="yes"{% if rule.archived %} checked{% endif %}> Archive rule (remove hint, retain history)</label>{% endif %}
+<label><input type="checkbox" name="confirm" value="yes" required> Confirm saving review guidance only.</label><button>Save rule</button></form>
+<h2>Saved rules</h2>{% for item in rows %}<article><h3><a href="/hq/finance/category-rules?id={{ item.rule_id }}">{{ item.description }}</a></h3><p>{{ item.category|replace('_',' ') }} · {{ 'Archived' if item.archived else 'Active' }}</p><p>{{ item.guidance }}</p></article>{% else %}<p>No rules saved yet. No workbook rules imported.</p>{% endfor %}
+{% if history %}<h2>Retained history</h2>{% for item in history %}<article><p>Revision {{ item.revision }} · {{ item.created }}</p><p>{{ item.description }} · {{ item.category|replace('_',' ') }} · {{ 'Archived' if item.archived else 'Active' }}</p><p>{{ item.guidance }}</p></article>{% endfor %}{% endif %}
+</main></body></html>
