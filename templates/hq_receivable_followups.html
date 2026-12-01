@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Private invoice follow-ups · Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head>
+<body><main><header><img src="/static/company-logo-header.webp" alt="Tommy Tints"><a href="/hq/finance/receivables">Customer invoices</a></header>
+<h1>Private invoice follow-ups</h1>
+<p>Plan your own review or record its outcome. This does not send a reminder, establish an outstanding balance, change an invoice or confirm payment. Review the original invoice and payment evidence before contacting anyone.</p>
+{% if invoice is defined %}
+<p><a href="/hq/finance/receivable-followups">Back to follow-up queue</a></p>
+<h2>{{ invoice.invoice_ref }} · {{ invoice.customer_name }}</h2>
+<p>Invoice status: {{ invoice.status }}{% if invoice.archived %} · Archived{% endif %}. Closing this plan does not close the invoice.</p>
+{% if invoice.status in ('issued','disputed') or history %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="operation_id" value="{{ operation_id }}">
+<input type="hidden" name="revision" value="{{ current.get('revision',0) }}">
+<input type="hidden" name="invoice_revision" value="{{ invoice.revision }}">
+<label>Next internal review date<input type="date" name="next_on" value="{{ current.get('next_on','') }}" {% if invoice.status not in ('issued','disputed') %}disabled{% endif %}></label>
+<label>Planned action<input name="action" maxlength="250" value="{{ current.get('action','') }}" {% if invoice.status not in ('issued','disputed') %}disabled{% endif %}></label>
+<label>Private reason or outcome (required)<textarea name="note" maxlength="500" rows="4" required></textarea></label>
+<p>To clear an existing plan, leave both date and planned action blank and record the reason. Earlier plans and outcomes remain in history.</p>
+<label><input type="checkbox" name="confirm" value="yes" required> Confirm this private record only; no message or payment.</label>
+<button type="submit">Save follow-up record</button>
+</form>
+{% endif %}
+<h2>Retained history</h2>
+{% for item in history %}<article><p>Revision {{ item.revision }} · {{ item.occurred_at }}</p><p>{{ item.next_on or 'Plan cleared' }} · {{ item.action }}</p><p>{{ item.note }}</p></article>{% else %}<p>No saved follow-up history.</p>{% endfor %}
+{% else %}
+<p>Planned dates first. All issued/disputed invoices and invoices with past follow-up history are retained, including archived records. A date is an internal reminder, not a legal deadline. No notification is scheduled.</p>
+{% for row in rows %}<article><h2><a href="/hq/finance/receivable-followups/{{ row.id }}">{{ row.invoice_ref }} · {{ row.customer_name }}</a></h2>
+<p>{{ row.status }}{% if row.archived %} · Archived{% endif %} · Invoice due date {{ row.due_date }}</p>
+{% if row.next_on %}<p>Next review {{ row.next_on }} · {% if row.next_on < today %}Review date passed{% elif row.next_on == today %}Review today{% else %}Upcoming{% endif %}</p><p>{{ row.action }}</p>{% else %}<p>No active follow-up plan.</p>{% endif %}
+</article>{% else %}<p>No eligible invoices or retained follow-up plans.</p>{% endfor %}
+{% endif %}
+</main></body></html>
