@@ -152,6 +152,29 @@ def report(db,bill_id):
         result.append(dict(row=dict(row),data=data,current=current))
     return result
 
+def review_candidates(db, bill_id, allocations):
+    """Find eligible retained evidence; never choose or approve a candidate."""
+    result = {}
+    for allocation in allocations:
+        ident = allocation["id"]
+        matches = []
+        # The same authoritative preview validates each candidate, including
+        # current account, comparison, expense direction and cross-ledger reservations.
+        for row in db.execute("""SELECT id FROM finance_transactions
+            WHERE day=? AND amount=? ORDER BY id""",
+            (allocation["paid_on"], -allocation["amount"])).fetchall():
+            try:
+                data = preview(db, bill_id, ident, row["id"], "Candidate only")["data"]
+            except (ValueError, TypeError, KeyError):
+                continue
+            record = data["record"]
+            matches.append(dict(id=record["id"], description=record["description"],
+                                category=record["category"], account=record["account_assignment"]["account_ref"],
+                                source=data["source"]))
+        result[ident] = matches
+    return result
+
+
 def register(bp):
     @bp.route("/hq/finance/bills/<bill_id>/statement-links",methods=["GET","POST"])
     @required
@@ -194,11 +217,12 @@ def register(bp):
                         error="Link not saved. Review exact allocation, expense movement, account and retained evidence."
                         status=409
                 allocations=db.execute("SELECT * FROM hq_bill_allocations WHERE bill_id=? AND reversed_at IS NULL ORDER BY paid_on,id",(bill_id,)).fetchall()
+                candidates=review_candidates(db,bill_id,allocations)
                 links=report(db,bill_id)
                 history=[dict(l) for l in db.execute("""SELECT l.* FROM hq_supplier_statement_links l
                     JOIN hq_bill_allocations a ON a.id=l.allocation WHERE a.bill_id=? ORDER BY l.id DESC""",(bill_id,))]
         except (sqlite3.Error,OSError):
             abort(503)
         return render_template("hq_supplier_statement_links.html",bill=bill,allocations=allocations,
-                               links=links,history=history,proposal=p,error=error,
+                               links=links,history=history,proposal=p,error=error,candidates=candidates,
                                csrf=session.get("csrf",""),new_id=lambda: secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
