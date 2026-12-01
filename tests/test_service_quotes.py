@@ -177,6 +177,64 @@ class ServiceQuoteTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
 
 
+    def test_customer_withdrawal_is_scoped_revisioned_and_final(self):
+        csrf = self.login_customer(self.customer_client, self.customer_a)
+        other_csrf = self.login_customer(self.other_client, self.customer_b)
+        self.login_owner()
+        path = "/customer/service-enquiries"
+        ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                               "retail", [SERVICE], "Original pending enquiry")
+        form = {"csrf": csrf, "action": "withdraw_pending", "request_id": ident,
+                "revision": "0", "confirm_withdraw": "yes"}
+        self.assertIn(b"Withdraw pending enquiry", self.customer_client.get(path).data)
+        self.assertEqual(app.test_client().post(path, data=form).status_code, 302)
+        self.assertEqual(self.customer_client.post(path, data={**form, "csrf": "wrong"}).status_code, 403)
+        self.assertEqual(self.other_client.post(path, data={**form, "csrf": other_csrf}).status_code, 404)
+        self.assertEqual(self.customer_client.post(path, data={**form, "confirm_withdraw": ""}).status_code, 409)
+        review_request(ident, 0, "reviewing", "", "Review in progress")
+        self.assertEqual(self.customer_client.post(path, data=form).status_code, 409)
+        form["revision"] = "1"
+        with self.customer_client.session_transaction() as sess:
+            sid = sess["customer_portal_sid"]
+        # Revocation between route authentication and transaction must fail closed.
+        with connect() as db:
+            from hq_customer_portal import _digest
+            db.execute("UPDATE hq_customer_portal_sessions SET revoked_at=1 WHERE sid_hash=?",
+                       (_digest(sid),))
+        with patch("hq_service_quotes.active_customer", return_value=self.customer_a):
+            self.assertEqual(self.customer_client.post(path, data=form).status_code, 404)
+        form["csrf"] = self.login_customer(self.customer_client, self.customer_a)
+        self.assertEqual(self.customer_client.post(path, data=form).status_code, 303)
+        self.assertEqual(self.customer_client.post(path, data=form).status_code, 303)
+        self.assertEqual(self.customer_client.post(path, data={**form,"revision":"2"}).status_code, 409)
+        own = self.customer_client.get(path)
+        self.assertIn(b"Withdrawn by you", own.data)
+        self.assertNotIn(b"Withdraw pending enquiry", own.data)
+        self.assertNotIn(ident.encode(), self.other_client.get(path).data)
+        owner = self.owner_client.get("/hq/service-enquiries")
+        self.assertIn(b"Withdrawn by customer", owner.data)
+        self.assertNotIn(b"Save owner review", owner.data)
+        self.assertNotIn(b"Create linked native HQ quote", owner.data)
+        with self.assertRaisesRegex(ValueError, "Final requests"):
+            review_request(ident, 2, "quoted", "150.00", "Cannot reopen")
+        with self.assertRaises(ValueError):
+            convert_approved_service_quote(ident, 2, "retail")
+        with connect() as db:
+            row = db.execute("SELECT status,revision,notes,public_note FROM hq_service_quote_requests WHERE id=?",
+                             (ident,)).fetchone()
+            self.assertEqual(tuple(row), ("closed", 2, "Original pending enquiry", "Review in progress"))
+            events = db.execute("SELECT action,revision FROM hq_service_quote_audit WHERE request_id=? ORDER BY revision",
+                                (ident,)).fetchall()
+            self.assertEqual([tuple(e) for e in events],
+                             [("submitted",0),("reviewing",1),("customer_withdrawn",2)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+        # Once quoted, a customer must use the existing accept/decline route.
+        quoted = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,
+                                "retail", [SERVICE], "")
+        review_request(quoted, 0, "quoted", "120.00", "Reviewed")
+        self.assertEqual(self.customer_client.post(path, data={**form,"request_id":quoted}).status_code, 409)
+        self.assertIn(b"Decline reviewed quote", self.customer_client.get(path).data)
+
     def test_owner_explicit_conversion_to_native_quote_and_customer_approval_status(self):
         save_service_price("Bodywork & Paint", "270.00", "", "", True, 0)
         ident = create_request(self.customer_a, uuid.uuid4().hex, self.vehicle_a,

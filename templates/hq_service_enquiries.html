@@ -5,10 +5,11 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Owner review saved and audited.</p>{% endif %}
 {% for e in enquiries %}<article>
-<h2>{{ e.customer_name }} · {{ e.status|title }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration }}</p>
+<h2>{{ e.customer_name }} · {{ 'Withdrawn by customer' if e.customer_withdrawn else e.status|title }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration }}</p>
 <p>Request <code>{{ e.id }}</code> · customer <code>{{ e.customer_id }}</code> · vehicle <code>{{ e.vehicle_id }}</code> · requested {{ e.requested_tier|title }} · {{ e.created_at }}</p>
 <ul>{% for service in e.services %}<li>{{ service }} — {{ '£%.2f'|format(e.owner_prices[service]/100) if e.owner_prices[service] is not none else 'Private tier price unknown' }}</li>{% endfor %}</ul>
 <p>Customer notes: {{ e.notes or '(none)' }}</p>
+{% if e.customer_withdrawn %}<p role="status">Customer withdrew this pending enquiry before quote approval. Original request and audit retained. Do not create work from this enquiry.</p>{% endif %}
 {% if e.approved_total_pence is not none %}<p>Approved quote £{{ '%.2f'|format(e.approved_total_pence/100) }}</p>{% endif %}
 {% if e.customer_decision %}<p><strong>Customer response to reviewed quote: {{ e.customer_decision|title }}</strong> · {{ e.response_at }} · revision {{ e.revision }}. Not acceptance of later changes to the linked quote.</p>{% elif e.status == 'quoted' %}<p>No online customer acceptance recorded for this quote revision. Confirm any agreement separately before approving a job.</p>{% endif %}
 {% if e.prior_response_count %}<p>{{ e.prior_response_count }} previous quote response(s) retained in the audit; not applicable to current terms.</p>{% endif %}
