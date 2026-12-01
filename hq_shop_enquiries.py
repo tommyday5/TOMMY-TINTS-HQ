@@ -17,7 +17,7 @@ from flask import Blueprint, abort, current_app, jsonify, redirect, render_templ
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_core_records import _schema
-from hq_customer_portal import active_customer
+from hq_customer_portal import active_customer, _digest as portal_digest, _now as portal_now
 from hq_commerce import basket_quote
 
 shop_enquiries = Blueprint("shop_enquiries", __name__)
@@ -176,18 +176,64 @@ def owner_review(enquiry_id, revision, status, approved_pounds, public_note, act
         return revision + 1
 
 
+def respond_to_shop_quote(customer_id, enquiry_id, revision, decision, sid):
+    """Record interest in the exact reviewed shop quote, not an order or payment."""
+    _hex(customer_id, "customer")
+    _hex(enquiry_id, "enquiry")
+    if type(revision) is not int or not 0 <= revision <= 100000000:
+        raise ValueError("Invalid quote revision")
+    if decision not in ("accepted", "declined"):
+        raise ValueError("Choose accept or decline")
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}", sid):
+        raise LookupError("Customer session not found")
+    with _database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("""SELECT 1 FROM hq_customer_portal_sessions
+            WHERE sid_hash=? AND customer_id=? AND revoked_at IS NULL AND expires_at>?""",
+            (portal_digest(sid), customer_id, portal_now())).fetchone():
+            raise LookupError("Customer session not found")
+        row = db.execute("""SELECT status,revision,approved_total_pence FROM hq_shop_enquiries
+            WHERE id=? AND customer_id=?""", (enquiry_id, customer_id)).fetchone()
+        if not row:
+            raise LookupError("Basket enquiry not found")
+        if row["status"] != "quoted" or row["revision"] != revision or row["approved_total_pence"] is None:
+            raise ValueError("Quote changed; reload before responding")
+        action = "customer_" + decision
+        prior = db.execute("""SELECT action FROM hq_shop_enquiry_audit
+            WHERE enquiry_id=? AND revision=? AND actor=?
+            AND action IN ('customer_accepted','customer_declined')""",
+            (enquiry_id, revision, customer_id)).fetchall()
+        if prior:
+            if len(prior) == 1 and prior[0]["action"] == action:
+                return
+            raise ValueError("Response already recorded; contact Tommy Tints to change it")
+        db.execute("INSERT INTO hq_shop_enquiry_audit VALUES (?,?,?,?,?,?)",
+                   (uuid.uuid4().hex, enquiry_id, revision, action, customer_id, _now()))
+
+
 def enquiries_for_customer(customer_id):
     _hex(customer_id, "customer")
     with _database() as db:
-        rows = db.execute("""SELECT id,items_json,fulfilment,indicative_total_pence,
-            status,approved_total_pence,public_note,created_at FROM hq_shop_enquiries
-            WHERE customer_id=? ORDER BY created_at DESC LIMIT 100""", (customer_id,)).fetchall()
+        rows = db.execute("""SELECT e.id,e.items_json,e.fulfilment,e.indicative_total_pence,
+            e.status,e.approved_total_pence,e.public_note,e.created_at,e.revision,
+            (SELECT a.action FROM hq_shop_enquiry_audit a WHERE a.enquiry_id=e.id
+             AND a.revision=e.revision AND a.actor=e.customer_id
+             AND a.action IN ('customer_accepted','customer_declined')) AS customer_response
+            FROM hq_shop_enquiries e
+            WHERE e.customer_id=? ORDER BY e.created_at DESC LIMIT 100""", (customer_id,)).fetchall()
         return [{**dict(row), "items": json.loads(row["items_json"])} for row in rows]
 
 
 def enquiries_for_owner():
     with _database() as db:
-        rows = db.execute("""SELECT e.*,c.name AS customer_name FROM hq_shop_enquiries e
+        rows = db.execute("""SELECT e.*,c.name AS customer_name,
+            (SELECT a.action FROM hq_shop_enquiry_audit a WHERE a.enquiry_id=e.id
+             AND a.revision=e.revision AND a.actor=e.customer_id
+             AND a.action IN ('customer_accepted','customer_declined')) AS customer_response,
+            (SELECT count(*) FROM hq_shop_enquiry_audit a WHERE a.enquiry_id=e.id
+             AND a.revision<>e.revision AND a.actor=e.customer_id
+             AND a.action IN ('customer_accepted','customer_declined')) AS previous_responses
+            FROM hq_shop_enquiries e
             JOIN hq_customers c ON c.id=e.customer_id
             ORDER BY e.created_at DESC LIMIT 100""").fetchall()
         return [{**dict(row), "items": json.loads(row["items_json"])} for row in rows]
@@ -225,14 +271,35 @@ def submit():
         abort(503)
 
 
-@shop_enquiries.get("/customer/shop/enquiries")
+@shop_enquiries.route("/customer/shop/enquiries", methods=["GET", "POST"])
 def customer_index():
     customer_id = active_customer()
     if not customer_id:
         return redirect("/customer/login")
+    error = None
     try:
+        if request.method == "POST":
+            if request.content_length is None or request.content_length > 3000:
+                abort(413)
+            if not secrets.compare_digest(request.form.get("csrf", ""),
+                                          session.get("customer_portal_csrf", "missing")):
+                abort(403)
+            revision = request.form.get("revision", "")
+            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", revision):
+                abort(400)
+            try:
+                respond_to_shop_quote(customer_id, request.form.get("enquiry_id"),
+                                      int(revision), request.form.get("decision"),
+                                      session.get("customer_portal_sid"))
+                return redirect("/customer/shop/enquiries?responded=1", code=303)
+            except LookupError:
+                abort(404)
+            except ValueError as exc:
+                error = str(exc)
         return render_template("customer_shop_enquiries.html",
-                               enquiries=enquiries_for_customer(customer_id))
+                               enquiries=enquiries_for_customer(customer_id),
+                               csrf=session.get("customer_portal_csrf"),
+                               error=error), (409 if error else 200)
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.exception("Customer basket enquiries unavailable")
         abort(503)
