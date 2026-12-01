@@ -4,7 +4,7 @@
 <style>:root{color-scheme:dark;background:#090a0f;color:#fafafa;font-family:system-ui,sans-serif}body{padding:clamp(12px,3vw,30px)}main{max-width:850px;margin:auto}a{color:#ff727c}section,article{background:#181b21;border:1px solid #41434a;border-radius:12px;padding:18px;margin:14px 0}p{line-height:1.5}input,select,button{font:inherit;padding:10px;border-radius:8px;max-width:100%}input:not([type=checkbox]),select{background:#10131a;border:1px solid #666;color:white}label{display:block;margin:10px 0}button{background:#a51c29;border:1px solid #ff727c;color:white;cursor:pointer}.warning{color:#f3d576}.error{color:#ff949b}code{overflow-wrap:anywhere}</style></head>
 <body><main>
 <p><a href="/?page=jobs">← HQ Jobs</a> · <a href="/hq/staff">Staff directory &amp; allocation</a></p>
-<h1>{% if work %}Planned job lead{% else %}Staff and work allocation{% endif %}</h1>
+<h1>{% if work %}Planned job team{% else %}Staff and work allocation{% endif %}</h1>
 <p class="warning">Private planning only. Staff are display-name records, not login accounts. Allocations do not create appointments, actual hours, wages, employment contracts, payments or customer messages.</p>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if saved %}<p role="status">Saved in HQ.</p>{% endif %}
@@ -15,13 +15,15 @@
 <p>{{ work.service }} · {{ work.status|replace('_',' ') }} · HQ <code>{{ work.id }}</code></p>
 {% set assigned = staff|selectattr('id','equalto',allocation.staff_id)|list %}
 <p>Current planned lead: {% if assigned %}{{ assigned[0].label }}{% if assigned[0].archived %} (archived; review before further work){% endif %}{% else %}Unassigned{% endif %}.</p>
+<p>Supporting staff: {% for s in staff if s.id in support %}{{ s.label }}{% if s.archived %} (archived){% endif %}{% if not loop.last %}, {% endif %}{% else %}None{% endfor %}.</p>
 {% if work.kind == 'job' and not work.archived and work.status in open_states %}
-<form method="post">{{ security('allocate',allocation.revision) }}<input type="hidden" name="work_revision" value="{{ work.revision }}">
+<form method="post">{{ security('allocate',allocation.revision) }}<input type="hidden" name="work_revision" value="{{ work.revision }}"><input type="hidden" name="team_present" value="yes">
 <label>Planned lead <select name="staff_id"><option value="">Unassigned</option>{% for s in staff if not s.archived %}<option value="{{ s.id }}"{% if allocation.staff_id==s.id %} selected{% endif %}>{{ s.label }}</option>{% endfor %}</select></label>
-{{ confirm() }}<button>Save planned lead</button></form>
+<fieldset><legend>Supporting staff (choose all that apply; exclude the lead)</legend>{% for s in staff if not s.archived %}<label><input type="checkbox" name="support_ids" value="{{ s.id }}"{% if s.id in support %} checked{% endif %}> {{ s.label }}</label>{% else %}<p>No active staff.</p>{% endfor %}</fieldset>
+{{ confirm() }}<button>Save planned team</button></form>
 {% else %}<p>Closed jobs, quotes and archived jobs are read-only here.</p>{% endif %}</section>
 <section><h2>Allocation history (latest 100)</h2>{% for h in history %}{% set person = staff|selectattr('id','equalto',h.data.staff_id)|list %}
-<p>{{ h.created_at }} · {% if person %}{{ person[0].label }} (current display name){% elif h.data.staff_id %}<code>{{ h.data.staff_id }}</code>{% else %}Unassigned{% endif %} · revision {{ h.data.revision+1 }}</p>{% else %}<p>No saved allocation changes.</p>{% endfor %}</section>
+<p>{{ h.created_at }} · {% if person %}{{ person[0].label }} (current display name){% elif h.data.staff_id %}<code>{{ h.data.staff_id }}</code>{% else %}Unassigned{% endif %}{% if h.data.support_ids is defined %} · Supporting staff: {% for sid in h.data.support_ids %}{% set member = staff|selectattr("id","equalto",sid)|list %}{{ member[0].label if member else sid }}{% if not loop.last %}, {% endif %}{% else %}None{% endfor %}{% endif %} · revision {{ h.data.revision+1 }}</p>{% else %}<p>No saved allocation changes.</p>{% endfor %}</section>
 {% else %}
 <section><h2>Add staff member</h2><form method="post">{{ security('create',0) }}<label>Display name <input name="label" maxlength="80" required></label>{{ confirm() }}<button>Add staff member</button></form></section>
 <h2>Saved staff</h2>
@@ -30,5 +32,5 @@
 <form method="post">{{ security('restore' if s.archived else 'archive',s.revision) }}<input type="hidden" name="staff_id" value="{{ s.id }}">{{ confirm() }}<button>{{ 'Restore staff member' if s.archived else 'Archive staff member' }}</button></form>
 </article>{% else %}<p>No staff entered yet.</p>{% endfor %}
 <h2>Open native jobs</h2>{% if truncated %}<p>Showing the latest 200 jobs. Open older jobs from their own job cards.</p>{% endif %}
-{% for j in jobs %}<article><h3>{{ j.make }} {{ j.model }} · {{ j.registration }}</h3><p>{{ j.service }} · {{ j.status|replace('_',' ') }}</p><p>Planned lead: {{ j.label or 'Unassigned' }}{% if j.staff_archived %} (archived; review){% endif %}</p><a href="/hq/work/{{ j.id }}/allocation">Edit planned lead</a></article>{% else %}<p>No open jobs.</p>{% endfor %}
+{% for j in jobs %}<article><h3>{{ j.make }} {{ j.model }} · {{ j.registration }}</h3><p>{{ j.service }} · {{ j.status|replace('_',' ') }}</p><p>Planned lead: {{ j.label or 'Unassigned' }}{% if j.staff_archived %} (archived; review){% endif %}</p><p>Supporting staff: {{ j.support_labels|join(", ") or "None" }}</p><a href="/hq/work/{{ j.id }}/allocation">Edit planned team</a></article>{% else %}<p>No open jobs.</p>{% endfor %}
 {% endif %}</main></body></html>

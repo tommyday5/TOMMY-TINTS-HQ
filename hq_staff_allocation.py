@@ -1,4 +1,4 @@
-"""Owner-only planned workshop lead allocation, not attendance or payroll."""
+"""Owner-only planned workshop team allocation, not attendance or payroll."""
 import hashlib
 import json
 import re
@@ -26,6 +26,10 @@ def tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS hq_staff_job_leads (
         work_id TEXT PRIMARY KEY REFERENCES hq_work_records(id),
         staff_id TEXT REFERENCES hq_staff_members(id), revision INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_staff_job_support (
+        work_id TEXT NOT NULL REFERENCES hq_work_records(id),
+        staff_id TEXT NOT NULL REFERENCES hq_staff_members(id),
+        PRIMARY KEY(work_id,staff_id))""")
 
 
 def ref(value):
@@ -53,6 +57,11 @@ def lead(db, work_id):
     return dict(row) if row else dict(work_id=work_id, staff_id=None, revision=0)
 
 
+def support_ids(db, work_id):
+    return [r[0] for r in db.execute("""SELECT staff_id FROM hq_staff_job_support
+        WHERE work_id=? ORDER BY staff_id""", (work_id,))]
+
+
 def apply(db, form, actor, work_id=None):
     """Caller holds a write transaction. Exact replay is harmless."""
     operation = ref(form.get("operation"))
@@ -68,6 +77,13 @@ def apply(db, form, actor, work_id=None):
             ref(staff)
         fields = dict(action=action, work_id=ref(work_id), staff_id=staff,
                       revision=expected, work_revision=revision(form.get("work_revision")))
+        if form.get("team_present") == "yes":
+            selected = form.getlist("support_ids")
+            if len(selected) > 20 or len(set(selected)) != len(selected):
+                raise ValueError("Choose up to 20 distinct supporting staff members")
+            fields["support_ids"] = sorted(ref(value) for value in selected)
+        elif form.get("team_present") or form.get("support_ids"):
+            raise ValueError("Reload the team form")
     else:
         if action not in ("create", "rename", "archive", "restore"):
             raise ValueError("Invalid staff action")
@@ -95,9 +111,19 @@ def apply(db, form, actor, work_id=None):
             raise ValueError("Job or allocation changed; reload before saving")
         if staff and not db.execute("SELECT 1 FROM hq_staff_members WHERE id=? AND archived=0", (staff,)).fetchone():
             raise ValueError("Choose an active staff member")
+        selected = fields.get("support_ids", support_ids(db, work_id))
+        if staff in selected:
+            raise ValueError("A planned lead cannot also be supporting staff")
+        for member in selected:
+            if not db.execute("SELECT 1 FROM hq_staff_members WHERE id=? AND archived=0", (member,)).fetchone():
+                raise ValueError("Choose active supporting staff members")
         db.execute("""INSERT INTO hq_staff_job_leads(work_id,staff_id,revision) VALUES(?,?,?)
             ON CONFLICT(work_id) DO UPDATE SET staff_id=excluded.staff_id,revision=excluded.revision""",
             (work_id, staff, expected+1))
+        if "support_ids" in fields:
+            db.execute("DELETE FROM hq_staff_job_support WHERE work_id=?", (work_id,))
+            db.executemany("INSERT INTO hq_staff_job_support VALUES(?,?)",
+                           [(work_id, member) for member in selected])
     else:
         row = db.execute("SELECT * FROM hq_staff_members WHERE id=?", (staff,)).fetchone()
         if action == "create":
@@ -119,12 +145,14 @@ def apply(db, form, actor, work_id=None):
             archived = int(action == "archive")
             if row["archived"] == archived:
                 raise ValueError("Staff status already changed; reload")
-            if archived and db.execute("""SELECT 1 FROM hq_staff_job_leads l
-                JOIN hq_work_records w ON w.id=l.work_id
+            if archived and db.execute("""SELECT 1 FROM (
+                    SELECT work_id,staff_id FROM hq_staff_job_leads
+                    UNION ALL SELECT work_id,staff_id FROM hq_staff_job_support
+                ) l JOIN hq_work_records w ON w.id=l.work_id
                 LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
                 WHERE l.staff_id=? AND w.kind='job' AND COALESCE(a.is_archived,0)=0
                 AND w.status IN ('draft','ready_for_review','approved','in_progress') LIMIT 1""",(staff,)).fetchone():
-                raise ValueError("Reassign or clear this staff member's open jobs before archiving")
+                raise ValueError("Reassign or clear this staff member's open job allocations before archiving")
             db.execute("UPDATE hq_staff_members SET archived=?,revision=revision+1 WHERE id=?", (archived,staff))
     db.execute("INSERT INTO hq_staff_events VALUES(?,?,?,?)",
                (operation,payload,actor_hash,datetime.now(timezone.utc).isoformat()))
@@ -170,6 +198,7 @@ def register(bp):
                 if work_id is not None and work is None:
                     abort(404)
                 allocation = lead(db,work_id) if work_id is not None else None
+                support = support_ids(db,work_id) if work_id is not None else []
                 jobs = []
                 if work_id is None:
                     jobs = [dict(r) for r in db.execute("""SELECT w.id,w.service,w.status,
@@ -181,6 +210,10 @@ def register(bp):
                         WHERE w.kind='job' AND COALESCE(a.is_archived,0)=0
                         AND w.status IN ('draft','ready_for_review','approved','in_progress')
                         ORDER BY w.created_at DESC,w.id LIMIT 201""")]
+                    for item in jobs[:200]:
+                        item["support_labels"] = [r[0] for r in db.execute("""SELECT s.label
+                            FROM hq_staff_job_support t JOIN hq_staff_members s ON s.id=t.staff_id
+                            WHERE t.work_id=? ORDER BY s.label_key,s.id""", (item["id"],))]
                 # Operation history is private; only allocation events for this job.
                 history = []
                 if work_id is not None:
@@ -190,7 +223,7 @@ def register(bp):
                     for item in history:
                         item["data"] = json.loads(item.pop("payload"))
                 return render_template("hq_staff_allocation.html",staff=staff,work=work,
-                    allocation=allocation,jobs=jobs[:200],truncated=len(jobs)>200,
+                    allocation=allocation,support=support,jobs=jobs[:200],truncated=len(jobs)>200,
                     history=history,open_states=OPEN,csrf=csrf,error=error,
                     saved=request.args.get("saved")=="1", operation=lambda: secrets.token_hex(16)), status, {"Cache-Control":"no-store"}
         except LookupError:
