@@ -28,6 +28,103 @@ class StatementNativeTests(unittest.TestCase):
         self.db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
                         (self.ref,"2026-11-01","Synthetic fuel",-2500,"fuel",1,1))
 
+    def test_bounded_batch_exact_review_and_atomic_replay(self):
+        from hq_statement_native import batch_preview, batch_save
+        from hq_transaction_accounts import set_account
+        from unittest.mock import patch
+        # The original fixture has duplicate source amounts and cannot be grouped.
+        set_account(self.db,self.ref,1,0,"account","fixture","1"*32,"owner")
+        with self.assertRaises(ValueError):
+            batch_preview(self.db,self.batch)
+        p = prepare("id,amount,currency,date\ntx-c,-1000,GBP,2026-11-02T10:00:00Z\ntx-d,2000,GBP,2026-11-02T11:00:00Z\ntx-e,3000,GBP,2026-11-02T12:00:00Z\n",
+                    dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+                    "account","2026-11-02","2026-11-02",5000,9000)
+        batch=p["stamp"]
+        m=p["manifest"]
+        self.db.execute("INSERT INTO finance_statement_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (batch,m["account"],m["start"],m["end"],m["opening"],m["closing"],
+                         m["source_digest"],json.dumps(m,sort_keys=True),"now","owner"))
+        self.db.executemany("INSERT INTO finance_statement_events VALUES(?,?,?,?)",
+            [(batch,e["evidence_id"],e["amount_pence"],e["occurred_at"]) for e in p["events"]])
+        for ref,amount,category in (("b"*32,-1000,"fuel"),("c"*32,2000,"customer_income"),("d"*32,3000,"customer_income")):
+            self.db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                            (ref,"2026-11-02","Fixture",amount,category,1,1))
+        set_account(self.db,"b"*32,1,0,"account","fixture","2"*32,"owner")
+        set_account(self.db,"c"*32,1,0,"account","fixture","3"*32,"owner")
+        plan=batch_preview(self.db,batch)
+        self.assertEqual(len(plan["proposals"]),2) # unassigned third row excluded
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],0)
+        self.db.execute("UPDATE finance_transactions SET revision=2 WHERE id=?",("c"*32,))
+        with self.assertRaises(ValueError):
+            batch_save(self.db,batch,plan["approval"],"4"*32,"owner")
+        self.db.execute("UPDATE finance_transactions SET revision=1 WHERE id=?",("c"*32,))
+        original_save=save
+        def fail_second(*args):
+            if args[3]=="c"*32:
+                raise ValueError("synthetic failure")
+            return original_save(*args)
+        with patch("hq_statement_native.save",side_effect=fail_second):
+            with self.assertRaises(ValueError):
+                batch_save(self.db,batch,plan["approval"],"4"*32,"owner")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_batches").fetchone()[0],0)
+        before=[tuple(row) for row in self.db.execute("SELECT * FROM finance_transactions ORDER BY id")]
+        self.assertEqual(batch_save(self.db,batch,plan["approval"],"4"*32,"owner"),2)
+        self.assertEqual(batch_save(self.db,batch,plan["approval"],"4"*32,"owner"),2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],2)
+        self.assertEqual(before,[tuple(row) for row in self.db.execute("SELECT * FROM finance_transactions ORDER BY id")])
+        first=plan["proposals"][0]["data"]["source"]
+        from hq_statement_native import latest
+        withdraw(self.db,batch,first,latest(self.db,first)["id"],"Correction","5"*32,"owner")
+        with self.assertRaises(ValueError):
+            batch_save(self.db,batch,plan["approval"],"4"*32,"owner")
+
+    def test_bounded_batch_http_requires_owner_confirmation(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app import app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+        from customer_request_store import connect
+        from hq_statement_evidence import save as save_statement
+        from hq_statement_native import batch_preview
+        from hq_transaction_accounts import set_account
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as folder, patch.dict(os.environ,{
+            "HQ_DATA_DIR":folder,"HQ_SESSION_SECRET":"synthetic-native-batch-secret",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            p=prepare("id,amount,currency,date\ntx-a,-2500,GBP,2026-11-01T10:00:00Z\n",
+                dict(transaction_id="id",amount_pence="amount",currency="currency",booked_at="date"),
+                "account","2026-11-01","2026-11-01",10000,7500)
+            batch=save_statement(p,p["stamp"],"owner")
+            with connect() as db:
+                schema(db)
+                db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                           (self.ref,"2026-11-01","Fixture fuel",-2500,"fuel",1,1))
+                set_account(db,self.ref,1,0,"account","Fixture","8"*32,"owner")
+                approval=batch_preview(db,batch)["approval"]
+            client=app.test_client()
+            url="/hq/finance/statement-evidence/"+batch+"/native"
+            self.assertEqual(client.post(url,data={"action":"preview_batch"}).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="batch-csrf")
+            form=dict(csrf="batch-csrf",action="preview_batch")
+            self.assertEqual(client.post(url,data=dict(form,csrf="wrong")).status_code,403)
+            response=client.post(url,data=form)
+            self.assertEqual(response.status_code,200)
+            self.assertIn(b"Approve these 1 comparisons only",response.data)
+            self.assertIn(b"Fixture fuel",response.data)
+            form.update(action="save_batch",approval=approval,operation="9"*32)
+            self.assertEqual(client.post(url,data=form).status_code,409)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
+            self.assertEqual(client.post(url,data=dict(form,confirm="yes")).status_code,303)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_transactions").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM finance_statement_native_links").fetchone()[0],1)
+            self.assertIn("no-store",client.get(url).headers["Cache-Control"])
+
     def tearDown(self):
         self.db.close()
 
