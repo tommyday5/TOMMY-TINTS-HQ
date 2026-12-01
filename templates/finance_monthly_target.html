@@ -32,6 +32,15 @@
 <p>{{ report.receipt_services.matched_count }} of {{ report.receipt_services.count }} recorded direct receipt movements have current receipt links. {{ report.receipt_services.stale }} active links in this subset require renewed review.</p>
 {% if report.receipt_services.groups %}<ul>{% for service,amount in report.receipt_services.groups %}<li>{{ service }} · {{ money(amount) }}</li>{% endfor %}</ul>{% else %}<p>No current job-service attribution available.</p>{% endif %}
 <p><a href="/hq/finance/receipt-statement-links">Review receipt evidence and grouped invoice links</a> · <a href="/hq/finance/receipt-allocations">Review invoice allocations</a>. Unlinked amounts and missing job/service relationships remain visible; never distribute them by quoted prices.</p>
+<h2>Customer refunds by current job service</h2>
+<p>Reviewed refund cash movements dated in this period, including refunds of earlier receipts. A current retained refund link must identify one unambiguous service across all original invoice allocations. Mixed or missing services are not prorated. This is not a credit note, invoice balance adjustment, verified bank refund or net service profit.</p>
+<div class="grid"><article><h3>Recorded customer refund outflows</h3><p class="value">{{ money(report.refund_services.total) }}</p></article>
+<article><h3>Attributed to a current job service</h3><p class="value">{{ money(report.refund_services.attributed) }}</p></article>
+<article><h3>Linked but service ambiguous or missing</h3><p class="value">{{ money(report.refund_services.ambiguous_service) }}</p></article>
+<article><h3>Not linked to current refund evidence</h3><p class="value">{{ money(report.refund_services.unmatched) }}</p></article></div>
+<p>{{ report.refund_services.matched_count }} of {{ report.refund_services.count }} recorded refund movements have current links; {{ report.refund_services.stale }} links require renewed review.</p>
+{% if report.refund_services.groups %}<ul>{% for service,amount in report.refund_services.groups %}<li>{{ service }} · {{ money(amount) }}</li>{% endfor %}</ul>{% else %}<p>No current refund service attribution available.</p>{% endif %}
+<p><a href="/hq/finance/receipt-statement-links">Review refund evidence against original receipts</a>. These outflows are already included in recorded cash out.</p>
 <h2>Current native customer receivables</h2>
 <p>Current issued and disputed invoices dated through today, less active owner-reported allocations dated through today. This is not month-to-date sales, historical as-of accounting, verified receipts or bank balance. No invoice is assumed paid from job completion. Archived and disputed open balances require separate review; do not add any of these amounts to cash.</p>
 <div class="grid"><article><h3>Recorded invoice face amounts</h3><p class="value">{{ money(report.receivables.invoiced) }}</p></article>
