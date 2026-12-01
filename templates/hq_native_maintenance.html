@@ -36,7 +36,9 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;bor
 <h2>{% if new %}Create a new visit{% else %}Edit visit {{ record.id[:10] }} · revision {{ record.revision }}{% endif %}</h2>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get("saved") %}<p class="success" role="status">Saved in persistent HQ storage. Reload to verify the record.</p>{% endif %}
-{% if new %}<div class="panel"><form method="get" action="/hq/maintenance/visits/new">
+{% if new and values.get('source_plan_id') %}
+<div class="panel"><p>Preparing a provisional visit from <a href="/hq/maintenance/plans/{{ values.source_plan_id }}">maintenance plan</a> revision {{ values.source_plan_revision }}. Review the date and enter a time. Customer, vehicle, service and price must match the current plan; actual work is recorded after the visit. Customer visibility remains optional.</p></div>
+{% elif new %}<div class="panel"><form method="get" action="/hq/maintenance/visits/new">
 <label for="q">Find a saved HQ customer</label><input id="q" name="q" value="{{ query }}" maxlength="80" placeholder="Search customer name"><button type="submit">Search</button>
 </form><p class="muted">Need a new contact or vehicle? <a href="/hq/work/new">Create a customer and vehicle in HQ</a> first. This ledger does not import unverified Sheets customer identities.</p></div>{% endif %}
 {% set chosen_customer = values.get('customer_id', request.args.get('customer_id', '')) %}
@@ -44,7 +46,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;bor
 {% set chosen_price = values.get('planned_price', '%.2f' % (record.planned_price_pence / 100) if record and record.planned_price_pence is not none else '') %}
 <form class="panel" method="post" action="{% if new %}/hq/maintenance/visits/new{% else %}/hq/maintenance/visits/{{ record.id }}{% endif %}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-{% if new %}<input type="hidden" name="operation_id" value="{{ operation_id }}">{% else %}<input type="hidden" name="revision" value="{{ record.revision }}">{% endif %}
+{% if new %}<input type="hidden" name="operation_id" value="{{ operation_id }}">{% if values.get('source_plan_id') %}<input type="hidden" name="source_plan_id" value="{{ values.source_plan_id }}"><input type="hidden" name="source_plan_revision" value="{{ values.source_plan_revision }}">{% endif %}{% else %}<input type="hidden" name="revision" value="{{ record.revision }}">{% endif %}
 <div class="grid">
 <div><label for="customer_id">HQ customer</label>
 <select required id="customer_id" name="customer_id"><option value="">Select customer</option>
@@ -80,7 +82,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;bor
 {% if record %}
 <div class="panel"><h2>Saved change history</h2>
 <p>Each change is revisioned. Historical field snapshots are retained privately for audit; no financial payment is inferred.</p>
-<ul>{% for event in events %}<li>Revision {{ event.revision }} — {{ event.action|title }} — {{ event.created_at }}</li>{% else %}<li>No history entries.</li>{% endfor %}</ul>
+<ul>{% for event in events %}<li>Revision {{ event.revision }} — {{ event.action|title }} — {{ event.created_at }}{% if event.source_plan %} · Prepared from <a href="/hq/maintenance/plans/{{ event.source_plan.plan_id }}">plan</a> revision {{ event.source_plan.revision }} (creation provenance, not entitlement linkage){% endif %}</li>{% else %}<li>No history entries.</li>{% endfor %}</ul>
 </div>{% endif %}
 <script>
 (() => {
