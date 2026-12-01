@@ -197,7 +197,8 @@ class StatementEvidenceTests(unittest.TestCase):
         self.assertEqual(report["settlements"],dict(count=1,matched=1,unresolved=[],
             gross=550,withheld=50,net=500,separately_debited=None))
         self.assertEqual(report["settlement_services"],dict(gross=550,attributed=0,without_job=0,
-            unmatched=550,groups=[],bank_verified=False))
+            unmatched=550,groups=[],bank_verified=False,withheld_fees=50,
+            attributed_fees=0,unattributed_fees=50,fee_groups=[]))
         self.assertEqual(report["cash_movement"],dict(incoming=500,outgoing=0,net=500))
         self.assertIsNone(report["net"])
         self.assertIsNone(report["gap"])
@@ -211,6 +212,9 @@ class StatementEvidenceTests(unittest.TestCase):
         self.assertEqual(changed["settlements"]["unresolved"],[ref])
         self.assertIsNone(changed["settlements"]["gross"])
         self.assertIsNone(changed["settlement_services"]["gross"])
+        self.assertIsNone(changed["settlement_services"]["withheld_fees"])
+        self.assertIsNone(changed["settlement_services"]["attributed_fees"])
+        self.assertIsNone(changed["settlement_services"]["unattributed_fees"])
         self.assertEqual(changed["cash_movement"]["net"],500)
         self.assertIn("no-store",fresh.headers["Cache-Control"])
         with connect() as db:
