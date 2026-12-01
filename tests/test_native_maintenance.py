@@ -60,6 +60,53 @@ class NativeMaintenanceTests(unittest.TestCase):
         value.update(updates)
         return value
 
+    def test_plan_due_rollforward_requires_current_completed_visit_and_owner_confirmation(self):
+        from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
+        from hq_maintenance_entitlements import change_link
+        self.login()
+        plan = save_plan(dict(customer_id=self.customer_a, vehicle_id=self.vehicle_a,
+            plan_name="Synthetic recurring plan", service="Synthetic maintenance valet",
+            frequency="monthly", next_due="2020-01-31", status="active",
+            visits_included="3", portal_visible="1", operation_id=uuid.uuid4().hex))
+        details = self.details(visit_day="2020-01-31", status="completed")
+        visit = save_visit(details)
+        url = "/hq/maintenance/plans/" + plan
+        self.assertIsNone(_entitlement_view(plan)["due_preview"])
+        change_link(plan, visit, action="link", operation_id=uuid.uuid4().hex, plan_revision=0)
+        preview = _entitlement_view(plan)["due_preview"]
+        self.assertEqual(preview["next_due"], "2020-02-29")
+        self.assertIn(b"Save suggested next due", self.owner.get(url).data)
+        post = dict(action="advance_due", revision="0", due_digest=preview["digest"],
+                    csrf="fixture-csrf", confirm_due="1")
+        self.assertEqual(self.public.post(url, data=post).status_code, 302)
+        self.assertEqual(self.owner.post(url, data=dict(post, csrf="bad")).status_code, 403)
+        self.assertEqual(self.owner.post(url, data=dict(post, confirm_due="")).status_code, 409)
+        # Correction of the linked visit invalidates an already displayed preview.
+        save_visit(dict(details, visit_day="2020-01-30"), visit_id=visit, expected_revision=0)
+        self.assertEqual(self.owner.post(url, data=post).status_code, 409)
+        self.assertEqual(plan_snapshot(plan)["next_due"], "2020-01-31")
+        current = _entitlement_view(plan)["due_preview"]
+        self.assertEqual(current["next_due"], "2020-02-29")
+        post["due_digest"] = current["digest"]
+        self.assertEqual(self.owner.post(url, data=post).status_code, 303)
+        self.assertEqual(self.owner.post(url, data=post).status_code, 303)
+        self.assertEqual(plan_snapshot(plan)["revision"], 1)
+        self.assertEqual(plan_snapshot(plan)["next_due"], "2020-02-29")
+        self.assertIsNone(_entitlement_view(plan)["due_preview"])
+        with connect() as db:
+            import json
+            audit = db.execute("SELECT after_json FROM hq_maintenance_plan_audit WHERE plan_id=? AND revision=1", (plan,)).fetchone()
+            self.assertEqual(json.loads(audit[0])["due_date_basis"]["visit_id"], visit)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_maintenance_visits").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+        with patch("hq_maintenance_packages.active_customer", return_value=self.customer_a):
+            page = self.public.get("/customer/maintenance/plans")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"2020-02-29", page.data)
+        with patch("hq_maintenance_packages.active_customer", return_value=self.customer_b):
+            page = self.public.get("/customer/maintenance/plans")
+        self.assertNotIn(b"2020-02-29", page.data)
+
     def test_owner_create_edit_save_reload_and_audit_with_no_receipt(self):
         self.assertEqual(self.owner.get("/hq/maintenance/visits").status_code, 302)
         self.login()

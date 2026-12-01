@@ -76,6 +76,17 @@ code{overflow-wrap:anywhere}
 <p>Current response: {% if customer_plan_response %}<strong>{% if customer_plan_response.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %}</strong> · {{ customer_plan_response.created_at[:10] }}{% else %}No response to current shared details{% endif %}.</p>
 <p>Review requested means contact or clarify through your normal approved process. Responses are not price or contract acceptance, a booking or payment. Changes to a plan revision or visible vehicle details require a new response.</p>
 <details><summary>Customer response history</summary><ul>{% for e in customer_plan_response_history %}<li>Revision {{ e.revision }} · {% if e.decision == 'correct' %}Details confirmed{% else %}Review requested{% endif %} · {{ e.created_at }} · customer {{ e.customer_id[:10] }}</li>{% else %}<li>No responses recorded.</li>{% endfor %}</ul></details>
+<h2>Next maintenance due</h2>
+{% if due_preview %}
+<p>Latest linked completed visit: <a href="/hq/maintenance/visits/{{ due_preview.visit_id }}">{{ due_preview.visit_day }}</a>. Current indicative due: {{ due_preview.prior_due or 'Not set' }}. Suggested due: <strong>{{ due_preview.next_due }}</strong> ({{ due_preview.frequency|replace('_',' ') }}).</p>
+<form method="post" action="/hq/maintenance/plans/{{ record.id }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ due_preview.revision }}">
+<input type="hidden" name="due_digest" value="{{ due_preview.digest }}">
+<label><input type="checkbox" style="width:auto" name="confirm_due" value="1" required> Save this exact indicative date; this is not an appointment.</label>
+<button type="submit" name="action" value="advance_due">Save suggested next due</button>
+</form>
+{% else %}<p>No later cadence date can currently be suggested. Link a completed visit to an active recurring plan with allowance remaining, or edit the indicative date manually.</p>{% endif %}
+<p>This does not create or confirm a visit, reserve availability, allocate money or send a message. A shared plan shows the revised date to its own customer and requires fresh acknowledgement.</p>
 <h2>Completed visit entitlements (native HQ only)</h2>
 <p><strong>{{ entitlement.used }} linked completed visit{{ '' if entitlement.used == 1 else 's' }}</strong>
 {% if entitlement.included is not none %} out of {{ entitlement.included }} included · <strong>{{ entitlement.remaining }} remaining</strong>{% else %} · no allowance set{% endif %}.</p>

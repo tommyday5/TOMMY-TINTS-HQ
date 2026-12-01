@@ -3,14 +3,16 @@
 Plans describe agreed service cadence and indicative next-due dates. A planned
 price is not an invoice or a verified receipt. Calendar/Square stay untouched.
 """
+import calendar
 import hashlib
 import json
 import re
 import secrets
 import sqlite3
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
@@ -287,13 +289,91 @@ def plan_history(plan_id):
             ORDER BY revision DESC LIMIT 100""", (plan_id,))]
 
 
+def _due_preview(db, plan_id):
+    """One indicative due date based only on the latest linked completed visit."""
+    plan = db.execute("SELECT * FROM hq_maintenance_plans WHERE id=?", (plan_id,)).fetchone()
+    if not plan or plan["archived"] or plan["status"] != "active":
+        return None
+    if plan["frequency"] == "on_request":
+        return None
+    if plan["visits_included"] is not None and linked_count(db, plan_id) >= plan["visits_included"]:
+        return None
+    visit = db.execute("""SELECT v.id,v.visit_day,v.revision,l.revision AS link_revision
+        FROM hq_maintenance_plan_visit_links l JOIN hq_maintenance_visits v ON v.id=l.visit_id
+        WHERE l.plan_id=? AND l.active=1 AND v.status='completed'
+        AND v.customer_id=? AND v.vehicle_id=? AND v.service=? COLLATE NOCASE
+        ORDER BY v.visit_day DESC,v.visit_time DESC,v.id DESC LIMIT 1""",
+        (plan_id, plan["customer_id"], plan["vehicle_id"], plan["service"])).fetchone()
+    if not visit:
+        return None
+    try:
+        day = date.fromisoformat(visit["visit_day"])
+        if day > datetime.now(ZoneInfo("Europe/London")).date():
+            return None
+        if plan["frequency"] == "monthly":
+            year, month = day.year + (day.month == 12), day.month % 12 + 1
+            due = date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+        else:
+            days = {"weekly": 7, "fortnightly": 14, "four_weekly": 28}[plan["frequency"]]
+            due = day + timedelta(days=days)
+    except (ValueError, OverflowError, KeyError):
+        return None
+    # Never replace a later manually entered date or advance past the supported range.
+    if due.year > 2100 or due.isoformat() <= plan["next_due"]:
+        return None
+    basis = {"plan_id": plan_id, "revision": plan["revision"],
+             "prior_due": plan["next_due"], "frequency": plan["frequency"],
+             "visit_id": visit["id"], "visit_day": visit["visit_day"],
+             "visit_revision": visit["revision"], "link_revision": visit["link_revision"],
+             "next_due": due.isoformat()}
+    basis["digest"] = hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+    return basis
+
+
+def advance_due(plan_id, revision, digest, *, actor="owner"):
+    _ref(plan_id)
+    if (type(revision) is not int or not 0 <= revision < 2147483647
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(actor, str) or not actor):
+        raise ValueError("Invalid next-due approval")
+    if not storage_ready():
+        raise ValueError("Persistent HQ storage unavailable")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        entitlement_tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        plan = db.execute("SELECT * FROM hq_maintenance_plans WHERE id=?", (plan_id,)).fetchone()
+        if not plan:
+            raise LookupError("Maintenance plan not found")
+        if plan["revision"] != revision:
+            # Only an exact previously committed approval may replay without writing.
+            previous = db.execute("""SELECT after_json FROM hq_maintenance_plan_audit
+                WHERE plan_id=? AND revision=?""", (plan_id, revision + 1)).fetchone()
+            if previous:
+                basis = json.loads(previous["after_json"]).get("due_date_basis") or {}
+                if secrets.compare_digest(basis.get("digest", ""), digest):
+                    return
+            raise ValueError("Plan changed; reload the next-due preview")
+        basis = _due_preview(db, plan_id)
+        if not basis or not secrets.compare_digest(basis["digest"], digest):
+            raise ValueError("Completed visit or next-due preview changed; reload before saving")
+        before = _record(plan)
+        after = {**before, "next_due": basis["next_due"], "due_date_basis": basis}
+        db.execute("""UPDATE hq_maintenance_plans SET next_due=?,revision=revision+1,updated_at=?
+            WHERE id=? AND revision=?""", (basis["next_due"], _now(), plan_id, revision))
+        _audit(db, plan_id, revision + 1, "edit", before, after, actor)
+
+
 def _entitlement_view(plan_id):
     with connect() as db:
         _schema(db)
         _tables(db)
         entitlement_tables(db)
         linked = plan_links(db, plan_id)
-        return dict(entitlement=entitlement_usage(db, plan_id),
+        return dict(due_preview=_due_preview(db, plan_id),
+                    entitlement=entitlement_usage(db, plan_id),
                     linked_visits=linked, candidate_visits=entitlement_candidates(db, plan_id),
                     link_events=entitlement_history(db, plan_id),
                     link_operation_id=uuid.uuid4().hex,
@@ -377,6 +457,11 @@ def owner_edit(plan_id):
             elif action == "save":
                 save_plan(request.form.to_dict(), plan_id=plan_id,
                           expected_revision=revision, actor=session.get("google_sub", "owner"))
+            elif action == "advance_due":
+                if request.form.get("confirm_due") != "1":
+                    raise ValueError("Confirm the indicative next-due date before saving")
+                advance_due(plan_id, revision, request.form.get("due_digest", ""),
+                            actor=session.get("google_sub", "owner"))
             elif action in ("link_visit", "unlink_visit"):
                 raw_link_revision = request.form.get("link_revision", "")
                 if action == "unlink_visit" and not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})", raw_link_revision):
@@ -403,7 +488,7 @@ def owner_edit(plan_id):
         customers, vehicles = _options("", record["customer_id"])
         return render_template("hq_maintenance_plans.html", listing=False, new=False,
                                record=record,
-                               values=record if request.form.get("action") in ("link_visit", "unlink_visit")
+                               values=record if request.form.get("action") in ("link_visit", "unlink_visit", "advance_due")
                                else request.form.to_dict(),
                                customers=customers, vehicles=vehicles, csrf=session["csrf"],
                                frequencies=FREQUENCIES, statuses=STATUSES, error=str(exc),
