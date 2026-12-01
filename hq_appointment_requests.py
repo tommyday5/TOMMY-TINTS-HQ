@@ -376,8 +376,6 @@ def _google_calendar_preflight(ref, expected_revision, duration_hours):
             FROM hq_portal_availability_requests a
             LEFT JOIN hq_portal_availability_offer_responses r ON r.request_id=a.id
             LEFT JOIN hq_portal_booking_confirmations b ON b.request_id=a.id
-            LEFT JOIN hq_portal_booking_cancel_requests cr ON cr.rowid=(
-                SELECT MAX(cr2.rowid) FROM hq_portal_booking_cancel_requests cr2 WHERE cr2.request_id=a.id)
             WHERE a.id=?""", (ref,)).fetchone()
     if row is None:
         raise LookupError("Availability request not found")
