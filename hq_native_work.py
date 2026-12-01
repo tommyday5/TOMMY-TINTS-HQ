@@ -31,6 +31,8 @@ from hq_native_price_guidance import native_price_guidance, register_price_guide
 
 native_work = Blueprint("native_work", __name__)
 register_price_guide(native_work)
+from hq_quote_followups import register as register_quote_followups
+register_quote_followups(native_work)
 TIERS = {"retail": "Retail", "trade": "Trade", "maintenance": "Maintenance"}
 HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+\Z")
