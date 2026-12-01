@@ -22,6 +22,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 </style>
 <link rel="stylesheet" href="/static/hq-mobile-nav.css"></head>
 <body><main>
+<p><a href="/hq/quotes/followups">Private quote follow-up queue</a>{% if not new and record.kind == "quote" %} · <a href="/hq/quotes/followups/{{ record.id }}">Plan this quote follow-up</a>{% endif %}</p>
 <p><a href="/hq/services">Service tariffs</a> · <a href="/hq/service-enquiries">Customer service quote inbox</a> · {% if jobs_return %}<a href="{{ jobs_return }}">← Back to grouped jobs</a>{% else %}<a href="/?page=jobs">← Back to HQ job cards</a>{% endif %} · <a href="/hq/customers">Browse HQ customers</a></p>
 <p><a href="/hq/residential-tinting">Residential property quote (no vehicle required)</a></p><h1>{% if new %}Create a native HQ quote or job{% else %}Edit HQ work {{ record.id[:10] }}{% endif %}</h1>{% if not new %}<p><a href="/hq/work/{{ record.id }}/price-room" target="_blank" rel="noopener">Price &amp; negotiation →</a></p>{% endif %}
 <p>Saved directly to the private HQ database. The Google Sheets workbook stays unchanged. A preferred date is <strong>not</strong> a confirmed booking; a planned deposit is <strong>not</strong> a payment.</p>
