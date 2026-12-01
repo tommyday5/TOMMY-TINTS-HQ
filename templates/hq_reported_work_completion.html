@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Private reported completion date — HQ</title><link rel="stylesheet" href="/static/hq-mobile-nav.css"><style>:root{color-scheme:dark;font-family:system-ui;background:#090a0f;color:#f4f5f7}main{max-width:720px;margin:auto;padding:20px}a{color:#ff737c}section{padding:16px;border:1px solid #444;border-radius:12px;margin:16px 0}label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;width:100%;box-sizing:border-box;font:inherit;padding:10px}button{font:inherit;padding:12px;margin:8px 0;background:#a91d30;color:white;border:1px solid #ff737c;border-radius:8px}li{margin-bottom:12px}p{line-height:1.5}</style></head><body><main>
+<nav><a href="/hq/work/{{ work.id }}/costs">Job costs</a> · <a href="/hq/finance/monthly-target">Finance report</a></nav>
+<h1>Reported work completion date</h1><p>{{ work.service }} · {{ work.id }}{% if work.archived %} · Archived{% endif %}</p>
+<p>This is your separately reported actual work date, supported by your source reference. It does not change the job status, invoice, agreed price, payment or booking. No date is inferred from the booking or HQ status transition.</p>
+<section><h2>Current reported date</h2><p>{{ current.reported_day if current and current.reported_day else 'Not recorded' }}</p>{% if current %}<p>Source or correction reason: {{ current.evidence }}</p>{% endif %}</section>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if not work.archived %}<section><h2>Save or correct date</h2><form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ work.revision }}"><input type="hidden" name="head" value="{{ current.seq if current else 0 }}"><input type="hidden" name="operation" value="{{ operation }}">
+<label>Reported actual work completion date<input type="date" name="day" max="{{ today }}" value="{{ current.reported_day if current and current.reported_day else '' }}"></label>
+<label>Source reference or correction reason<input name="evidence" maxlength="500" required placeholder="Job sheet or diary reference; no secret credentials"></label>
+<label><input type="checkbox" name="confirm" value="yes" required> I have reviewed the source and approve this private date record or explicit correction.</label>
+<button name="action" value="save">Save reported date</button>{% if current and current.reported_day %}<button name="action" value="clear">Clear reported date (keep history)</button>{% endif %}
+</form></section>{% else %}<p>Restore this job before changing its reported date.</p>{% endif %}
+<section><h2>Latest 50 date records</h2><ul>{% for event in history %}<li>{{ event.reported_day or 'Cleared' }} · {{ event.evidence }} · recorded {{ event.recorded_at }}</li>{% else %}<li>No date history.</li>{% endfor %}</ul></section>
+</main></body></html>
