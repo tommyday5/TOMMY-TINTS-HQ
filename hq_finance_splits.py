@@ -292,7 +292,12 @@ def register(bp):
         except (sqlite3.Error,OSError):
             abort(503)
         split=bool(history and history[0]["action"]=="save")
-        return render_template("finance_transaction_classify.html",parent=parent,
+        from hq_category_rules import read_hints, hint
+        try:
+            rule_hint = hint(read_hints(), parent["description"], parent["amount"]) if not split and not parent["archived"] else None
+        except (sqlite3.Error, OSError):
+            rule_hint = None
+        return render_template("finance_transaction_classify.html",parent=parent,rule_hint=rule_hint,
             split=split,categories=CATEGORIES,revisions=revisions,csrf=session.get("csrf",""),error=error),status,{"Cache-Control":"no-store"}
 
 
