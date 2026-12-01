@@ -127,10 +127,10 @@ def register(bp):
         if not HEX.fullmatch(invoice_id):
             abort(404)
         if request.method == "POST":
-            if not secrets.compare_digest(request.form.get("csrf",""), session.get("csrf","missing")):
-                return "Invalid security token",403,headers
             if not request.content_length or request.content_length > 8192:
                 return "Invalid form",400,headers
+            if not secrets.compare_digest(request.form.get("csrf",""), session.get("csrf","missing")):
+                return "Invalid security token",403,headers
             if request.form.get("confirm") != "yes":
                 return "Explicit confirmation required",400,headers
             try:
