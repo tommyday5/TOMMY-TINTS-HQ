@@ -1,5 +1,6 @@
 """Synthetic native monthly target planning with no live provider or Sheets data."""
 import os
+import json
 import tempfile
 import unittest
 from datetime import date
@@ -162,8 +163,16 @@ class MonthlyTargetTests(unittest.TestCase):
                         ("e"+job,job,"eo"+job,"f","overhead","Synthetic allocation",0,"","a","now",None,None))
             db.execute("INSERT INTO hq_work_archive_state VALUES(?,?,?,?)",
                        (f"{5:032x}",1,"now",None))
+            for n, stamp in [(1,"2026-11-27T20:00:00+00:00"),(5,"2026-10-30T20:00:00+00:00")]:
+                job=f"{n:032x}"
+                db.execute("UPDATE hq_work_records SET revision=1 WHERE id=?", (job,))
+                db.execute("INSERT INTO hq_work_audit VALUES(?,?,?,?,?,?,?)",
+                           ("audit"+job,job,1,"status",json.dumps({"kind":"job","status":"in_progress"}),
+                            json.dumps({"kind":"job","status":"completed"}),stamp))
         report=current_month_report(self.today)
         jobs=report["jobs"]
+        self.assertEqual(jobs["period"],dict(count=1,comparable=1,missing=0,undated=1,outside=1,
+                                            price=50000,costs=25000,difference=25000))
         self.assertEqual(jobs["count"],3)
         self.assertEqual(jobs["groups"]["Active"],dict(count=2,comparable=1,missing=1,
             price=50000,costs=25000,difference=25000))
@@ -186,6 +195,7 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Current completed-job contribution review",page.data)
         self.assertIn(b"Completed-job contribution by current service",page.data)
+        self.assertIn(b"Jobs marked completed in HQ this month",page.data)
         self.assertIn(b"Synthetic bodywork",page.data)
         self.assertNotIn(b"Synthetic bodywork",app.test_client().get("/book").data)
         self.assertIn(("/hq/work/"+f"{1:032x}"+"/costs").encode(),page.data)
@@ -195,6 +205,8 @@ class MonthlyTargetTests(unittest.TestCase):
                        (f"{1:032x}",))
             db.execute("UPDATE hq_work_records SET service='' WHERE id=?", (f"{2:032x}",))
         updated=current_month_report(self.today)["jobs"]
+        self.assertEqual(updated["period"]["missing"],1)
+        self.assertIsNone(updated["period"]["difference"])
         self.assertEqual(updated["services"][0]["missing"],1)
         self.assertIsNone(updated["services"][0]["costs"])
         self.assertIsNone(updated["services"][1]["service"])
