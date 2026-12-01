@@ -144,3 +144,40 @@ class CreditorCaseTests(unittest.TestCase):
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone():
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
         self.assertNotIn(b"Synthetic email A",app.test_client().get("/book").data)
+
+
+    def test_reported_deadline_queue_correction_archive_and_privacy(self):
+        self.login()
+        deadline = dict(deadline_date="2020-01-01", deadline_action="Synthetic response",
+                        deadline_reference="Synthetic notice A")
+        self.assertEqual(self.client.post(URL, data=self.fields(deadline_date="2020-01-01")).status_code,409)
+        self.assertEqual(self.client.post(URL, data=self.fields(**dict(deadline,deadline_date="2026-02-30"))).status_code,409)
+        first = self.fields(**deadline)
+        self.assertEqual(self.client.post(URL,data=first).status_code,303)
+        self.assertEqual(self.client.post(URL,data=first).status_code,303)
+        self.assertEqual(self.client.post(URL,data=self.fields(revision="1")).status_code,409)
+        other = self.fields(id=uuid.uuid4().hex,reference="CASE-002",
+                            deadline_date="2099-01-01",deadline_action="Synthetic future response",
+                            deadline_reference="Synthetic notice B")
+        self.assertEqual(self.client.post(URL,data=other).status_code,303)
+        page=self.client.get(URL)
+        self.assertEqual(page.headers["Cache-Control"],"no-store")
+        self.assertIn(b"Date passed",page.data)
+        self.assertIn(b"Upcoming",page.data)
+        self.assertLess(page.data.index(b"Synthetic notice A"),page.data.index(b"Synthetic notice B"))
+        archive=self.fields(revision="1",archived="yes",**deadline)
+        self.assertEqual(self.client.post(URL,data=archive).status_code,303)
+        self.assertIn(b"Synthetic notice A",self.client.get(URL).data)
+        self.assertEqual(self.client.post(URL,data=self.fields(revision="1",**deadline)).status_code,409)
+        cleared=self.fields(revision="2",archived="yes",deadline_date="",deadline_action="",deadline_reference="")
+        self.assertEqual(self.client.post(URL,data=cleared).status_code,303)
+        self.assertEqual(self.client.post(URL,data=cleared).status_code,303)
+        self.assertNotIn(b"Synthetic notice A",self.client.get(URL).data)
+        _,_,case,history,rev=snapshot(self.identifier)
+        self.assertEqual(rev,3)
+        self.assertEqual(case["claimed_balance"],12550)
+        self.assertNotIn("deadline_date",case)
+        self.assertEqual(history[-1]["state"]["deadline_reference"],"Synthetic notice A")
+        self.assertIn(b"Synthetic notice A",self.client.get(URL+"?case="+self.identifier).data)
+        self.assertNotIn(b"Synthetic notice B",app.test_client().get(URL).data)
+        self.assertNotIn(b"Synthetic notice B",app.test_client().get("/book").data)
