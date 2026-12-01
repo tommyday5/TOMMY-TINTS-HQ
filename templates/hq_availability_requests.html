@@ -37,6 +37,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <p>Primary Google Calendar was checked live at {{ item.primary_calendar_checked_at }} (read-only, point-in-time verification). Square and other calendars were manually attested.</p>
 {% else %}<p>External availability was manually attested; no automated primary Google Calendar verification is recorded.</p>{% endif %}
 {% if item.confirmation_note %}<p>Customer-facing note: {{ item.confirmation_note }}</p>{% endif %}
+{% if item.cancellation_id and not item.cancellation_decision %}
+<p role="status"><strong>Customer cancellation request awaiting review:</strong> {{ item.cancellation_reason }}</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ item.id }}">
+<input type="hidden" name="booking_revision" value="{{ item.booking_revision }}"><input type="hidden" name="cancellation_id" value="{{ item.cancellation_id }}">
+<label for="review-cancel-{{ item.id }}">Customer-safe decision explanation</label><textarea id="review-cancel-{{ item.id }}" name="cancel_reason" maxlength="500" required rows="2"></textarea>
+<button name="decision" value="accept_cancellation" type="submit">Accept request and cancel HQ booking</button>
+<button name="decision" value="decline_cancellation" type="submit" class="alt">Decline request and retain booking</button>
+<p>Acceptance releases the native HQ booking only. Check external appointments and any deposit separately; no message or refund is sent.</p></form>
+{% else %}
+{% if item.cancellation_decision == 'declined' %}<p>Previous customer cancellation request declined: {{ item.cancellation_note }}</p>{% endif %}
 <form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="request_id" value="{{ item.id }}">
 <input type="hidden" name="booking_revision" value="{{ item.booking_revision }}">
@@ -45,6 +55,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <button type="submit" name="decision" value="cancel" class="alt">Cancel HQ booking</button>
 <p>Cancellation is recorded in HQ only; remove external calendar events and contact the customer separately.</p>
 </form>
+{% endif %}
 {% elif item.booking_status == 'cancelled' %}
 <p role="status"><strong>HQ appointment cancelled:</strong> {{ item.cancelled_at }}. {{ item.cancel_reason }}. Ask the customer to request a new date.</p>
 {% elif item.status == 'offered' and item.customer_decision == 'accepted' %}
