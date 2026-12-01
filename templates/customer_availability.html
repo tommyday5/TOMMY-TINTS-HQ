@@ -41,6 +41,19 @@ button.alt{background:#333842;border-color:#90949b}button:focus-visible,a:focus-
 <p>Requested: {{ item.requested_date }} at {{ item.requested_time }} · <strong>{{ item.status|title }}</strong></p>
 {% if item.booking_status == 'confirmed' %}
 <p role="status"><strong>Your appointment is confirmed in Tommy Tints HQ</strong> for {{ item.offered_date }} at {{ item.offered_time }} for {{ item.duration_hours }} hour(s). {% if item.confirmation_note %}{{ item.confirmation_note }}{% endif %}</p>
+{% if item.cancellation_id and not item.cancellation_decision %}
+<p role="status"><strong>Cancellation requested — awaiting Tommy Tints review.</strong> Your appointment remains confirmed until the owner accepts the request. {{ item.cancellation_reason }}</p>
+{% else %}
+{% if item.cancellation_decision == 'declined' %}<p role="status">Previous cancellation request declined: {{ item.cancellation_note }}. Your appointment remains confirmed.</p>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="request_cancellation">
+<input type="hidden" name="request_id" value="{{ item.id }}"><input type="hidden" name="booking_revision" value="{{ item.booking_revision }}">
+<input type="hidden" name="operation_id" value="{{ operation_id }}">
+<label for="cancel-{{ item.id }}">Reason for requesting cancellation</label>
+<textarea id="cancel-{{ item.id }}" name="reason" maxlength="500" required rows="2"></textarea>
+<p>Requests do not release your appointment, create a refund or change external bookings. Check this page for the owner's decision.</p>
+<button type="submit" class="alt">Request cancellation</button></form>
+{% endif %}
 {% elif item.booking_status == 'cancelled' %}
 <p role="status"><strong>Your HQ appointment was cancelled.</strong> {{ item.cancel_reason }}. Please request another preferred date if needed.</p>
 {% elif item.status == 'offered' and item.customer_decision == 'accepted' %}
