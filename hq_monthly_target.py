@@ -115,7 +115,7 @@ def current_month_report(today):
         refund_services = refund_period(db, ledger)
         receivables = exposure(db, today)
         creditors = creditor_exposure(db, today)
-        jobs = job_contribution(db)
+        jobs = job_contribution(db, start, today.isoformat())
         expenses = expense_review(ledger)
         payables = commitment_review(db, today)
         from hq_bill_allocations import active_by_bill
