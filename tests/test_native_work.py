@@ -586,5 +586,72 @@ class NativeWorkTests(unittest.TestCase):
 
 
 
+
+    def test_actual_expense_cost_correction_updates_job_cost_and_preserves_evidence(self):
+        from hq_work_expenses import expense_ledger_snapshot
+        self.login()
+        created = self.post()
+        self.assertEqual(created.status_code, 303)
+        work_id = created.headers["Location"].split("/")[3]
+        set_draft_financials(work_id, 55000, 0, expected_revision=0)
+        change_work_status(work_id, "ready_for_review", expected_revision=1)
+        change_work_status(work_id, "approved", expected_revision=2)
+        path = "/hq/work/" + work_id + "/expenses"
+        new = dict(csrf="test-csrf", revision="3", operation_id=uuid.uuid4().hex,
+                   expense_type="transport", description="Synthetic transport",
+                   allocated_cost_pounds="", source_note="Initial amount unknown")
+        self.assertEqual(self.client.post(path, data=new).status_code, 303)
+        initial = expense_ledger_snapshot(work_id)
+        self.assertEqual(initial["unknown_cost_count"], 1)
+        self.assertIsNone(initial["actual_expenses_pence"])
+        first = initial["entries"][0]["entry_id"]
+        route = path + "/" + first + "/cost"
+        self.assertIn(b"Correct actual cost", self.client.get(path).data)
+        form = dict(csrf="test-csrf", revision="4", operation_id=uuid.uuid4().hex,
+                    allocated_cost_pounds="12.34", reason="Synthetic supplier evidence")
+        self.assertEqual(app.test_client().post(route, data=form).status_code, 302)
+        self.assertEqual(self.client.post(route, data=dict(form, csrf="bad")).status_code, 403)
+        self.assertIn("cost_invalid=1", self.client.post(route, data=dict(form, reason="")).location)
+        self.assertIn("cost_invalid=1", self.client.post(route, data=dict(form, allocated_cost_pounds="1.001")).location)
+        self.assertIn("conflict=1", self.client.post(route, data=dict(form, revision="3")).location)
+        result = self.client.post(route, data=form)
+        self.assertIn("cost_corrected=1", result.location)
+        self.assertIn("cost_corrected=1", self.client.post(route, data=form).location)
+        self.assertIn("conflict=1", self.client.post(route, data=dict(form, allocated_cost_pounds="20")).location)
+        saved = expense_ledger_snapshot(work_id)
+        self.assertEqual((saved["revision"], saved["entry_count"], saved["actual_expenses_pence"]), (5, 1, 1234))
+        old = next(e for e in saved["entries"] if e["entry_id"] == first)
+        active = next(e for e in saved["entries"] if not e["voided_at"])
+        self.assertIsNotNone(old["voided_at"])
+        self.assertEqual(old["source_note"], "Initial amount unknown")
+        self.assertEqual(active["source_note"], "Synthetic supplier evidence")
+        self.assertEqual(active["description"], old["description"])
+        self.assertEqual(active["expense_type"], old["expense_type"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_expense_entries WHERE work_id=?", (work_id,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_audit WHERE action='actual_expense_cost_corrected'").fetchone()[0], 1)
+        with app.app_context():
+            from hq_work_cost_overview import cost_overview_snapshot
+            self.assertEqual(cost_overview_snapshot(work_id)["expense_recorded_total_pence"], 1234)
+        self.assertIn(b"12.34", self.client.get(path).data)
+        self.assertNotIn(b"Synthetic supplier evidence", app.test_client().get("/book").data)
+        # Correct to an explicit zero, distinct from unknown.
+        next_route = path + "/" + active["entry_id"] + "/cost"
+        zero = dict(form, revision="5", operation_id=uuid.uuid4().hex, allocated_cost_pounds="0",
+                    reason="Synthetic reviewed free allocation")
+        self.assertIn("cost_corrected=1", self.client.post(next_route, data=zero).location)
+        self.assertEqual(expense_ledger_snapshot(work_id)["actual_expenses_pence"], 0)
+        self.assertIn("conflict=1", self.client.post(route, data=form).location)
+        # Archived jobs cannot be changed even via direct crafted POST.
+        with connect() as db:
+            db.execute("INSERT INTO hq_work_archive_state (work_id,is_archived) VALUES (?,1) ON CONFLICT(work_id) DO UPDATE SET is_archived=1", (work_id,))
+        final = expense_ledger_snapshot(work_id)
+        self.assertFalse(final["can_edit_expenses"])
+        last = next(e for e in final["entries"] if not e["voided_at"])
+        attempt = dict(form, revision="6", operation_id=uuid.uuid4().hex)
+        self.assertIn("cost_invalid=1", self.client.post(path+"/"+last["entry_id"]+"/cost", data=attempt).location)
+        self.assertEqual(expense_ledger_snapshot(work_id)["actual_expenses_pence"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

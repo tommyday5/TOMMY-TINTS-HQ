@@ -109,10 +109,12 @@ def _fingerprint(fields):
 
 def _work(db, work_id):
     row = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.service,
-        c.name AS customer_name,v.make,v.model,v.registration
+        c.name AS customer_name,v.make,v.model,v.registration,
+        COALESCE(a.is_archived,0) AS is_archived
         FROM hq_work_records w
         JOIN hq_customers c ON c.id=w.customer_id
         JOIN hq_vehicles v ON v.id=w.vehicle_id
+        LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
         WHERE w.id=?""", (work_id,)).fetchone()
     if row is None:
         raise LookupError("HQ work not found")
@@ -145,7 +147,7 @@ def expense_ledger_snapshot(work_id):
         "actual_expenses_pence": (totals["known_pence"] or 0) if count and not unknown else None,
         "entries": history,
         "history_truncated": total_history > 100,
-        "can_edit_expenses": work["kind"] == "job" and work["status"] in _ALLOWED,
+        "can_edit_expenses": work["kind"] == "job" and work["status"] in _ALLOWED and not work["is_archived"],
         "payment_verified": False,
     })
     return work
@@ -170,7 +172,7 @@ def append_work_expense(work_id, payload, expected_revision, owner_identity):
             if previous["work_id"] != work_id or not hmac.compare_digest(previous["payload_fingerprint"], fingerprint):
                 raise StaleWorkRecordError("This operation was already used with different expense details")
             return previous["entry_id"]
-        if work["kind"] != "job" or work["status"] not in _ALLOWED:
+        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
             raise ValueError("Expenses can only be recorded on approved or in-progress jobs")
         if work["revision"] != expected_revision:
             raise StaleWorkRecordError("This job changed. Reload before recording expenses.")
@@ -209,7 +211,7 @@ def void_work_expense(work_id, entry_id, expected_revision, owner_identity):
             raise LookupError("Expense entry not found")
         if row["voided_at"] is not None:
             return work["revision"]
-        if work["kind"] != "job" or work["status"] not in _ALLOWED:
+        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
             raise ValueError("Closed job costs are locked")
         if work["revision"] != expected_revision:
             raise StaleWorkRecordError("This job changed. Reload before correcting expenses.")
@@ -224,3 +226,65 @@ def void_work_expense(work_id, entry_id, expected_revision, owner_identity):
                     {"entry_id": entry_id, "voided": False},
                     {"entry_id": entry_id, "voided": True})
     return expected_revision + 1
+
+
+def correct_work_expense_cost(work_id, entry_id, payload, expected_revision, owner_identity):
+    """Replace a cost allocation atomically, retaining the original and review evidence."""
+    _validate_id(work_id)
+    _validate_id(entry_id)
+    _validate_revision(expected_revision)
+    operation = payload.get("operation_id")
+    _validate_id(operation)
+    reason = payload.get("reason", "")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 160 or re.search(r"[\x00-\x1f\x7f]", reason):
+        raise ValueError("Enter the corrected cost evidence or reason (1–160 characters)")
+    if "allocated_cost_pounds" not in payload:
+        raise ValueError("Enter a cost or explicitly leave it unknown")
+    cost = _payload({"operation_id": operation, "expense_type": "other",
+                     "description": "Cost correction",
+                     "allocated_cost_pounds": payload["allocated_cost_pounds"]})["allocated_cost_pence"]
+    actor = _actor_fingerprint(owner_identity)
+    fingerprint = _fingerprint({"action": "expense_cost_corrected", "operation_id": operation,
+                                "work_id": work_id, "entry_id": entry_id,
+                                "cost": cost, "reason": reason.strip()})
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        work = _work(db, work_id)
+        previous = db.execute("""SELECT entry_id,work_id,payload_fingerprint,voided_at
+            FROM hq_work_expense_entries WHERE operation_id=?""", (operation,)).fetchone()
+        if previous:
+            if (previous["work_id"] != work_id or previous["voided_at"] is not None
+                    or not hmac.compare_digest(previous["payload_fingerprint"], fingerprint)):
+                raise StaleWorkRecordError("Correction already used or superseded; reload history.")
+            return previous["entry_id"]
+        entry = db.execute("SELECT * FROM hq_work_expense_entries WHERE work_id=? AND entry_id=?",
+                           (work_id, entry_id)).fetchone()
+        if entry is None:
+            raise LookupError("Expense entry not found")
+        if entry["voided_at"] is not None or work["revision"] != expected_revision:
+            raise StaleWorkRecordError("Expense or job changed; reload history.")
+        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
+            raise ValueError("Closed or archived job costs are locked")
+        if entry["allocated_cost_pence"] == cost:
+            raise ValueError("Enter a changed cost")
+        changed = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
+                             (work_id, expected_revision))
+        if changed.rowcount != 1:
+            raise StaleWorkRecordError("Job changed; reload history.")
+        replacement = uuid.uuid4().hex
+        now = _now()
+        db.execute("""UPDATE hq_work_expense_entries SET voided_at=?,voided_by_fingerprint=?
+            WHERE entry_id=? AND voided_at IS NULL""", (now, actor, entry_id))
+        db.execute("""INSERT INTO hq_work_expense_entries
+            (entry_id,work_id,operation_id,payload_fingerprint,expense_type,description,
+             allocated_cost_pence,source_note,actor_fingerprint,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (replacement, work_id, operation, fingerprint, entry["expense_type"],
+             entry["description"], cost, reason.strip(), actor, now))
+        _audit_work(db, work_id, expected_revision + 1, "actual_expense_cost_corrected",
+                    {"entry_id": entry_id, "allocated_cost_pence": entry["allocated_cost_pence"]},
+                    {"entry_id": replacement, "allocated_cost_pence": cost})
+    return replacement

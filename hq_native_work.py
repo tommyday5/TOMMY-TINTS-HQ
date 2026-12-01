@@ -22,7 +22,8 @@ from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time,
 from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition, history as timer_history, open_timer_jobs, live_status as timer_live_status
 from hq_work_materials import (material_ledger_snapshot, append_work_material, void_work_material,
                                correct_work_material_cost, MaterialEntryAlreadyUsedError, UNITS)
-from hq_work_expenses import expense_ledger_snapshot, append_work_expense, void_work_expense, EXPENSE_TYPES
+from hq_work_expenses import (expense_ledger_snapshot, append_work_expense, void_work_expense,
+                              correct_work_expense_cost, EXPENSE_TYPES)
 from hq_work_archive import archived_work_snapshot, set_work_archived, list_archived_work
 from hq_work_cost_overview import cost_overview_snapshot
 
@@ -1149,6 +1150,29 @@ def void_work_expense_entry(work_id, entry_id):
         current_app.logger.exception("Expense reversal unavailable")
         abort(503)
     return redirect(url_for(".edit_work_expenses", work_id=work_id, voided="1"), 303)
+
+
+@native_work.post("/hq/work/<work_id>/expenses/<entry_id>/cost")
+@required
+def correct_expense_entry_cost(work_id, entry_id):
+    if request.content_length is None or request.content_length > 2048:
+        abort(413)
+    if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
+        abort(403)
+    revision = request.form.get("revision", "")
+    if not re.fullmatch(r"[0-9]{1,18}", revision):
+        abort(400)
+    try:
+        correct_work_expense_cost(work_id, entry_id, request.form.to_dict(flat=True),
+                                  int(revision), session.get("google_sub"))
+    except StaleWorkRecordError:
+        return redirect(url_for(".edit_work_expenses", work_id=work_id, conflict="1"), 303)
+    except (ValueError, LookupError):
+        return redirect(url_for(".edit_work_expenses", work_id=work_id, cost_invalid="1"), 303)
+    except (OSError, sqlite3.Error, RuntimeError):
+        current_app.logger.exception("Expense cost correction unavailable")
+        abort(503)
+    return redirect(url_for(".edit_work_expenses", work_id=work_id, cost_corrected="1"), 303)
 
 
 @native_work.get('/hq/timer')

@@ -34,6 +34,8 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get("saved") == "1" %}<p class="success" role="status">Job expense saved.</p>{% endif %}
 {% if request.args.get("voided") == "1" %}<p class="success" role="status">Expense reversed; original history preserved.</p>{% endif %}
+{% if request.args.get("cost_corrected") == "1" %}<p class="success" role="status">Expense cost corrected; original history preserved.</p>{% endif %}
+{% if request.args.get("cost_invalid") == "1" %}<p class="error" role="alert">Cost not corrected. Enter a changed amount or leave it unknown, give the review reason, and check the job is still editable.</p>{% endif %}
 {% if request.args.get("conflict") == "1" %}<p class="error" role="alert">This job changed. Review the latest revision.</p>{% endif %}
 {% if work.can_edit_expenses %}
 <form class="panel" method="post" action="/hq/work/{{ work.id }}/expenses">
@@ -58,7 +60,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p class="hint">Saves advance the canonical job revision. Retry with the same operation ID cannot duplicate a cost.</p>
 <button type="submit">Save actual expense</button>
 </form>
-{% else %}<div class="panel"><p>New expenses and corrections are available only on approved or in-progress jobs. Closed job evidence is read-only.</p></div>{% endif %}
+{% else %}<div class="panel"><p>New expenses and corrections are available only on non-archived approved or in-progress jobs. Closed or archived job evidence is read-only.</p></div>{% endif %}
 <section class="panel"><h2>Expense history</h2>
 {% if work.entries %}<ol>
 {% for entry in work.entries %}
@@ -68,6 +70,17 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% if entry.source_note %} · {{ entry.source_note }}{% endif %}</p>
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time></p>
 {% if work.can_edit_expenses and not entry.voided_at %}
+<details><summary>Correct actual cost</summary>
+<form method="post" action="/hq/work/{{ work.id }}/expenses/{{ entry.entry_id }}/cost">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ work.revision }}">
+<input type="hidden" name="operation_id" value="{{ operation_id }}">
+<label for="cost-{{ entry.entry_id }}">Corrected amount (£; blank means unknown)</label>
+<input id="cost-{{ entry.entry_id }}" name="allocated_cost_pounds" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" value="{{ '%.2f'|format(entry.allocated_cost_pence/100) if entry.allocated_cost_pence is not none else '' }}">
+<label for="reason-{{ entry.entry_id }}">Corrected evidence or reason (required)</label>
+<input id="reason-{{ entry.entry_id }}" name="reason" maxlength="160" required>
+<p class="hint">Replaces this amount atomically, preserving the original entry and evidence. Does not create a payment or bank transaction.</p>
+<button type="submit">Save corrected cost</button></form></details>
 <form method="post" action="/hq/work/{{ work.id }}/expenses/{{ entry.entry_id }}/void">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
