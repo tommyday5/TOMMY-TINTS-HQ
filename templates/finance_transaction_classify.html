@@ -4,6 +4,7 @@
 <h1>Review transaction classification</h1>
 <p><a href="{{ url_for('native_finance.classification_report_page',month=parent.day[:7],review='pending') }}">Return to outstanding classifications</a></p>
 <article><h2>{{ parent.description }}</h2><p>{{ parent.day }} · £{{ '%.2f'|format(parent.amount/100) }}</p><p>Revision {{ parent.revision }} · Manual HQ entry, not verified bank evidence.</p><p>Only the category and owner-reviewed flag can change here. Amount, date and description remain unchanged.</p></article>
+<p><a href="/hq/finance/category-rules">Manage expense category rules</a></p>{% if rule_hint %}<article><h2>Owner review hint — not applied</h2><p>{{ rule_hint.category|replace('_',' ') }} · {{ rule_hint.guidance }}</p><p>Check the receipt or other evidence before selecting a category below.</p></article>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if parent.archived or split %}
 <p>This transaction is {% if parent.archived %}archived{% else %}split{% endif %}. Restore it or withdraw the split before editing its parent classification.</p>

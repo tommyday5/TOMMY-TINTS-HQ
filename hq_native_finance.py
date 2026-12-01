@@ -290,3 +290,6 @@ from hq_supplier_statement_links import register as register_supplier_statement_
 register_supplier_statement_links(finance)
 
 import hq_money_visual  # noqa: E402,F401
+
+from hq_category_rules import register as register_category_rules
+register_category_rules(finance)
