@@ -291,6 +291,8 @@ def evidence_snapshot(case_id):
 
 
 def register(bp):
+    from hq_asset_register import register as register_assets
+    register_assets(bp)
     @bp.route("/hq/finance/creditors", methods=["GET", "POST"])
     @required
     def creditor_cases():
