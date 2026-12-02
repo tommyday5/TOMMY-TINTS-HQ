@@ -233,6 +233,12 @@ class MonthlyTargetTests(unittest.TestCase):
                  price=None, costs=None, difference=None, labour=None, materials=None, expenses=None),
             dict(service="Synthetic bodywork", archived=True, count=1, comparable=1, missing=0,
                  price=10000, costs=25000, difference=-15000, labour=20000, materials=5000, expenses=0)])
+        self.assertEqual(jobs["period_services"],[jobs["services"][0]])
+        self.assertEqual(jobs["period_review"],[])
+        past=current_month_report(date(2026,12,2),"2026-10")["jobs"]
+        self.assertEqual(past["period_services"],[jobs["services"][2]])
+        self.assertEqual(past["period"]["difference"],-15000)
+        self.assertEqual(current_month_report(self.today,"2026-09")["jobs"]["period_services"],[])
         self.assertEqual(sum(g["count"] for g in jobs["services"]),jobs["count"])
         self.assertIsNone(jobs["final_profit"])
         self.assertFalse(jobs["reconciled"])
@@ -244,6 +250,15 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Current completed-job contribution review",page.data)
         self.assertIn(b"Completed-job contribution by current service",page.data)
+        self.assertIn(b"Selected month",page.data)
+        past_page=self.client.get("/hq/finance/monthly-target?month=2026-10")
+        self.assertEqual(past_page.status_code,200)
+        section=past_page.data.split(b"contribution by service</h3>",1)[1].split(
+            b"Completed-job contribution by current service",1)[0]
+        self.assertIn(b"Synthetic bodywork",section)
+        self.assertIn(b"Archived",section)
+        self.assertNotIn(b"Synthetic tint",section)
+        self.assertNotIn(b"Synthetic bodywork",app.test_client().get("/book").data)
         self.assertIn(b"Jobs marked completed in HQ this month",page.data)
         self.assertIn(b"Synthetic bodywork",page.data)
         self.assertNotIn(b"Synthetic bodywork",app.test_client().get("/book").data)
@@ -256,6 +271,20 @@ class MonthlyTargetTests(unittest.TestCase):
         updated=current_month_report(self.today)["jobs"]
         self.assertEqual(updated["period"]["missing"],1)
         self.assertIsNone(updated["period"]["difference"])
+        self.assertEqual(updated["period_services"][0]["missing"],1)
+        self.assertIsNone(updated["period_services"][0]["costs"])
+        self.assertEqual(updated["period_review"][0]["id"],f"{1:032x}")
+        self.assertIn("Materials cost missing",updated["period_review"][0]["reasons"])
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=1 WHERE id=?", (f"{2:032x}",))
+            db.execute("INSERT INTO hq_work_audit VALUES(?,?,?,?,?,?,?)",
+                       ("audit2",f"{2:032x}",1,"status",json.dumps({"kind":"job","status":"in_progress"}),
+                        json.dumps({"kind":"job","status":"completed"}),"2026-11-26T20:00:00+00:00"))
+        reviewed=current_month_report(self.today)["jobs"]
+        self.assertEqual(reviewed["period"]["count"],2)
+        self.assertEqual(reviewed["period"]["missing"],2)
+        self.assertIsNone(reviewed["period_services"][1]["service"])
+        self.assertEqual({row["id"] for row in reviewed["period_review"]},{f"{1:032x}",f"{2:032x}"})
         self.assertEqual(updated["services"][0]["missing"],1)
         self.assertIsNone(updated["services"][0]["costs"])
         self.assertIsNone(updated["services"][1]["service"])
