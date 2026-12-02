@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from customer_request_store import storage_ready
 from hq_core_records import work_summary, recent_work_records, read_work_record
+from hq_assistant_jobs import job_lookup, job_query
 from hq_spending_reader import build_spending_report
 
 
@@ -179,7 +180,15 @@ def answer(message):
         if command.startswith(("hq record ", "show hq record ",
                                "hq work record ", "show hq work record ")):
             raise ValueError("Use 'HQ record' followed by its 32-character HQ reference")
-        return None
+        query = job_query(command)
+        if query is None:
+            return None
+        if not storage_ready():
+            raise LocalRecordsUnavailable("HQ job storage is unavailable.")
+        try:
+            return _result(job_lookup(*query))
+        except sqlite3.Error as exc:
+            raise LocalRecordsUnavailable("HQ could not read the job cards. Please try again.") from exc
     if not storage_ready():
         raise LocalRecordsUnavailable("Persistent HQ records storage is unavailable; no records were read.")
 
