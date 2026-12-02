@@ -63,11 +63,26 @@ def reconcile(total, items):
     parts = [row.strip() for row in items.splitlines() if row.strip()]
     if not 1 <= len(parts) <= 25:
         raise ValueError("Enter 1–25 item amounts, one per line, using a minus sign for credits.")
-    values = [(-1 if row.startswith("-") else 1) * _pence(row.removeprefix("-")) for row in parts]
+    rows, values = [], []
+    for index, row in enumerate(parts, 1):
+        label, sep, amount = row.rpartition("|")
+        if not sep:
+            label, amount = "", row
+        else:
+            label, amount = label.strip(), amount.strip()
+            if not label or len(label) > 85 or "|" in label or any(ord(c) < 32 or ord(c) == 127 for c in label):
+                raise ValueError("Use one short source label before |, followed by the signed amount.")
+        value = (-1 if amount.startswith("-") else 1) * _pence(amount.removeprefix("-"))
+        values.append(value)
+        rows.append({"line": index, "source": label or "Source not specified",
+                     "amount": ("−" if value < 0 else "") + display_money(abs(value))})
     claimed, explained = _pence(total), sum(values)
     gap = claimed - explained
     return {"claimed": display_money(claimed), "explained": ("−" if explained < 0 else "") + display_money(abs(explained)),
-            "gap": ("−" if gap < 0 else "") + display_money(abs(gap)), "matched": gap == 0}
+            "gap": ("−" if gap < 0 else "") + display_money(abs(gap)), "matched": gap == 0,
+            "direction": "Demand exceeds entered items" if gap > 0 else
+                         "Entered items exceed demand" if gap < 0 else "Totals agree",
+            "rows": rows}
 
 
 def read_invoice(identifier):
@@ -290,7 +305,7 @@ def register(app, gmail_token):
                 elif action == "reconcile":
                     total = field(args, "claimed_total", 14)
                     items = args.get("item_amounts", "")
-                    if len(items) > 420:
+                    if len(items) > 2600:
                         raise ValueError("Keep the itemisation to at most 25 lines.")
                     amounts = reconcile(total, items)
                 elif not record:
@@ -310,7 +325,7 @@ def register(app, gmail_token):
                     source = field(args, "clause_page", 85)
                     if kind == "creditor" and args.get("include_amounts") == "yes":
                         items = args.get("item_amounts", "")
-                        if len(items) > 420:
+                        if len(items) > 2600:
                             raise ValueError("Keep the itemisation to at most 25 lines.")
                         amounts = reconcile(field(args, "claimed_total", 14), items)
                     draft = response_draft(kind, record, source, args.get("court") == "yes", amounts)

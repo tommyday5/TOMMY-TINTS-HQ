@@ -44,6 +44,80 @@ class ResidentialTests(unittest.TestCase):
    self.assertIn(saved.location.encode(),self.c.get(path).data)
   self.assertEqual(app.test_client().get(saved.location).status_code,302)
 
+ def test_edit_saved_property_draft_is_revisioned_and_private(self):
+  data=dict(self.form, action='save_job',notes='Initial scope')
+  with patch('hq_residential.rules',side_effect=AssertionError):
+   saved=self.c.post('/hq/residential-tinting',data=data)
+  self.assertEqual(saved.status_code,303)
+  path=saved.location
+  edit=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',confirm='yes',
+            reason='Customer confirmed scope',address='Revised property',notes='Revised scope',
+            film_description='Revised film')
+  self.assertEqual(app.test_client().post(path,data=edit).status_code,302)
+  self.assertEqual(self.c.post(path,data=dict(edit,csrf='bad')).status_code,403)
+  self.assertEqual(self.c.post(path,data=dict(edit,confirm='no')).status_code,400)
+  self.assertEqual(self.c.post(path,data=dict(edit,address='')).status_code,400)
+  self.assertEqual(self.c.post(path,data=edit).status_code,303)
+  self.assertEqual(self.c.post(path,data=edit).status_code,303)
+  self.assertEqual(self.c.post(path,data=dict(edit,notes='Different scope')).status_code,409)
+  self.assertEqual(self.c.post(path,data=dict(edit,operation=uuid.uuid4().hex)).status_code,409)
+  page=self.c.get(path)
+  self.assertIn(b'Revised scope',page.data)
+  self.assertIn(b'Revised property',page.data)
+  self.assertIn(b'Customer confirmed scope',page.data)
+  with connect() as db:
+   card=db.execute('SELECT * FROM hq_property_jobs WHERE id=?',(data['operation'],)).fetchone()
+   self.assertEqual(card['customer_id'],self.cid)
+   self.assertEqual(card['address'],'Revised property')
+   event=db.execute('SELECT * FROM hq_property_job_edits WHERE job_id=?',(data['operation'],)).fetchall()
+   self.assertEqual(len(event),1)
+   self.assertIn('Initial scope',event[0]['before_details'])
+   self.assertIn('Revised scope',event[0]['after_details'])
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_quotes').fetchone()[0],0)
+  self.assertEqual(self.c.post('/hq/residential-tinting',data=data).location,path)
+  self.assertIn(b'Revised scope',self.c.get(path).data)
+
+ def test_property_draft_estimate_association_is_private_reversible_and_revision_bound(self):
+  url='/hq/residential-tinting'
+  with patch('hq_residential.rules',return_value=P):
+   preview=self.c.post(url,data=self.form)
+   signature=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+   estimate=self.c.post(url,data=dict(self.form,action='save',confirm='yes',stamp=signature))
+  self.assertEqual(estimate.status_code,303)
+  qid=estimate.location.split('quote=')[1]
+  def draft(address):
+   return self.c.post(url,data=dict(self.form,operation=uuid.uuid4().hex,action='save_job',address=address)).location
+  card=draft(self.form['address'])
+  duplicate=draft(self.form['address'])
+  mismatch=draft('Different property')
+  self.assertIn(qid.encode(),self.c.get(card).data)
+  self.assertNotIn(qid.encode(),self.c.get(mismatch).data)
+  op=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',job_revision='0',action='link',quote_id=qid,
+          reason='Reviewed exact property estimate',confirm='yes')
+  link=card+'/estimate'
+  self.assertEqual(app.test_client().post(link,data=op).status_code,302)
+  self.assertEqual(self.c.post(link,data=dict(op,csrf='bad')).status_code,403)
+  self.assertEqual(self.c.post(mismatch+'/estimate',data=op).status_code,409)
+  self.assertEqual(self.c.post(link,data=op).status_code,303)
+  self.assertEqual(self.c.post(link,data=op).status_code,303)
+  self.assertEqual(self.c.post(duplicate+'/estimate',data=dict(op,operation=uuid.uuid4().hex)).status_code,409)
+  self.assertIn(b'Matches reviewed draft revision',self.c.get(card).data)
+  edit=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',confirm='yes',reason='Scope changed',
+            address=self.form['address'],notes='New scope',film_description='New film')
+  self.assertEqual(self.c.post(card,data=edit).status_code,303)
+  self.assertIn(b'Draft changed',self.c.get(card).data)
+  withdraw=dict(op,operation=uuid.uuid4().hex,revision='1',action='unlink',quote_id='',reason='Withdraw stale estimate')
+  self.assertEqual(self.c.post(link,data=withdraw).status_code,409)
+  withdraw['job_revision']='1'
+  self.assertEqual(self.c.post(link,data=withdraw).status_code,303)
+  self.assertEqual(self.c.post(link,data=withdraw).status_code,303)
+  self.assertEqual(self.c.post(duplicate+'/estimate',data=dict(op,operation=uuid.uuid4().hex)).status_code,303)
+  with connect() as db:
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_property_quote_events').fetchone()[0],3)
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_quotes').fetchone()[0],1)
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_work_records').fetchone()[0],1)
+  self.assertEqual(app.test_client().get(card).status_code,302)
+
  def test_inline_new_customer_estimate_creates_contact_only_on_confirm(self):
   data=dict(self.form,customer_id='new',customer_name='New homeowner',email='residential@example.invalid')
   with patch('hq_residential.rules',return_value=P):
@@ -198,8 +272,29 @@ class ResidentialTests(unittest.TestCase):
   self.assertEqual(customer.post(customer_path,data={**reply,'csrf':'bad'}).status_code,403)
   with connect() as db:
    before=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
+  draft=self.c.post(url,data=dict(self.form,operation=uuid.uuid4().hex,action='save_job')).location
+  association=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',job_revision='0',action='link',
+                   quote_id=quote_id,reason='Reviewed property and scope',confirm='yes')
+  self.assertEqual(self.c.post(draft+'/estimate',data=association).status_code,303)
+  authorise=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',job_revision='0',link_revision='1',
+                 publication=pid,action='authorise',reason='Reviewed accepted installation scope',confirm='yes')
+  authpath=draft+'/authorisation'
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,409)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
+  self.assertIn(b'Authorise accepted work',self.c.get(draft).data)
+  self.assertNotIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(customer.post(authpath,data=authorise).status_code,302)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,csrf='bad')).status_code,403)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,publication=uuid.uuid4().hex)).status_code,409)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,link_revision='0')).status_code,409)
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,303)
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,303)
+  self.assertIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,reason='Different reason')).status_code,409)
+  self.assertNotIn(b'Reviewed accepted installation scope',customer.get(customer_path).data)
+  with connect() as db:
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_property_authorisations').fetchone()[0],1)
   self.assertEqual(customer.post(customer_path,data={**reply,'decision':'declined'}).status_code,409)
   self.assertIn(b'accepted',self.c.get(path).data)
   self.assertTrue(customer.get(pdf_path).data.startswith(b'%PDF-'))
@@ -216,6 +311,12 @@ class ResidentialTests(unittest.TestCase):
    self.assertIn('Not separately recorded', ' '.join(public_document_lines({**p,'public_scope':None})))
   with connect() as db: db.execute('UPDATE customer_requests SET notes=? WHERE id=?',('Revised scope',rid))
   self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
+  self.assertIn(b'Authorisation stale',self.c.get(draft).data)
+  withdrawal=dict(authorise,operation=uuid.uuid4().hex,revision='1',action='withdraw',reason='Source scope changed')
+  self.assertEqual(self.c.post(authpath,data=withdrawal).status_code,303)
+  self.assertEqual(self.c.post(authpath,data=withdrawal).status_code,303)
+  self.assertNotIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,operation=uuid.uuid4().hex,revision='2')).status_code,409)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,404)
   self.assertEqual(customer.get(pdf_path).status_code,404)
   self.assertTrue(self.c.get(owner_pdf).data.startswith(b'%PDF-'))

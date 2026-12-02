@@ -29,7 +29,15 @@ def pdf():
 class CaseAssistantTests(unittest.TestCase):
     def test_reconcile_and_cautious_drafts(self):
         amounts = reconcile("475.00", "350\n25\n-50")
-        self.assertEqual(amounts, dict(claimed="£475.00", explained="£325.00", gap="£150.00", matched=False))
+        self.assertEqual({k: amounts[k] for k in ("claimed", "explained", "gap", "matched")},
+                         dict(claimed="£475.00", explained="£325.00", gap="£150.00", matched=False))
+        labelled = reconcile("20", "Invoice p1 line 2 | 25\nCredit note p2 | -2")
+        self.assertEqual(labelled["gap"], "−£3.00")
+        self.assertEqual(labelled["direction"], "Entered items exceed demand")
+        self.assertEqual(labelled["rows"][1], {"line": 2, "source": "Credit note p2", "amount": "−£2.00"})
+        for invalid in ("| 25", "A | B | 25", "A\tB | 25", "A | 2.001"):
+            with self.assertRaises(ValueError):
+                reconcile("20", invalid)
         for text in ("+350", "10.001", "0e2"):
             with self.assertRaises(ValueError):
                 reconcile("350", text)
@@ -125,11 +133,13 @@ class CaseAssistantTests(unittest.TestCase):
             self.assertNotIn(b'id="draftText"', revoked.data)
             with patch("hq_case_assistant.gmail._get") as provider:
                 draft = client.post(path, data={**data, "reviewed": "yes", "clause_page": "Clause 10, page 2",
-                    "include_amounts": "yes", "claimed_total": "50", "item_amounts": "25"})
+                    "include_amounts": "yes", "claimed_total": "50", "item_amounts": "Invoice p2 line 3 | 25"})
                 provider.assert_not_called()
             self.assertEqual(draft.status_code, 200)
             self.assertIn(b"Clause 10, page 2", draft.data)
             self.assertIn("£25.00 difference".encode(), draft.data)
+            self.assertIn(b"Invoice p2 line 3", draft.data)
+            self.assertIn(b"Demand exceeds entered items", draft.data)
             with connect() as db:
                 self.assertEqual(db.execute("SELECT revision FROM hq_creditor_cases WHERE id=?", (identifier,)).fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_creditor_case_events").fetchone()[0], 1)

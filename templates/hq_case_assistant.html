@@ -72,12 +72,15 @@
 {% for page in pdf.pages %}<details {% if page.matched %}open{% endif %}><summary>Page {{ page.page }}{% if page.excerpt_only %} · excerpt only{% endif %}</summary><p>{{ page.excerpt }}</p></details>{% endfor %}
 {% endif %}
 <form method="post">{{ hidden() }}
-<label for="claimed">Total claimed (£)</label><input id="claimed" name="claimed_total" inputmode="decimal" maxlength="14">
-<label for="items">Item amounts, one per line. Use minus for credits; don’t include the printed total again.</label>
-<textarea id="items" name="item_amounts" rows="4" maxlength="420" placeholder="350.00&#10;25.00&#10;-50.00"></textarea>
+<label for="claimed">Total claimed (£)</label><input id="claimed" name="claimed_total" inputmode="decimal" maxlength="14" value="{{ request.form.get('claimed_total','') }}">
+<label for="items">One amount per line. Optionally add a source reference, then | and the signed amount. Use minus for credits; do not repeat the printed total.</label>
+<textarea id="items" name="item_amounts" rows="5" maxlength="2600" placeholder="Invoice A p1 line 2 | 350.00&#10;Agreement p4 clause 10 | 25.00&#10;Credit note B p1 | -50.00">{{ request.form.get('item_amounts','') }}</textarea>
 <button name="action" value="reconcile">Check the itemised total</button>
 </form>
-{% if amounts %}<p><strong>Claimed: {{ amounts.claimed }} · Entered items: {{ amounts.explained }} · Difference: {{ amounts.gap }}</strong>. This checks arithmetic only, not whether the charges are valid.</p>{% endif %}
+{% if amounts %}<p><strong>Claimed: {{ amounts.claimed }} · Entered items: {{ amounts.explained }} · Difference: {{ amounts.gap }}</strong>. {{ amounts.direction }}. This checks arithmetic only, not whether the charges are valid. Source labels are owner-entered, not verified citations.</p>
+<table><thead><tr><th>Line</th><th>Source reference</th><th>Signed amount</th></tr></thead><tbody>
+{% for item in amounts.rows %}<tr><td>{{ item.line }}</td><td>{{ item.source }}</td><td>{{ item.amount }}</td></tr>{% endfor %}
+</tbody></table>{% endif %}
 </section>
 <section class="card"><h2>4. Review and prepare a reply</h2>
 <p>Independently check the sender, the reference and any new payment instructions using known contact details. This workspace never calls anyone, treats an email as proof of identity or approves a payment.</p>
