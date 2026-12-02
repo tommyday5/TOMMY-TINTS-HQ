@@ -317,7 +317,8 @@ def register(bp):
                     if not item:
                         abort(404)
                     events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
-                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed
+                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed,
+                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=json_extract(e.payload,'$.target')) AS source_reversed
                         FROM hq_workshop_stock_events e
                         LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=CASE WHEN e.action='link_cost' THEN json_extract(e.payload,'$.target') ELSE e.operation END
                         LEFT JOIN hq_work_records w ON w.id=e.work_id
