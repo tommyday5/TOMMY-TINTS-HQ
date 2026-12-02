@@ -242,9 +242,21 @@ class NativeMaterialLedgerTests(unittest.TestCase):
         self.assertEqual(zero["actual_material_cost_pence"], 0)  # Owner explicitly entered zero.
         change_work_status(self.work_id, "in_progress", expected_revision=4)
         change_work_status(self.work_id, "completed", expected_revision=5)
-        self.assertIn(b"Closed or draft records", self.client.get(self.url).data)
-        self.assertNotIn(b"Save material usage", self.client.get(self.url).data)
+        page = self.client.get(self.url).data
+        self.assertIn(b"Record late completed-job material", page)
+        self.assertIn(b'name="completed_review" value="yes" required', page)
+        self.assertNotIn(b"Reverse mistaken usage entry", page)
         self.assertEqual(self.client.post(self.url, data=self.form(revision="6")).status_code, 400)
+        self.assertEqual(self.client.post(self.url, data=self.form(
+            revision="6", material_name="Late synthetic primer", completed_review="yes",
+            source_note="")).status_code, 400)
+        self.assertEqual(material_ledger_snapshot(self.work_id)["revision"], 6)
+        self.assertEqual(material_ledger_snapshot(self.work_id)["entry_count"], 1)
+        entry = material_ledger_snapshot(self.work_id)["entries"][0]
+        self.assertEqual(self.client.post(self.url + "/" + entry["entry_id"] + "/void",
+            data={"csrf": "material-csrf", "revision": "6"}).status_code, 400)
+        self.assertEqual(material_ledger_snapshot(self.work_id)["revision"], 6)
+        self.assertEqual(read_work_record(self.work_id)["status"], "completed")
 
     def test_stale_conflicting_replays_and_revision_is_shared_with_work_time(self):
         self.login()
