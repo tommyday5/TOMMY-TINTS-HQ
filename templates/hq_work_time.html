@@ -39,7 +39,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <p role="status"><strong>Saved {{ posted.minutes // 60 }}h {{ posted.minutes % 60 }}m to {{ work.make }} {{ work.model }}</strong>{% if work.registration %} · {{ work.registration }}{% endif %}</p>
 <p>{{ stages.get(posted.stage, 'Workshop activity') }} · {% if posted.hourly_cost_pence is not none %}£{{ '%.2f'|format(((posted.minutes * posted.hourly_cost_pence + 30) // 60)/100) }} internal labour for this entry{% else %}hourly cost missing for this entry{% endif %}.</p>
 <p>Total saved on this job: <strong>{{ work.minutes_total // 60 }}h {{ work.minutes_total % 60 }}m</strong>{% if work.actual_labour_cost_pence is not none %} · <strong>£{{ '%.2f'|format(work.actual_labour_cost_pence/100) }}</strong> internal labour{% else %} · internal labour total unknown{% endif %}.</p>
-<div class="entry-actions"><a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a>{% if work.unknown_rate_count and work.can_edit_time %}<a href="{{ url_for('.edit_work_time', work_id=work.id, rates='missing', _anchor='saved-time-entries') }}">Review missing hourly costs</a>{% endif %}</div>
+<div class="entry-actions"><a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a>{% if work.unknown_rate_count and (work.can_edit_time or work.can_review_completed_time) %}<a href="{{ url_for('.edit_work_time', work_id=work.id, rates='missing', _anchor='saved-time-entries') }}">Review missing hourly costs</a>{% endif %}</div>
 </section>
 {% endif %}
 {% if reviewing %}
@@ -196,7 +196,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 </details>
 {% if work.can_edit_time and not timer %}
 {% include '_hq_time_entry_form.html' %}
-{% elif not work.can_edit_time %}<p>New time entries and corrections require approved or in-progress jobs. Existing records remain visible.</p>
+{% elif not work.can_edit_time %}{% if work.can_review_completed_time %}<p class="notice">Completed-job review: new time entries, timer actions and reversals remain locked. Correct a saved hourly cost or reduce accidentally over-recorded minutes below with evidence and explicit approval. Job status and agreed price remain unchanged.</p>{% else %}<p>New time entries and corrections require approved or in-progress jobs. Existing records remain visible.</p>{% endif %}
 {% endif %}
 {% if timer_history is defined %}
 <details class="panel" id="sessionHistory"><summary>Persistent timer audit history</summary>
@@ -228,7 +228,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 {% if entry.note %}<p>{{ entry.note }}</p>{% endif %}
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time>
 · {% if entry.hourly_cost_pence is none %}internal hourly cost unknown{% else %}£{{ '%.2f'|format(entry.hourly_cost_pence/100) }}/hour recorded{% endif %}</p>
-{% if work.can_edit_time and not entry.voided_at %}
+{% if (work.can_edit_time or work.can_review_completed_time) and not entry.voided_at %}
 <details{% if work.missing_rates_view %} open{% endif %}><summary>Correct internal hourly cost (keep minutes)</summary>
 <form method="post" action="{{ url_for('.correct_time_entry_rate', work_id=work.id, entry_id=entry.entry_id, rates='missing' if work.missing_rates_view else none) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -237,6 +237,7 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <label>Corrected internal hourly cost (£/hour)<input name="hourly_cost_pounds" type="number" inputmode="decimal" min="0" max="10000" step="0.01" value="{{ '%.2f'|format(entry.hourly_cost_pence/100) if entry.hourly_cost_pence is not none else '' }}"></label>
 <p class="hint">Blank explicitly clears the cost to unknown. This does not change recorded minutes, activity or customer price.</p>
 <label>Correction reason<input name="reason" required maxlength="160"></label>
+{% if work.can_review_completed_time %}<label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve this internal cost correction on the completed job.</label>{% endif %}
 <button class="secondary" type="submit">Save corrected rate</button>
 </form></details>
 {% if entry.minutes > 1 %}
@@ -248,14 +249,15 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <label>Corrected actual minutes<input name="minutes" type="number" inputmode="numeric" min="1" max="{{ entry.minutes - 1 }}" step="1" required></label>
 <p class="hint">Only reduce time accidentally over-recorded. Hourly cost, activity, customer price and original measured evidence are preserved.</p>
 <label>Correction reason<input name="reason" required maxlength="160"></label>
+{% if work.can_review_completed_time %}<label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve this reduction of saved working minutes on the completed job.</label>{% endif %}
 <button class="secondary" type="submit">Save corrected minutes</button>
 </form></details>
 {% endif %}
-<form method="post" action="/hq/work/{{ work.id }}/time/{{ entry.entry_id }}/void">
+{% if work.can_edit_time %}<form method="post" action="/hq/work/{{ work.id }}/time/{{ entry.entry_id }}/void">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <button class="secondary" type="submit">Reverse mistaken entry</button>
-</form>
+</form>{% endif %}
 {% endif %}
 </li>
 {% endfor %}
