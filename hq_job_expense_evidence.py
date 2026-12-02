@@ -93,6 +93,9 @@ def digest(value):
 
 def preview(db, expense_id, ref, reason, split_line=None):
     data = context(db, expense_id, ref, reason, split_line)
+    from hq_workshop_stock import purchase_links
+    if any(json.loads(link["payload"])["transaction"] == ref for link in purchase_links(db)):
+        raise ValueError("Debit already linked to a stock purchase; withdraw that evidence first.")
     for link in active_links(db):
         if link["expense_id"] == expense_id:
             raise ValueError("Expense already linked. Withdraw that evidence first.")
