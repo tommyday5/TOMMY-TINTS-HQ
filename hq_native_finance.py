@@ -293,3 +293,6 @@ import hq_money_visual  # noqa: E402,F401
 
 from hq_category_rules import register as register_category_rules
 register_category_rules(finance)
+
+from hq_job_expense_evidence import register as register_job_expense_evidence
+register_job_expense_evidence(finance)

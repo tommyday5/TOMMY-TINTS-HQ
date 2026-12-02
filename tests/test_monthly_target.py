@@ -289,3 +289,79 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertIn(("/hq/finance/command?bill="+"a"*32).encode(),page.data)
         self.assertNotIn(b"Synthetic payable",app.test_client().get("/book").data)
         self.assertFalse(updated["bank_verified"])
+
+    def test_job_expense_debit_link_owner_lifecycle_and_no_double_count(self):
+        from hq_job_expense_evidence import preview, active_links
+        url = "/hq/finance/job-expense-evidence"
+        self.assertEqual(self.client.get(url).status_code,302)
+        self.assertIsNone(current_month_report(self.today)["expense_links"]["linked"])
+        self.add("a",-2500,"fuel")
+        self.add("b",-2500,"fuel")
+        self.add("c",-3000,"fuel")
+        work, entry = "1"*32, "2"*32
+        with connect() as db:
+            db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                       ("c",None,"Synthetic customer","","","2026-11-01"))
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       ("v","c","Synthetic","Car","","","2026-11-01"))
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (work,"HQ-"+work,"c","v","job","Synthetic job","","","","completed",50000,0,1,"2026-11-01"))
+            db.execute("INSERT INTO hq_work_expense_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (entry,work,"operation","fingerprint","transport","Synthetic travel",2500,
+                 "Synthetic invoice","actor","2026-11-01",None,None))
+            with self.assertRaises(ValueError):
+                preview(db,entry,"c"*32,"wrong amount")
+            for invalid in ("a"*31, "a"*33, "g"*32, "a"*32+"\n", "a"*32+r"\Z"):
+                with self.assertRaises(ValueError):
+                    preview(db,entry,invalid,"Invalid identifier")
+            proposed=preview(db,entry,"a"*32,"Synthetic invoice matched")
+        before=current_month_report(self.today)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get(url)
+        self.assertEqual(page.status_code,200)
+        self.assertEqual(page.headers["Cache-Control"],"no-store")
+        self.assertIn(b"Synthetic travel",page.data)
+        self.assertNotIn(b"Synthetic travel",app.test_client().get("/book").data)
+        form=dict(csrf="target-csrf",expense=entry,transaction="a"*32,reason="Synthetic invoice matched")
+        self.assertEqual(self.client.post(url,data={**form,"csrf":"wrong","action":"preview"}).status_code,403)
+        self.assertIn(b"Review exact evidence",self.client.post(url,data={**form,"action":"preview"}).data)
+        save_form={**form,"action":"save","operation":"3"*32,"approval":proposed["approval"]}
+        self.assertEqual(self.client.post(url,data=save_form).status_code,409)
+        save_form["confirm"]="yes"
+        self.assertEqual(self.client.post(url,data=save_form).status_code,200)
+        self.assertEqual(self.client.post(url,data=save_form).status_code,200)
+        self.assertIn(b"Current evidence",self.client.get(url).data)
+        after=current_month_report(self.today)
+        self.assertEqual(after["expense_links"],dict(matched=1,stale=0,linked=2500))
+        self.assertEqual(after["expenses"],before["expenses"])
+        self.assertEqual(after["cash_movement"],before["cash_movement"])
+        self.assertEqual(after["jobs"],before["jobs"])
+        self.assertFalse(after["bank_verified"])
+        self.assertIn(b"Review, save or withdraw job expense evidence links",
+                      self.client.get("/hq/finance/monthly-target").data)
+        with connect() as db:
+            self.assertEqual(len(active_links(db)),1)
+            link_id=active_links(db)[0]["id"]
+            with self.assertRaises(ValueError):
+                preview(db,entry,"b"*32,"Duplicate expense")
+            db.execute("UPDATE finance_transactions SET revision=revision+1 WHERE id=?",("a"*32,))
+        self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=0,stale=1,linked=None))
+        self.assertEqual(self.client.post(url,data=save_form).status_code,409)
+        withdrawal=dict(csrf="target-csrf",action="withdraw",target=str(link_id),
+                        reason="Source changed",operation="4"*32,confirm="yes")
+        self.assertEqual(self.client.post(url,data=withdrawal).status_code,200)
+        self.assertEqual(self.client.post(url,data=withdrawal).status_code,200)
+        self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=0,stale=0,linked=None))
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_job_expense_links").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_expense_entries").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],3)
+            new=preview(db,entry,"b"*32,"Another source")
+            db.execute("UPDATE hq_work_expense_entries SET voided_at='changed' WHERE entry_id=?",(entry,))
+        stale_form={**save_form,"transaction":"b"*32,"reason":"Another source",
+                    "operation":"5"*32,"approval":new["approval"]}
+        self.assertEqual(self.client.post(url,data=stale_form).status_code,409)
