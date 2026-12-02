@@ -248,7 +248,8 @@ def property_quote_review(card, job_revision):
                         candidates.append(dict(id=quote["id"], created_at=quote["created_at"],
                             total=json.loads(quote["result"])["total"], notes=json.loads(quote["details"]).get("notes","")))
         return dict(events=events,active=active,fresh=fresh,candidates=candidates,
-                    revision=events[0]["revision"] if events else 0, operation=uuid.uuid4().hex)
+                    revision=events[0]["revision"] if events else 0, operation=uuid.uuid4().hex,
+                    authorisation=property_authorisation_review(db, card, job_revision, events[0] if events else None))
 
 
 @residential.post("/hq/residential-tinting/jobs/<job_id>/estimate")
@@ -317,6 +318,113 @@ def property_quote_link(job_id):
         db.execute("""INSERT INTO hq_property_quote_events
             (job_id,revision,operation,actor,action,quote_id,job_revision,reason)
             VALUES(?,?,?,?,?,?,?,?)""",(job_id,current+1,op,actor,action,qid,jrev,reason))
+    return redirect(target,303)
+
+
+def property_authorisation_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_property_authorisations(
+        job_id TEXT NOT NULL REFERENCES hq_property_jobs(id),
+        revision INTEGER NOT NULL, operation TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('authorise','withdraw')),
+        publication_id TEXT NOT NULL REFERENCES hq_residential_publications(id),
+        job_revision INTEGER NOT NULL, link_revision INTEGER NOT NULL,
+        reason TEXT NOT NULL, occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(job_id,revision))""")
+
+
+def property_authorisation_review(db, card, job_revision, link):
+    """Current customer acceptance is necessary but never itself work authorisation."""
+    from hq_residential_publications import current
+    names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    events = []
+    if "hq_property_authorisations" in names:
+        events = [dict(r) for r in db.execute(
+            "SELECT * FROM hq_property_authorisations WHERE job_id=? ORDER BY revision DESC", (card["id"],))]
+    active = events[0] if events and events[0]["action"] == "authorise" else None
+    publication = None
+    if (link and link["action"] == "link" and link["job_revision"] == job_revision
+            and "hq_residential_publications" in names):
+        quote = db.execute("SELECT * FROM hq_residential_quotes WHERE id=?", (link["quote_id"],)).fetchone()
+        if property_quote_matches(card, quote):
+            row = db.execute("""SELECT * FROM hq_residential_publications
+                WHERE quote_id=? AND customer_id=? AND withdrawn_at IS NULL
+                AND decision='accepted' AND decided_at IS NOT NULL""",
+                (link["quote_id"], card["customer_id"])).fetchone()
+            if row and row["public_scope"] and current(db, row):
+                publication = dict(row)
+    fresh = bool(active and publication and active["publication_id"] == publication["id"]
+                 and active["job_revision"] == job_revision and active["link_revision"] == link["revision"])
+    return dict(events=events, active=active, publication=publication, fresh=fresh,
+                revision=events[0]["revision"] if events else 0, operation=uuid.uuid4().hex)
+
+
+@residential.post("/hq/residential-tinting/jobs/<job_id>/authorisation")
+@required
+def property_authorise(job_id):
+    from hq_property_jobs import property_tables, property_edit_tables
+    from hq_residential_publications import setup
+    if not storage_ready():
+        abort(503)
+    if not re.fullmatch("[a-f0-9]{32}", job_id):
+        abort(404)
+    if not request.content_length or request.content_length > 12000:
+        abort(413)
+    csrf, actor = session.get("csrf"), session.get("google_sub")
+    if not csrf or not actor or not hmac.compare_digest(request.form.get("csrf",""), csrf):
+        abort(403)
+    keys = {"csrf","operation","revision","job_revision","link_revision","publication","action","reason","confirm"}
+    if set(request.form) != keys or any(len(request.form.getlist(k)) != 1 for k in keys):
+        abort(400)
+    op, pid, action = (request.form[k] for k in ("operation","publication","action"))
+    reason = request.form["reason"].strip()
+    if (not re.fullmatch("[a-f0-9]{32}", op) or not re.fullmatch("[a-f0-9]{32}", pid)
+            or any(not re.fullmatch("[0-9]{1,18}", request.form[k]) for k in ("revision","job_revision","link_revision"))
+            or action not in ("authorise","withdraw") or not 5 <= len(reason) <= 200
+            or request.form["confirm"] != "yes"):
+        abort(400)
+    rev, jrev, lrev = (int(request.form[k]) for k in ("revision","job_revision","link_revision"))
+    actor = _actor_fingerprint(actor)
+    target = "/hq/residential-tinting/jobs/" + job_id
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        property_tables(db)
+        property_edit_tables(db)
+        setup(db)
+        property_quote_tables(db)
+        property_authorisation_tables(db)
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        card = db.execute("SELECT * FROM hq_property_jobs WHERE id=?", (job_id,)).fetchone()
+        if card is None:
+            abort(404)
+        current_jrev = db.execute("SELECT coalesce(max(revision),0) FROM hq_property_job_edits WHERE job_id=?", (job_id,)).fetchone()[0]
+        link = db.execute("SELECT * FROM hq_property_quote_events WHERE job_id=? ORDER BY revision DESC LIMIT 1", (job_id,)).fetchone()
+        current_lrev = link["revision"] if link else 0
+        review = property_authorisation_review(db, card, current_jrev, link)
+        prior = db.execute("SELECT * FROM hq_property_authorisations WHERE operation=?", (op,)).fetchone()
+        if prior:
+            if (prior["job_id"] == job_id and prior["actor"] == actor and prior["action"] == action
+                    and prior["publication_id"] == pid and prior["reason"] == reason
+                    and prior["revision"] == rev+1 == review["revision"]
+                    and prior["job_revision"] == jrev == current_jrev
+                    and prior["link_revision"] == lrev == current_lrev):
+                return redirect(target,303)
+            abort(409)
+        if (rev,jrev,lrev) != (review["revision"],current_jrev,current_lrev):
+            abort(409)
+        if action == "authorise":
+            if review["active"] or not review["publication"] or review["publication"]["id"] != pid:
+                abort(409)
+            duplicate = db.execute("""SELECT 1 FROM hq_property_authorisations e
+                WHERE e.publication_id=? AND e.action='authorise' AND e.revision=(
+                    SELECT max(x.revision) FROM hq_property_authorisations x WHERE x.job_id=e.job_id)""",(pid,)).fetchone()
+            if duplicate:
+                abort(409)
+        elif not review["active"] or review["active"]["publication_id"] != pid:
+            abort(409)
+        db.execute("""INSERT INTO hq_property_authorisations
+            (job_id,revision,operation,actor,action,publication_id,job_revision,link_revision,reason)
+            VALUES(?,?,?,?,?,?,?,?,?)""",(job_id,rev+1,op,actor,action,pid,jrev,lrev,reason))
     return redirect(target,303)
 
 
