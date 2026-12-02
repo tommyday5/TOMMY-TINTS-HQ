@@ -354,9 +354,8 @@ def void_work_time(work_id, entry_id, expected_revision, owner_identity):
             raise LookupError("Time entry not found")
         if row["voided_at"] is not None:
             return work["revision"]  # Exact replay, no duplicate reversal.
-        allowed = work["status"] == "completed" if completed_review else work["status"] in _ALLOWED
-        if work["kind"] != "job" or not allowed or work["is_archived"]:
-            raise ValueError("Closed work time requires explicit completed-job correction review; archived work is locked")
+        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
+            raise ValueError("Closed or archived work time is locked")
         if work["revision"] != expected_revision:
             raise StaleWorkRecordError("This job changed. Reload before correcting time.")
         updated = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
@@ -427,8 +426,9 @@ def _correct_work_time(work_id, entry_id, payload, expected_revision, owner_iden
             ):
                 raise StaleWorkRecordError("This correction operation was already used")
             return prior["entry_id"]
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Closed or archived work time is locked")
+        allowed = work["status"] == "completed" if completed_review else work["status"] in _ALLOWED
+        if work["kind"] != "job" or not allowed or work["is_archived"]:
+            raise ValueError("Closed work time requires explicit completed-job correction review; archived work is locked")
         if old["voided_at"] is not None or work["revision"] != expected_revision:
             raise StaleWorkRecordError("This entry or job changed. Reload before correcting the rate.")
         if kind == "rate" and old["hourly_cost_pence"] == rate:
