@@ -84,5 +84,29 @@ def chat(message, history=None, post=None):
         if len(answer) > 12000:
             raise AssistantUpstreamError("The AI response was too long. Please try a shorter request.")
         return {"reply": answer, "mode": "openai_read_only", "actions_executed": 0}
+    except requests.HTTPError as exc:
+        response = exc.response
+        status = response.status_code if response is not None else None
+        try:
+            code = response.json()["error"]["code"] if response is not None else None
+        except (ValueError, KeyError, TypeError):
+            code = None
+        if code in ("insufficient_quota", "billing_hard_limit_reached"):
+            message = "OpenAI reports no available API quota. Check the API project's billing balance and spending limit."
+        elif status == 401:
+            message = "OpenAI rejected the API key. Check OPENAI_API_KEY in the HQ Railway service."
+        elif code == "model_not_found" or status == 404:
+            message = "OpenAI could not access the configured model. Check OPENAI_MODEL and the project's model access."
+        elif status == 403:
+            message = "OpenAI denied this request. Check the project's model access and the key's Responses API permission."
+        elif status == 429:
+            message = "OpenAI is limiting requests. Wait briefly and retry, then check the API project's limits."
+        elif status and status >= 500:
+            message = "OpenAI is temporarily unavailable. Try again shortly."
+        else:
+            message = f"OpenAI rejected the request (HTTP {status}). Check the configured model and request settings."
+        raise AssistantUpstreamError(message) from exc
+    except requests.Timeout as exc:
+        raise AssistantUpstreamError("OpenAI took too long to reply. Please try again.") from exc
     except requests.RequestException as exc:
         raise AssistantUpstreamError("The AI service could not complete the request. Check API configuration, credits and connectivity.") from exc
