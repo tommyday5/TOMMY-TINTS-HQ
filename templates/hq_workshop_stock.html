@@ -28,6 +28,20 @@
 <section><h2>Latest 100 recorded movements and changes</h2>{% for event in events %}<article><strong>{{ event.action|title }}{% if event.reversed %} · Reversed{% endif %}</strong><p>{{ '%+.3f'|format(event.delta/1000) }} {{ item.unit }} · resulting recorded quantity {{ '%.3f'|format(event.balance/1000) }}<br>{{ event.created_at }} · {{ event.reference }}</p>
 {% if event.action=='purchase' %}<p>Reported purchase cost: {% if event.purchase_pence is none %}Unknown{% else %}£{{ '%.2f'|format(event.purchase_pence/100) }}{% endif %}</p>{% endif %}
 {% if event.work_id %}<p>Related HQ job <a href="/hq/work/{{ event.work_id }}/review">{{ event.work_id }}</a> ({% if event.material_entry_id %}linked to actual job material ledger{% else %}stock link only, no costing posted{% endif %})</p>{% endif %}
+{% if not item.archived and event.work_id and event.job_status in ('approved','in_progress','completed') and not event.reversed %}
+{% if event.action=='usage' and not event.material_entry_id %}
+<form method="post">{{ security('link_cost',item.revision) }}<input type="hidden" name="target" value="{{ event.operation }}"><input type="hidden" name="job_revision" value="{{ event.job_revision }}">
+<p>Allocate this previously deducted quantity to its existing job without changing stock. If the job already has matching manual material usage, review that entry instead.</p>
+<label>Actual allocated GBP cost (blank = unknown)<input name="actual_cost" type="number" min="0" max="1000000" step="0.01"></label>{{ evidence('Cost / usage evidence') }}
+<label><input type="checkbox" name="confirm_cost" value="yes" required> I checked this usage is not already costed</label>
+{% if event.job_status=='completed' %}<label><input type="checkbox" name="completed_review" value="yes" required> Explicitly approve this completed-job cost allocation</label>{% endif %}
+{{ confirm() }}<button>Allocate existing usage without changing stock</button></form>
+{% elif event.action=='link_cost' and event.material_entry_id and not event.source_reversed %}
+<form method="post">{{ security('unlink_cost',item.revision) }}<input type="hidden" name="target" value="{{ event.operation }}"><input type="hidden" name="job_revision" value="{{ event.job_revision }}">
+<p>Withdraw only this cost allocation, retaining the original stock deduction and audit history.</p>{{ evidence('Reason for withdrawing allocation') }}
+{% if event.job_status=='completed' %}<label><input type="checkbox" name="completed_review" value="yes" required> Explicitly approve withdrawal from the completed job</label>{% endif %}
+{{ confirm() }}<button>Withdraw cost allocation only</button></form>
+{% endif %}{% endif %}
 {% if event.reverses %}<p>Reverses operation <code>{{ event.reverses }}</code></p>{% endif %}
 {% if not item.archived and latest and event.operation==latest.operation and event.action!='reverse' and not event.reversed %}<form method="post">{{ security('reverse',item.revision) }}<input type="hidden" name="target" value="{{ event.operation }}">{% if event.material_entry_id %}<input type="hidden" name="job_revision" value="{{ event.job_revision }}"><p>Reversal also voids the currently linked job material entry, including a corrected allocation.</p>{% if event.job_status=="completed" %}<label><input type="checkbox" name="completed_review" value="yes" required> Explicitly approve reversal of this completed-job allocation and corresponding latest stock movement. Job status and selling price stay unchanged.</label>{% endif %}{% endif %}{{ evidence('Reason for reversal') }}{{ confirm() }}<button>Reverse latest movement</button></form>{% endif %}</article>{% endfor %}</section>
 {% endif %}</main></body></html>
