@@ -98,6 +98,8 @@ def apply(db, form, actor, item_id):
                     if form.get("confirm_cost")!="yes":
                         raise ValueError("Confirm the material is not already recorded on this job")
                     fields.update(work_id=ref(choice[0]),job_revision=int(choice[1]))
+                    if form.get("completed_review") == "yes":
+                        fields["completed_review"] = True
                     raw=form.get("actual_cost","")
                     fields["actual_cost_pence"]=None if raw=="" else number(raw,2,MAX_COST)
                 elif form.get("work_id"):
@@ -108,6 +110,10 @@ def apply(db, form, actor, item_id):
                 if not re.fullmatch(r"[0-9]{1,18}",form["job_revision"]):
                     raise ValueError("Reload linked job revision")
                 fields["job_revision"]=int(form["job_revision"])
+            if form.get("completed_review") == "yes":
+                if "job_revision" not in fields:
+                    raise ValueError("Select the linked job for completed-job reversal")
+                fields["completed_review"] = True
         elif action not in ("archive","restore"):
             raise ValueError("Invalid movement")
     fields["item_id"]=item_id
@@ -168,7 +174,11 @@ def apply(db, form, actor, item_id):
                 raise ValueError("Only the latest unreversed movement can be reversed; use a new physical count otherwise")
             delta=-target["delta"]
             reverses=target["operation"]
-            reverse_stock_usage(db,reverses,fields.get("job_revision"),actor)
+            if fields.get("completed_review") and not db.execute(
+                    "SELECT 1 FROM hq_workshop_stock_material_links WHERE stock_operation=?", (reverses,)).fetchone():
+                raise ValueError("Completed review requires a linked job material")
+            reverse_stock_usage(db,reverses,fields.get("job_revision"),actor,
+                                late=fields.get("completed_review", False))
         elif action=="count":
             delta=fields["quantity"]-balance
         elif action=="purchase":
@@ -191,12 +201,18 @@ def apply(db, form, actor, item_id):
         if not 0<=balance<=MAX_Q:
             raise ValueError("Movement would result in invalid stock; check the physical count")
         if action=="usage" and "job_revision" in fields:
+            if fields.get("completed_review") and db.execute("""SELECT 1
+                FROM hq_workshop_stock_events e WHERE e.item_id=? AND e.work_id=?
+                AND e.action='usage' AND e.delta=?
+                AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation)""",
+                (item_id, work_id, delta)).fetchone():
+                raise ValueError("Matching stock usage already recorded for this job; review before deducting again")
             try:
                 post_stock_usage(db,op,work_id,fields["job_revision"],{
                     "operation_id":op,"material_name":row["label"],"unit":row["unit"],
                     "quantity":str(Decimal(fields["quantity"])/1000),
                     "actual_cost_pence":"" if fields["actual_cost_pence"] is None else str(fields["actual_cost_pence"]),
-                    "source_note":"Stock usage "+op},actor)
+                    "source_note":"Stock usage "+op},actor, late=fields.get("completed_review", False))
             except StaleWorkRecordError as exc:
                 raise ValueError(str(exc)) from exc
         db.execute("UPDATE hq_workshop_stock SET quantity=?,revision=? WHERE id=?",
@@ -256,7 +272,7 @@ def register(bp):
                     item=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
                     if not item:
                         abort(404)
-                    events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision,
+                    events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed
                         FROM hq_workshop_stock_events e
                         LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=e.operation

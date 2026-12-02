@@ -121,3 +121,53 @@ class WorkshopStockTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],999000)
                 self.assertIsNotNone(db.execute("SELECT voided_at FROM hq_work_material_entries WHERE entry_id=?",(replacement,)).fetchone()[0])
             self.assertEqual(read_work_record(work)["price_pence"],50000)
+            # Completed-job stock and cost must be amended together, explicitly,
+            # without changing status/price or deducting the same usage twice.
+            with connect() as db:
+                db.execute("UPDATE hq_work_records SET status='completed' WHERE id=?", (work,))
+            page=client.get(url)
+            self.assertIn(b'For a completed job only', page.data)
+            self.assertIn((work+":4").encode(), page.data)
+            late=dict(quantity="10",reference="Missed measured consumption",
+                      cost_job=work+":4",confirm_cost="yes",actual_cost="2.50")
+            self.assertEqual(post(url,"usage",4,**late).status_code,409)
+            stale=dict(late,cost_job=work+":3",completed_review="yes")
+            self.assertEqual(post(url,"usage",4,**stale).status_code,409)
+            # Already posted quantity cannot be deducted again, even with approval.
+            self.assertEqual(post(url,"usage",4,**dict(late,quantity="1",completed_review="yes")).status_code,409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],999000)
+            late["completed_review"]="yes"
+            late_op=uuid.uuid4().hex
+            self.assertEqual(post(url,"usage",4,late_op,**late).status_code,303)
+            self.assertEqual(post(url,"usage",4,late_op,**late).status_code,303)
+            self.assertEqual(post(url,"usage",5,**dict(late,cost_job=work+":5")).status_code,409)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["revision"],snap["entry_count"],snap["unknown_cost_count"]),(5,2,1))
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],989000)
+                linked=db.execute("SELECT entry_id FROM hq_workshop_stock_material_links WHERE stock_operation=?",(late_op,)).fetchone()[0]
+                self.assertEqual(db.execute("SELECT actual_cost_pence FROM hq_work_material_entries WHERE entry_id=?",(linked,)).fetchone()[0],250)
+            corrected=correct_work_material_cost(work,linked,dict(operation_id=uuid.uuid4().hex,
+                reason="Revised invoice evidence",actual_cost_pounds="3.00",completed_review="yes"),5,"test-owner")
+            reversal=dict(target=late_op,reference="Erroneous consumption",job_revision="6")
+            self.assertEqual(post(url,"reverse",5,**reversal).status_code,409)
+            self.assertEqual(post(url,"reverse",5,**dict(reversal,job_revision="5",completed_review="yes")).status_code,409)
+            reverse_op=uuid.uuid4().hex
+            reversal["completed_review"]="yes"
+            self.assertEqual(post(url,"reverse",5,reverse_op,**reversal).status_code,303)
+            self.assertEqual(post(url,"reverse",5,reverse_op,**reversal).status_code,303)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],999000)
+                self.assertIsNotNone(db.execute("SELECT voided_at FROM hq_work_material_entries WHERE entry_id=?",(corrected,)).fetchone()[0])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_events WHERE operation=?",(late_op,)).fetchone()[0],1)
+            row=read_work_record(work)
+            self.assertEqual((row["revision"],row["status"],row["price_pence"]),(7,"completed",50000))
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
+            # A previous stock-only deduction is not permission to deduct again.
+            self.assertEqual(post(url,"usage",6,quantity="15",reference="Stock only",work_id=work).status_code,303)
+            self.assertEqual(post(url,"usage",7,**dict(late,quantity="15",cost_job=work+":7")).status_code,409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],984000)
+            self.assertEqual(read_work_record(work)["revision"],7)
+
