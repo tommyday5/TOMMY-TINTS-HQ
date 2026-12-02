@@ -27,6 +27,15 @@
 {% endif %}
 <section><h2>Latest 100 recorded movements and changes</h2>{% for event in events %}<article><strong>{{ event.action|title }}{% if event.reversed %} · Reversed{% endif %}</strong><p>{{ '%+.3f'|format(event.delta/1000) }} {{ item.unit }} · resulting recorded quantity {{ '%.3f'|format(event.balance/1000) }}<br>{{ event.created_at }} · {{ event.reference }}</p>
 {% if event.action=='purchase' %}<p>Reported purchase cost: {% if event.purchase_pence is none %}Unknown{% else %}£{{ '%.2f'|format(event.purchase_pence/100) }}{% endif %}</p>{% endif %}
+{% if event.action=='purchase' %}
+{% set link=purchase_evidence.get(event.operation) %}
+{% if link %}<p>Purchase debit evidence: {{ 'Current recorded match' if link.current else 'Stale — source changed' }} · <code>{{ link.transaction }}</code>. Not bank verification.</p>
+{% if not item.archived %}<form method="post">{{ security('unlink_purchase',item.revision) }}<input type="hidden" name="target" value="{{ link.operation }}">{{ evidence('Withdrawal reason') }}{{ confirm() }}<button>Withdraw purchase debit evidence</button></form>{% endif %}
+{% elif not item.archived and not event.reversed and event.purchase_pence and event.purchase_pence>0 %}
+<form method="post">{{ security('link_purchase',item.revision) }}<input type="hidden" name="target" value="{{ event.operation }}">
+<label>Existing exact reviewed materials debit (latest 100)<select name="purchase_debit" required><option value="">Select debit</option>{% for tx in debit_options if -tx.amount==event.purchase_pence %}<option value="{{ tx.id }}:{{ tx.digest }}">{{ tx.day }} · {{ tx.description }} · £{{ '%.2f'|format(-tx.amount/100) }} · {{ tx.id }}</option>{% endfor %}</select></label>
+<p>Match a single full purchase only, not part of a larger invoice or payment. This changes neither stock nor cash and is not a verified supplier payment or job cost.</p>{{ evidence('Supplier invoice / debit evidence') }}{{ confirm() }}<button>Link exact purchase debit</button></form>
+{% endif %}{% endif %}
 {% if event.work_id %}<p>Related HQ job <a href="/hq/work/{{ event.work_id }}/review">{{ event.work_id }}</a> ({% if event.material_entry_id %}linked to actual job material ledger{% else %}stock link only, no costing posted{% endif %})</p>{% endif %}
 {% if not item.archived and event.work_id and event.job_status in ('approved','in_progress','completed') and not event.reversed %}
 {% if event.action=='usage' and not event.material_entry_id %}
