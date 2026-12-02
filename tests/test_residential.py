@@ -44,6 +44,39 @@ class ResidentialTests(unittest.TestCase):
    self.assertIn(saved.location.encode(),self.c.get(path).data)
   self.assertEqual(app.test_client().get(saved.location).status_code,302)
 
+ def test_edit_saved_property_draft_is_revisioned_and_private(self):
+  data=dict(self.form, action='save_job',notes='Initial scope')
+  with patch('hq_residential.rules',side_effect=AssertionError):
+   saved=self.c.post('/hq/residential-tinting',data=data)
+  self.assertEqual(saved.status_code,303)
+  path=saved.location
+  edit=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',confirm='yes',
+            reason='Customer confirmed scope',address='Revised property',notes='Revised scope',
+            film_description='Revised film')
+  self.assertEqual(app.test_client().post(path,data=edit).status_code,302)
+  self.assertEqual(self.c.post(path,data=dict(edit,csrf='bad')).status_code,403)
+  self.assertEqual(self.c.post(path,data=dict(edit,confirm='no')).status_code,400)
+  self.assertEqual(self.c.post(path,data=dict(edit,address='')).status_code,400)
+  self.assertEqual(self.c.post(path,data=edit).status_code,303)
+  self.assertEqual(self.c.post(path,data=edit).status_code,303)
+  self.assertEqual(self.c.post(path,data=dict(edit,notes='Different scope')).status_code,409)
+  self.assertEqual(self.c.post(path,data=dict(edit,operation=uuid.uuid4().hex)).status_code,409)
+  page=self.c.get(path)
+  self.assertIn(b'Revised scope',page.data)
+  self.assertIn(b'Revised property',page.data)
+  self.assertIn(b'Customer confirmed scope',page.data)
+  with connect() as db:
+   card=db.execute('SELECT * FROM hq_property_jobs WHERE id=?',(data['operation'],)).fetchone()
+   self.assertEqual(card['customer_id'],self.cid)
+   self.assertEqual(card['address'],'Revised property')
+   event=db.execute('SELECT * FROM hq_property_job_edits WHERE job_id=?',(data['operation'],)).fetchall()
+   self.assertEqual(len(event),1)
+   self.assertIn('Initial scope',event[0]['before_details'])
+   self.assertIn('Revised scope',event[0]['after_details'])
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_residential_quotes').fetchone()[0],0)
+  self.assertEqual(self.c.post('/hq/residential-tinting',data=data).location,path)
+  self.assertIn(b'Revised scope',self.c.get(path).data)
+
  def test_inline_new_customer_estimate_creates_contact_only_on_confirm(self):
   data=dict(self.form,customer_id='new',customer_name='New homeowner',email='residential@example.invalid')
   with patch('hq_residential.rules',return_value=P):

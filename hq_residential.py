@@ -210,13 +210,45 @@ def residential_entry(values=None, operation=None):
                            csrf=session["csrf"], operation=operation or uuid.uuid4().hex)
 
 
-@residential.get("/hq/residential-tinting/jobs/<job_id>")
+@residential.route("/hq/residential-tinting/jobs/<job_id>", methods=["GET","POST"])
 @required
 def property_card(job_id):
+    from hq_property_jobs import edit_property_job, property_edit_history
+    if not re.fullmatch("[a-f0-9]{32}", job_id):
+        abort(404)
+    if request.method == "POST":
+        if not request.content_length or request.content_length > 12000:
+            abort(413)
+        csrf, actor = session.get("csrf"), session.get("google_sub")
+        if not csrf or not actor or not hmac.compare_digest(request.form.get("csrf",""), csrf):
+            abort(403)
+        keys = {"csrf","operation","revision","confirm","reason","address","notes","film_description"}
+        if set(request.form) != keys or any(len(request.form.getlist(k)) != 1 for k in keys):
+            abort(400)
+        op, revision = request.form["operation"], request.form["revision"]
+        reason = request.form["reason"].strip()
+        fields = {k:request.form[k].strip() for k in ("address","notes","film_description")}
+        if (not re.fullmatch("[a-f0-9]{32}",op) or not re.fullmatch("[0-9]{1,18}",revision)
+                or request.form["confirm"] != "yes" or not 5 <= len(reason) <= 200
+                or not 1 <= len(fields["address"]) <= 240 or len(fields["notes"]) > 1500
+                or len(fields["film_description"]) > 160):
+            abort(400)
+        try:
+            edit_property_job(job_id,int(revision),op,_actor_fingerprint(actor),reason,fields)
+        except LookupError:
+            abort(404)
+        except ValueError:
+            return "Draft changed or edit already used. Reload the job card before editing.",409
+        except RuntimeError:
+            abort(503)
+        return redirect("/hq/residential-tinting/jobs/"+job_id,303)
     rows = property_jobs(job_id=job_id)
     if not rows:
         abort(404)
-    return render_template("hq_property_card.html", card=rows[0], details=json.loads(rows[0]["details"]))
+    history = property_edit_history(job_id)
+    return render_template("hq_property_card.html", card=rows[0], details=json.loads(rows[0]["details"]),
+                           history=history, revision=history[0]["revision"] if history else 0,
+                           csrf=session["csrf"], operation=uuid.uuid4().hex)
 
 
 @residential.route('/hq/residential-tinting',methods=['GET','POST'])

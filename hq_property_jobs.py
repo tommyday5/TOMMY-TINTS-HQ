@@ -69,3 +69,57 @@ def property_jobs(term="", customer="", job_id=""):
             FROM hq_property_jobs p JOIN hq_customers c ON c.id=p.customer_id""" + where +
             " ORDER BY p.created_at DESC,p.id DESC", args)
         return [dict(row) for row in rows]
+
+
+
+def property_edit_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_property_job_edits(
+        job_id TEXT NOT NULL REFERENCES hq_property_jobs(id),
+        revision INTEGER NOT NULL, operation TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL, reason TEXT NOT NULL, before_details TEXT NOT NULL,
+        after_details TEXT NOT NULL, occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(job_id,revision))""")
+
+
+def property_edit_history(job_id):
+    with connect() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_property_job_edits'").fetchone():
+            return []
+        return [dict(row) for row in db.execute(
+            "SELECT revision,reason,occurred_at FROM hq_property_job_edits WHERE job_id=? ORDER BY revision DESC",
+            (job_id,))]
+
+
+def edit_property_job(job_id, revision, operation, actor, reason, fields):
+    """Edit draft scope only. Customer, original creation fingerprint and financial records stay intact."""
+    if not storage_ready():
+        raise RuntimeError("Persistent HQ storage required")
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        property_tables(db)
+        property_edit_tables(db)
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM hq_property_jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise LookupError("Job not found")
+        current = db.execute("SELECT coalesce(max(revision),0) FROM hq_property_job_edits WHERE job_id=?", (job_id,)).fetchone()[0]
+        prior = db.execute("SELECT * FROM hq_property_job_edits WHERE operation=?", (operation,)).fetchone()
+        if prior:
+            if (prior["job_id"] == job_id and prior["actor"] == actor and prior["reason"] == reason
+                    and prior["revision"] == revision + 1 == current
+                    and all(json.loads(prior["after_details"]).get(k) == v for k,v in fields.items())):
+                return
+            raise ValueError("Edit already used; reload the saved card")
+        if current != revision:
+            raise ValueError("Card changed; reload before editing")
+        before = json.loads(row["details"])
+        before["address"] = row["address"]
+        after = dict(before, **fields)
+        if before == after:
+            return
+        db.execute("UPDATE hq_property_jobs SET address=?,details=? WHERE id=?",
+                   (after["address"], json.dumps(after), job_id))
+        db.execute("""INSERT INTO hq_property_job_edits
+            (job_id,revision,operation,actor,reason,before_details,after_details) VALUES(?,?,?,?,?,?,?)""",
+            (job_id,current+1,operation,actor,reason,json.dumps(before),json.dumps(after)))
