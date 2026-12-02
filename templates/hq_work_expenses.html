@@ -37,9 +37,9 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% if request.args.get("cost_corrected") == "1" %}<p class="success" role="status">Expense cost corrected; original history preserved.</p>{% endif %}
 {% if request.args.get("cost_invalid") == "1" %}<p class="error" role="alert">Cost not corrected. Enter a changed amount or leave it unknown, give the review reason, and check the job is still editable.</p>{% endif %}
 {% if request.args.get("conflict") == "1" %}<p class="error" role="alert">This job changed. Review the latest revision.</p>{% endif %}
-{% if work.can_edit_expenses %}
+{% if work.can_edit_expenses or work.can_review_completed_expenses %}
 <form class="panel" method="post" action="/hq/work/{{ work.id }}/expenses">
-<h2>Record actual job expense</h2>
+<h2>{{ "Record late completed-job expense" if work.can_review_completed_expenses else "Record actual job expense" }}</h2>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <input type="hidden" name="operation_id" value="{{ operation_id }}">
@@ -55,12 +55,13 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <label for="allocated_cost_pence">Actual allocated cost (£, leave blank if unknown)</label>
 <input id="allocated_cost_pence" name="allocated_cost_pounds" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" value="{{ values.get('allocated_cost_pounds','') if 'allocated_cost_pounds' in values else ('%.2f'|format(values.get('allocated_cost_pence')|int/100) if values.get('allocated_cost_pence','').isdigit() else '') }}" placeholder="5.00 means £5.00">
 <p class="hint">An explicit zero is only for a verified free allocation. Blank means the real cost is unknown.</p>
-<label for="source_note">Private evidence or allocation method (optional)</label>
-<input id="source_note" name="source_note" maxlength="160" value="{{ values.get('source_note','') }}" placeholder="e.g. Supplier invoice reviewed or monthly cost / approved jobs">
+<label for="source_note">Private evidence or allocation method ({{ "required for completed-job review" if work.can_review_completed_expenses else "optional" }})</label>
+<input id="source_note" name="source_note" maxlength="160" {% if work.can_review_completed_expenses %}required{% endif %} value="{{ values.get('source_note','') }}" placeholder="e.g. Supplier invoice reviewed or monthly cost / approved jobs">
 <p class="hint">Saves advance the canonical job revision. Retry with the same operation ID cannot duplicate a cost.</p>
+{% if work.can_review_completed_expenses %}<p class="notice">The job stays completed. Review the original evidence and avoid duplicate allocations. This changes current recorded costing, not the completion date, price, invoice or payment.</p><label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve this late allocation on the completed job.</label>{% endif %}
 <button type="submit">Save actual expense</button>
 </form>
-{% else %}<div class="panel"><p>New expenses and corrections are available only on non-archived approved or in-progress jobs. Closed or archived job evidence is read-only.</p></div>{% endif %}
+{% else %}<div class="panel"><p>New expenses and corrections are available on active jobs or through explicit review of a non-archived completed job. Other closed or archived job evidence is read-only.</p></div>{% endif %}
 <section class="panel"><h2>Expense history</h2>
 {% if work.entries %}<ol>
 {% for entry in work.entries %}
@@ -69,7 +70,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p>{% if entry.allocated_cost_pence is none %}Actual cost unknown{% else %}Allocated £{{ '%.2f'|format(entry.allocated_cost_pence/100) }}{% endif %}
 {% if entry.source_note %} · {{ entry.source_note }}{% endif %}</p>
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time></p>
-{% if work.can_edit_expenses and not entry.voided_at %}
+{% if (work.can_edit_expenses or work.can_review_completed_expenses) and not entry.voided_at %}
 <details><summary>Correct actual cost</summary>
 <form method="post" action="/hq/work/{{ work.id }}/expenses/{{ entry.entry_id }}/cost">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -80,12 +81,13 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <label for="reason-{{ entry.entry_id }}">Corrected evidence or reason (required)</label>
 <input id="reason-{{ entry.entry_id }}" name="reason" maxlength="160" required>
 <p class="hint">Replaces this amount atomically, preserving the original entry and evidence. Does not create a payment or bank transaction.</p>
+{% if work.can_review_completed_expenses %}<label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve this completed-job cost correction without reopening the job.</label>{% endif %}
 <button type="submit">Save corrected cost</button></form></details>
-<form method="post" action="/hq/work/{{ work.id }}/expenses/{{ entry.entry_id }}/void">
+{% if work.can_edit_expenses %}<form method="post" action="/hq/work/{{ work.id }}/expenses/{{ entry.entry_id }}/void">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <button class="secondary" type="submit">Reverse mistaken expense</button>
-</form>{% endif %}
+</form>{% endif %}{% endif %}
 </li>{% endfor %}
 </ol>{% else %}<p>No expenses have yet been allocated to this HQ job.</p>{% endif %}
 {% if work.history_truncated %}<p>Latest 100 entries displayed; full evidence is kept in SQLite.</p>{% endif %}
