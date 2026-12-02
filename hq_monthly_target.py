@@ -100,6 +100,7 @@ def current_month_report(today, month=None):
     from hq_job_contribution import exposure as job_contribution
     from hq_expense_payables import expense_review, commitment_review
     from hq_job_expense_evidence import schema as expense_link_schema, coverage as expense_link_coverage, period_overlap
+    from hq_material_cash_review import material_cash_review
     from hq_receipt_statement_links import schema as receipt_link_schema
     from hq_receipt_service_attribution import service_period, refund_period, settlement_service_period
     first, through, last = selected_period(today, month)
@@ -137,6 +138,7 @@ def current_month_report(today, month=None):
         expenses = expense_review(ledger)
         expense_links = expense_link_coverage(db, ledger)
         overlap = period_overlap(db, ledger, start, through.isoformat())
+        materials_cash = material_cash_review(db, ledger)
         if overlap['cash_total'] != expenses['total'] or (overlap['cash_linked'] or 0) != (expense_links['linked'] or 0):
             raise ValueError('Expense overlap does not reconcile to recorded cash.')
         payables = commitment_review(db, today)
@@ -223,7 +225,7 @@ def current_month_report(today, month=None):
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
                 settlements=settlements, settlement_services=settlement_services, receipt_services=receipt_services, refund_services=refund_services, receivables=receivables, creditors=creditors, jobs=jobs,
-                expenses=expenses, expense_links=expense_links, expense_overlap=overlap, payables=payables, bank_verified=False)
+                expenses=expenses, expense_links=expense_links, expense_overlap=overlap, materials_cash=materials_cash, payables=payables, bank_verified=False)
 
 
 def register(bp):
