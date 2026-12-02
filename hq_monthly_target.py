@@ -1,11 +1,12 @@
 """Native month-to-date planning; manual evidence is never verified bank cash."""
 import calendar
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
+import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from flask import abort, render_template
+from flask import abort, render_template, request
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 
@@ -69,7 +70,21 @@ def settlement_period(db, ledger, service_matches=None):
                 separately_debited=-sum(separately_debited) if separately_debited else None)
 
 
-def current_month_report(today):
+def selected_period(today, month=None):
+    """Validate a UK calendar month; never include future movements."""
+    if month is None:
+        first = today.replace(day=1)
+    else:
+        if not isinstance(month, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month):
+            raise ValueError("Select a valid calendar month.")
+        first = date.fromisoformat(month + "-01")
+    if first > today:
+        raise ValueError("Future months are not available.")
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    return first, min(last, today), last
+
+
+def current_month_report(today, month=None):
     from hq_native_finance import schema
     from hq_finance_splits import tables, classification_period
     from hq_statement_native import schema as comparison_schema
@@ -87,9 +102,10 @@ def current_month_report(today):
     from hq_job_expense_evidence import schema as expense_link_schema, coverage as expense_link_coverage, period_overlap
     from hq_receipt_statement_links import schema as receipt_link_schema
     from hq_receipt_service_attribution import service_period, refund_period, settlement_service_period
-    start = today.replace(day=1).isoformat()
-    end = today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()
-    days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
+    first, through, last = selected_period(today, month)
+    start, end = first.isoformat(), last.isoformat()
+    historical = first != today.replace(day=1)
+    days = 0 if historical else (last - today).days + 1
     with closing(connect()) as db, db:
         schema(db)
         tables(db)
@@ -106,10 +122,10 @@ def current_month_report(today):
         db.commit()
         db.execute("BEGIN")
         plan = db.execute("SELECT target,revision FROM finance_plan WHERE id=1").fetchone()
-        target = plan["target"] if plan else None
+        target = plan["target"] if plan and not historical else None
         if target is not None and (type(target) is not int or target < 0):
             raise ValueError("Invalid planning target.")
-        ledger = classification_period(db, start, today.isoformat())
+        ledger = classification_period(db, start, through.isoformat())
         service_matches = []
         settlements = settlement_period(db, ledger, service_matches)
         settlement_services = settlement_service_period(db, service_matches)
@@ -117,10 +133,10 @@ def current_month_report(today):
         refund_services = refund_period(db, ledger)
         receivables = exposure(db, today)
         creditors = creditor_exposure(db, today)
-        jobs = job_contribution(db, start, today.isoformat())
+        jobs = job_contribution(db, start, through.isoformat())
         expenses = expense_review(ledger)
         expense_links = expense_link_coverage(db, ledger)
-        overlap = period_overlap(db, ledger, start, today.isoformat())
+        overlap = period_overlap(db, ledger, start, through.isoformat())
         if overlap['cash_total'] != expenses['total'] or (overlap['cash_linked'] or 0) != (expense_links['linked'] or 0):
             raise ValueError('Expense overlap does not reconcile to recorded cash.')
         payables = commitment_review(db, today)
@@ -132,7 +148,7 @@ def current_month_report(today):
         # irrespective of the bill's due month. Never additional cash movement.
         paid_in_period = db.execute("""SELECT COUNT(*) count, SUM(amount) amount
             FROM hq_bill_allocations WHERE reversed_at IS NULL AND paid_on BETWEEN ? AND ?""",
-            (start, today.isoformat())).fetchone()
+            (start, through.isoformat())).fetchone()
     incoming = refunds = pending = ambiguous = included = 0
     for entry in ledger["entries"]:
         # A saved split is an explicit classification overlay; never add the parent.
@@ -189,7 +205,8 @@ def current_month_report(today):
         elif bill["status"] == "reported_paid" and bill["due"] >= start:
             reported_paid += bill["amount"]
             paid_count += 1
-    return dict(start=start, through=today.isoformat(), end=end, days=days,
+    return dict(start=start, through=through.isoformat(), end=end, days=days,
+                month=start[:7], current_month=today.isoformat()[:7], historical=historical,
                 target=target, revision=plan["revision"] if plan else None,
                 incoming=incoming if included else None, refunds=refunds if included else None,
                 net=net, gap=gap, daily=daily, pending=pending, ambiguous=ambiguous,
@@ -215,8 +232,14 @@ def register(bp):
     def monthly_target():
         if not storage_ready():
             abort(503)
+        today = datetime.now(ZoneInfo("Europe/London")).date()
+        month = request.args.get("month")
         try:
-            report = current_month_report(datetime.now(ZoneInfo("Europe/London")).date())
+            selected_period(today, month)
+        except (ValueError, OverflowError):
+            abort(400)
+        try:
+            report = current_month_report(today, month)
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
             return render_template("finance_monthly_target.html", report=None), 503, {"Cache-Control":"no-store"}
         return render_template("finance_monthly_target.html", report=report), 200, {"Cache-Control":"no-store"}

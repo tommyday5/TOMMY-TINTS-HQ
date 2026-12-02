@@ -73,6 +73,53 @@ class MonthlyTargetTests(unittest.TestCase):
         self.add("2",1000,"unclassified",1)
         self.assertEqual(current_month_report(self.today)["ambiguous"],1)
 
+    def test_previous_month_review_is_bounded_and_not_current_plan(self):
+        with connect() as db:
+            schema(db)
+            db.execute("INSERT INTO finance_plan VALUES(1,NULL,NULL,610000,1)")
+        self.add("a",10000,"customer_income",day="2026-10-01")
+        self.add("b",-3000,"materials",day="2026-10-31")
+        self.add("c",6000,"customer_income",day="2026-11-01")
+        self.add("d",1000,"customer_income",day="2026-09-30")
+        self.add("e",2000,"customer_income",day="2026-11-29")
+        report=current_month_report(self.today,"2026-10")
+        self.assertTrue(report["historical"])
+        self.assertEqual((report["start"],report["through"],report["end"]),
+                         ("2026-10-01","2026-10-31","2026-10-31"))
+        self.assertEqual(report["cash_movement"],dict(incoming=10000,outgoing=3000,net=7000))
+        self.assertEqual(report["expense_overlap"]["cash_unmatched"],3000)
+        self.assertEqual(report["net"],10000)
+        for key in ("target","gap","daily"):
+            self.assertIsNone(report[key])
+        self.assertFalse(report["bank_verified"])
+        current=current_month_report(self.today,"2026-11")
+        self.assertFalse(current["historical"])
+        self.assertEqual(current["net"],6000)
+        self.assertEqual(current["gap"],604000)
+        self.assertEqual(current["through"],"2026-11-28")
+        empty=current_month_report(self.today,"2024-02")
+        self.assertEqual(empty["through"],"2024-02-29")
+        self.assertIsNone(empty["net"])
+        for bad in ("2026-12","0000-01","2026-13","2026-1","", "2026-10-01"):
+            with self.assertRaises(ValueError):
+                current_month_report(self.today,bad)
+        route="/hq/finance/monthly-target"
+        self.assertNotEqual(app.test_client().get(route+"?month=2020-02").status_code,200)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get(route+"?month=2020-02")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Historical month",page.data)
+        self.assertIn(b"2020-02-29",page.data)
+        self.assertNotIn(b"Saved monthly income target</h2>",page.data)
+        self.assertNotIn(b"Current native customer receivables</h2>",page.data)
+        self.assertNotIn(b"Remaining commitments through month-end</h2>",page.data)
+        self.assertIn("no-store",page.headers["Cache-Control"])
+        self.assertEqual(self.client.get(route+"?month=9999-01").status_code,400)
+        self.assertEqual(self.client.get(route+"?month=invalid").status_code,400)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],5)
+
     def test_cash_movement_separates_unmatched_settlements_and_debited_fees(self):
         self.assertIsNone(current_month_report(self.today)["cash_movement"]["net"])
         self.add("a",10000,"customer_income")
@@ -446,6 +493,9 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(overlap["cohort"]["linked_outside"],2500)
         self.assertEqual(overlap["cohort"]["unmatched"],0)
         self.assertIsNone(overlap["final_profit"])
+        prior_month=current_month_report(date(2026,12,2),"2026-11")
+        self.assertEqual(prior_month["expense_overlap"],overlap)
+        self.assertEqual(prior_month["jobs"]["period"]["count"],1)
         # Withdraw prior-month evidence to keep existing lifecycle assertions intact.
         from hq_job_expense_evidence import withdraw
         with connect() as db:
