@@ -1,0 +1,38 @@
+<details class="card" id="bodyworkQuote">
+<summary><strong>Bodywork time &amp; paint scope</strong></summary>
+<p>Break the work into active stages before pricing. Don't add waiting or curing time unless it needs active labour. Include each stage once.</p>
+<div class="grid">
+<div><label for="bqRepair">Panel repair and prep hours</label><input id="bqRepair" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqLines">Extra body-line reconstruction hours</label><input id="bqLines" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqMatch">Colour matching and spray-out hours</label><input id="bqMatch" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqPaint">Refinish and finish hours</label><input id="bqPaint" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+</div>
+<label for="bqScope">Paint scope</label>
+<select id="bqScope">
+<option value="">Choose the scope</option>
+<option value="panel">Panel only, no adjacent blending</option>
+<option value="blend">Blend adjacent panel(s)</option>
+<option value="check">Decide after colour check; blend not yet included</option>
+</select>
+<div id="bqBlendFields" hidden>
+<label for="bqBlend">Additional blending hours</label><input id="bqBlend" type="number" min="0" max="500" step=".01" inputmode="decimal">
+<label for="bqPanels">Adjacent panels included</label><input id="bqPanels" maxlength="100" placeholder="e.g. front door and rear quarter">
+</div>
+<label for="bqReserve">Extra active time for uncertain work (hours)</label>
+<input id="bqReserve" type="number" min="0" max="500" step=".01" inputmode="decimal">
+<p id="bqEstimate" role="status"></p>
+<button type="button" id="bqHistory">Check actual times for this service</button>
+<p id="bqReference" role="status">Select the closest Cost Library service above to compare. Matching jobs are not identical repairs.</p>
+<button type="button" id="bqApply">Use reviewed stage hours in Quick Quote</button>
+<p class="muted">If blending is selected, include its extra materials and consumables in the quote totals below. Nothing is saved or sent automatically.</p>
+<label for="bqCustomerScope">Customer scope preview</label>
+<textarea id="bqCustomerScope" rows="4" readonly></textarea>
+<form id="bqDraft" method="post" action="/hq/work/new">
+<input type="hidden" name="csrf" value="{{ session['csrf'] }}">
+<input type="hidden" name="intent" value="bodywork_prefill">
+<input type="hidden" name="notes" id="bqDraftNotes">
+<input type="hidden" name="customer_tier" id="bqDraftTier">
+<button type="submit" id="bqOpenDraft">Continue to private quote draft</button>
+</form>
+<p id="bqFeedback" role="status"></p>
+</details>
