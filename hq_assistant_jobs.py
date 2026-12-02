@@ -76,6 +76,14 @@ def job_lookup(term, kind, status, archived):
             history += f"\nArchived HQ cards: {len(older)}.\n" + "\n".join(
                 " · ".join(filter(None, (r["job_ref"] or "HQ-" + r["id"], r["name"], r["make"], r["model"],
                                          r["registration"], r["service"]))) for r in older[:12])
+    if kind == "job" and not archived and not status:
+        from hq_property_jobs import property_jobs
+        properties = property_jobs(term)
+        if properties:
+            history += "\nResidential draft job cards:\n" + "\n".join(
+                f"HQ-{card['id']} · {card['name']} · {card['address']}" for card in properties[:12])
+            if not rows:
+                return history.strip()
     if not rows:
         if history:
             return "No matching current HQ job cards." + history

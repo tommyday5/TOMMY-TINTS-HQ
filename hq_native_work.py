@@ -391,6 +391,11 @@ def new_work():
     if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
         abort(403)
     values = request.form.to_dict(flat=True)
+    if values.get("service") == "Residential Window Tinting":
+        from hq_residential import residential_entry
+        initial = {key: values.get(key, "") for key in ("customer_name","email","phone","notes","preferred_date","preferred_time")}
+        initial.update(customer_id=values.get("customer_id") or "new", tier=values.get("customer_tier", "retail"))
+        return residential_entry(initial, values.get("operation_id"))
     try:
         work_id = create_native_work(values)
     except (ValueError, StaleWorkRecordError) as exc:

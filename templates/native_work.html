@@ -127,6 +127,9 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 {% if new %}
 <script>
 (() => {
+ const service=document.getElementById("service");
+ const save=service.form.querySelector('button[type="submit"]');
+ const caption=save.textContent;
  const customer=document.getElementById("customerId");
  const vehicle=document.getElementById("vehicleId");
  const newCustomer=document.getElementById("newCustomerFields");
@@ -142,12 +145,17 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
    option.disabled=option.dataset.customer!==customer.value;
   }
   if(vehicle.selectedOptions[0]?.disabled)vehicle.value="";
-  const existingVehicle=!!vehicle.value;
+  const property=service.value==="Residential Window Tinting";
+  vehicle.disabled=property;
+  vehicle.parentElement.hidden=property;
+  save.textContent=property?"Continue to property details":caption;
+  const existingVehicle=property || !!vehicle.value;
   newVehicle.hidden=existingVehicle;
   for(const input of newVehicle.querySelectorAll("input")){
    input.disabled=existingVehicle;
   }
  }
+ service.addEventListener("change",update);
  customer.addEventListener("change",update);
  vehicle.addEventListener("change",update);
  update();

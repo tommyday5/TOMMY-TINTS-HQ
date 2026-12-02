@@ -17,6 +17,47 @@ class ResidentialTests(unittest.TestCase):
   self.c=app.test_client()
   with self.c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='test')
   self.form={'csrf':'test','action':'preview','operation':uuid.uuid4().hex,'customer_id':self.cid,'address':'Synthetic property','film_description':'Synthetic film','hours':'2','metres':'3.5','film_rate':'12','tier':'retail','mobile':'yes','one_way_miles':'15'}
+ def test_new_customer_property_job_from_jobs_and_retry(self):
+  op=uuid.uuid4().hex
+  first=dict(csrf='test', operation_id=op, service='Residential Window Tinting', kind='job',
+             customer_name='Synthetic Homeowner', phone='07700 999981', notes='Three upstairs windows')
+  page=self.c.post('/hq/work/new',data=first)
+  self.assertEqual(page.status_code,200)
+  self.assertIn(b'Save residential job card',page.data)
+  self.assertIn(b'value="Synthetic Homeowner"',page.data)
+  data=dict(csrf='test', operation=op, action='save_job', customer_id='new', customer_name=first['customer_name'],
+            phone=first['phone'], notes=first['notes'],address='Example house 42')
+  with patch('hq_residential.rules', side_effect=AssertionError):
+   saved=self.c.post('/hq/residential-tinting',data=data)
+   self.assertEqual(saved.status_code,303)
+   self.assertEqual(self.c.post('/hq/residential-tinting',data=data).location,saved.location)
+   conflict=self.c.post('/hq/residential-tinting',data=dict(data,address='Different house'))
+   self.assertEqual(conflict.status_code,409)
+  with connect() as db:
+   rows=db.execute('SELECT * FROM hq_customers WHERE phone=?',(first['phone'],)).fetchall()
+   self.assertEqual(len(rows),1)
+   cid=rows[0]['id']
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_vehicles WHERE customer_id=?',(cid,)).fetchone()[0],0)
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_property_jobs WHERE customer_id=?',(cid,)).fetchone()[0],1)
+  self.assertIn(first['notes'].encode(),self.c.get(saved.location).data)
+  for path in ['/hq/jobs?q=Homeowner','/hq/customers/'+cid,'/hq/jobs/history?q=Homeowner']:
+   self.assertIn(saved.location.encode(),self.c.get(path).data)
+  self.assertEqual(app.test_client().get(saved.location).status_code,302)
+
+ def test_inline_new_customer_estimate_creates_contact_only_on_confirm(self):
+  data=dict(self.form,customer_id='new',customer_name='New homeowner',email='residential@example.invalid')
+  with patch('hq_residential.rules',return_value=P):
+   preview=self.c.post('/hq/residential-tinting',data=data)
+   self.assertEqual(preview.status_code,200)
+   with connect() as db:
+    self.assertFalse(db.execute('SELECT id FROM hq_customers WHERE email=?',(data['email'],)).fetchone())
+   signature=re.search(rb'name="stamp" value="([a-f0-9]+)"',preview.data)[1].decode()
+   final=dict(data,action='save',confirm='yes',stamp=signature)
+   saved=self.c.post('/hq/residential-tinting',data=final)
+   self.assertEqual(saved.status_code,303)
+   self.assertEqual(self.c.post('/hq/residential-tinting',data=final).location,saved.location)
+   self.assertIn(b'New homeowner',self.c.get(saved.location).data)
+
  def test_price_and_mobile_boundary_no_overhead_added(self):
   r=calculate(self.form,P);self.assertEqual((r['labour'],r['film'],r['travel'],r['total']),('170.00','42.00','5.60','217.60'))
   self.assertEqual(calculate({**self.form,'tier':'trade'},P)['labour'],'140.00')
