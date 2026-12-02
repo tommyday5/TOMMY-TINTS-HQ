@@ -1,0 +1,26 @@
+<details class="card" id="quoteKit">
+  <summary><strong>Clearcoat kit cost by ml</strong></summary>
+  <p class="muted">Save the total kit price once. For each quote, estimate the mixed clear + hardener you’ll use, before thinner. These are the same kit prices used on your job cards.</p>
+  <label for="qKitProduct">Saved clearcoat kit</label><select id="qKitProduct"><option value="">Open to load saved kits</option></select>
+  <label for="qKitUsed">Estimated mixed usage (ml)</label><input id="qKitUsed" type="number" min=".001" max="1000000" step=".001" inputmode="decimal" placeholder="e.g. 300">
+  <button id="qKitPreview" type="button" disabled>Calculate clearcoat cost</button>
+  <p id="qKitResult" role="status"></p>
+  <div id="qKitApplyFields" hidden>
+    <label for="qKitOther">Other materials (£), excluding this kit</label><input id="qKitOther" type="number" min="0" max="1000000" step=".01" inputmode="decimal" placeholder="Enter 0 if none">
+    <p class="muted">This replaces the current Materials total with the kit cost plus the other materials above. It does not add the kit to a standard service allowance or save the quote.</p>
+    <button id="qKitApply" type="button">Use this materials total in Quick Quote</button>
+  </div>
+  <details id="qKitSetup"><summary>Set up or update a kit</summary>
+    <form id="qKitSave">
+      <label for="qKitEdit">Kit to set up</label><select id="qKitEdit"><option value="">New kit</option></select>
+      <label for="qKitName">Kit name</label><input id="qKitName" required maxlength="100" placeholder="e.g. MaxMeyer clear + hardener">
+      <label for="qKitPrice">Full kit price (£)</label><input id="qKitPrice" required inputmode="decimal" type="number" min="0" max="1000000" step=".01">
+      <details id="qKitVolumes"><summary>Kit volumes: 5,000 ml clear + 2,500 ml hardener by default</summary>
+        <label for="qKitClear">Clearcoat in kit (ml)</label><input id="qKitClear" type="number" inputmode="decimal" min=".001" max="1000000" step=".001" required value="5000">
+        <label for="qKitHardener">Hardener in kit (ml)</label><input id="qKitHardener" type="number" inputmode="decimal" min=".001" max="1000000" step=".001" required value="2500">
+      </details>
+      <button id="qKitSaveButton" disabled type="submit">Save kit price for future quotes and jobs</button>
+    </form>
+  </details>
+  <p id="qKitNotice" role="status"></p>
+</details>
