@@ -279,3 +279,54 @@ class WorkshopStockTests(unittest.TestCase):
                 self.assertEqual(len(purchase_links(db)),0)
                 self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],10000)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+
+            # One supplier payment, two equal-priced receipts, and a remaining
+            # unrelated classified portion. Selection must use numbered lines.
+            from hq_finance_splits import save as save_split
+            split_tx, p1, p2 = [uuid.uuid4().hex for _ in range(3)]
+            self.assertEqual(post(url,"purchase",5,p1,quantity="100",purchase_cost="20.50",
+                reference="Invoice line one").status_code,303)
+            self.assertEqual(post(url,"purchase",6,p2,quantity="100",purchase_cost="20.50",
+                reference="Invoice line two").status_code,303)
+            with connect() as db:
+                db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                    (split_tx,"2026-11-30","Synthetic multi-item supplier",-6000,"materials",1,0))
+            lines=[dict(category="materials",pence=-2050),dict(category="materials",pence=-2050),
+                   dict(category="materials",pence=-1900)]
+            save_split(split_tx,0,"save",lines,"actor")
+            with connect() as db:
+                choices=[split_tx+":"+purchase_digest(purchase_debit(db,split_tx,i))+":"+str(i)
+                         for i in (1,2,3)]
+            self.assertIn(choices[0].encode(),client.get(url).data)
+            first=dict(target=p1,purchase_debit=choices[0],reference="Invoice line one")
+            second=dict(target=p2,purchase_debit=choices[1],reference="Invoice line two")
+            self.assertEqual(post(url,"link_purchase",7,**dict(first,purchase_debit=choices[2])).status_code,409)
+            link1=uuid.uuid4().hex
+            self.assertEqual(post(url,"link_purchase",7,link1,**first).status_code,303)
+            self.assertEqual(post(url,"link_purchase",8,**dict(second,purchase_debit=choices[0])).status_code,409)
+            with connect() as db:
+                with self.assertRaisesRegex(ValueError,"stock purchase"):
+                    preview(db,entry,split_tx,"Same line",1)
+                proposal=preview(db,entry,split_tx,"Distinct line",2)
+                save(db,entry,split_tx,"Distinct line",proposal["approval"],uuid.uuid4().hex,"actor",2)
+                target=active_links(db)[0]["id"]
+            self.assertEqual(post(url,"link_purchase",8,**second).status_code,409)
+            with connect() as db:
+                withdraw(db,target,"Wrong evidence",uuid.uuid4().hex,"actor")
+            link2=uuid.uuid4().hex
+            self.assertEqual(post(url,"link_purchase",8,link2,**second).status_code,303)
+            self.assertIn(b"split line 2",client.get(url).data)
+            with connect() as db:
+                self.assertEqual(len(purchase_links(db)),2)
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],210000)
+                self.assertEqual(db.execute("SELECT amount FROM finance_transactions WHERE id=?",(split_tx,)).fetchone()[0],-6000)
+            save_split(split_tx,1,"save",lines,"actor")
+            self.assertIn(b"Stale",client.get(url).data)
+            self.assertEqual(post(url,"unlink_purchase",9,target=link2,reference="Revised invoice split").status_code,303)
+            with connect() as db:
+                with self.assertRaisesRegex(ValueError,"stock purchase"):
+                    preview(db,entry,split_tx,"Stale sibling blocks reuse",2)
+            self.assertEqual(post(url,"unlink_purchase",10,target=link1,reference="Revised invoice split").status_code,303)
+            with connect() as db:
+                self.assertEqual(len(purchase_links(db)),0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],2)

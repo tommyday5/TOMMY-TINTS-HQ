@@ -67,14 +67,40 @@ def purchase_links(db):
             SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation)""").fetchall()
 
 
-def purchase_debit(db, ref_id):
+def purchase_debit(db, ref_id, split_line=None):
     from hq_native_finance import transaction_archived
-    from hq_finance_splits import active as split_active
+    from hq_finance_splits import active as split_active, latest, validate_lines
     tx = db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref_id,)).fetchone()
-    if (not tx or tx["amount"] >= 0 or tx["category"] != "materials" or not tx["reviewed"]
-            or transaction_archived(db, ref_id) or split_active(db, ref_id)):
+    if not tx or tx["amount"] >= 0 or transaction_archived(db, ref_id):
+        raise ValueError("Select an active materials debit.")
+    if split_active(db, ref_id):
+        event = latest(db, ref_id)
+        if event["revision"] != tx["revision"]:
+            raise ValueError("Split revision changed; review the transaction.")
+        lines = validate_lines(json.loads(event["payload"])["lines"], tx["amount"])
+        if type(split_line) is not int or not 1 <= split_line <= len(lines):
+            raise ValueError("Select the exact numbered materials split line.")
+        line = lines[split_line-1]
+        if line["category"] != "materials":
+            raise ValueError("Select a materials split line.")
+        return dict(tx, split_line=split_line, split_value=line, split_revision=event["revision"])
+    if split_line is not None or tx["category"] != "materials" or not tx["reviewed"]:
         raise ValueError("Select a reviewed, active, unsplit materials debit.")
     return dict(tx)
+
+
+def purchase_amount(tx):
+    return -tx["split_value"]["pence"] if "split_value" in tx else -tx["amount"]
+
+
+def purchase_conflict(db, ref_id, split_line):
+    for link in purchase_links(db):
+        previous = json.loads(link["payload"])
+        if previous["transaction"] == ref_id and (
+                split_line is None or previous.get("split_line") is None or
+                previous.get("split_line") == split_line or not purchase_current(db, link)):
+            return True
+    return False
 
 
 def purchase_digest(tx):
@@ -84,7 +110,7 @@ def purchase_digest(tx):
 def purchase_current(db, link):
     fields = json.loads(link["payload"])
     try:
-        return purchase_digest(purchase_debit(db, fields["transaction"])) == fields["transaction_digest"]
+        return purchase_digest(purchase_debit(db, fields["transaction"], fields.get("split_line"))) == fields["transaction_digest"]
     except ValueError:
         return False
 
@@ -139,10 +165,14 @@ def apply(db, form, actor, item_id):
             fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
             if action=="link_purchase":
                 choice=form.get("purchase_debit","").split(":")
-                if len(choice)!=2:
+                if len(choice) not in (2,3):
                     raise ValueError("Select exact purchase debit evidence")
                 fields["transaction"]=ref(choice[0])
                 fields["transaction_digest"]=choice[1]
+                if len(choice)==3:
+                    if not re.fullmatch(r"[1-5]",choice[2]):
+                        raise ValueError("Select exact numbered split line")
+                    fields["split_line"]=int(choice[2])
                 if not re.fullmatch(r"[0-9a-f]{64}",fields["transaction_digest"]):
                     raise ValueError("Reload the exact debit evidence")
         elif action in ("link_cost","unlink_cost"):
@@ -213,7 +243,7 @@ def apply(db, form, actor, item_id):
                 raise ValueError("Item is already active")
             db.execute("UPDATE hq_workshop_stock SET archived=0 WHERE id=?",(item_id,))
         elif action in ("link_purchase","unlink_purchase"):
-            from hq_job_expense_evidence import active_links
+            from hq_job_expense_evidence import active_links, current as expense_current
             links = purchase_links(db)
             if action=="link_purchase":
                 target=db.execute("""SELECT * FROM hq_workshop_stock_events
@@ -222,14 +252,20 @@ def apply(db, form, actor, item_id):
                 if not target or db.execute("SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?",
                         (fields["target"],)).fetchone():
                     raise ValueError("Select an unreversed purchase with a known positive cost")
-                tx=purchase_debit(db,fields["transaction"])
-                if purchase_digest(tx)!=fields["transaction_digest"] or -tx["amount"]!=target["purchase_pence"]:
+                split_line=fields.get("split_line")
+                tx=purchase_debit(db,fields["transaction"],split_line)
+                if purchase_digest(tx)!=fields["transaction_digest"] or purchase_amount(tx)!=target["purchase_pence"]:
                     raise ValueError("Debit changed or does not equal the recorded purchase cost")
-                if any(json.loads(l["payload"])["target"]==fields["target"] or
-                       json.loads(l["payload"])["transaction"]==fields["transaction"] for l in links):
+                if (any(json.loads(l["payload"])["target"]==fields["target"] for l in links)
+                        or purchase_conflict(db,fields["transaction"],split_line)):
                     raise ValueError("Purchase or debit already linked; withdraw that evidence first")
-                if any(l["transaction_id"]==fields["transaction"] for l in active_links(db)):
-                    raise ValueError("Debit already linked to a job expense")
+                for link in active_links(db):
+                    if link["transaction_id"] != fields["transaction"]:
+                        continue
+                    previous=json.loads(link["payload"])["data"]
+                    if (split_line is None or previous.get("split_line") is None or
+                            previous.get("split_line")==split_line or not expense_current(db,link)):
+                        raise ValueError("Debit or split line already linked to a job expense")
             else:
                 target=next((l for l in links if l["operation"]==fields["target"] and l["item_id"]==item_id),None)
                 if not target:
@@ -401,14 +437,20 @@ def register(bp):
                         if link["item_id"]==item_id:
                             payload=json.loads(link["payload"])
                             purchase_evidence[payload["target"]]=dict(operation=link["operation"],
-                                transaction=payload["transaction"], current=purchase_current(db,link))
+                                transaction=payload["transaction"], split_line=payload.get("split_line"),
+                                current=purchase_current(db,link))
+                    from hq_finance_splits import active as split_active
                     for tx in db.execute("""SELECT id FROM finance_transactions WHERE amount<0
-                        AND reviewed=1 AND category='materials' ORDER BY day DESC,id LIMIT 100"""):
-                        try:
-                            value=purchase_debit(db,tx["id"])
-                        except ValueError:
-                            continue
-                        debit_options.append(dict(value,digest=purchase_digest(value)))
+                        AND ((reviewed=1 AND category='materials') OR EXISTS (
+                            SELECT 1 FROM finance_split_events s WHERE s.transaction_id=finance_transactions.id))
+                        ORDER BY day DESC,id LIMIT 100"""):
+                        for line in (range(1,6) if split_active(db,tx["id"]) else (None,)):
+                            try:
+                                value=purchase_debit(db,tx["id"],line)
+                            except ValueError:
+                                continue
+                            debit_options.append(dict(value,digest=purchase_digest(value),
+                                match_pence=purchase_amount(value), choice_line=line))
                     latest=db.execute("""SELECT operation,action FROM hq_workshop_stock_events
                         WHERE item_id=? AND action IN ('purchase','usage','waste','count','reverse')
                         ORDER BY revision DESC LIMIT 1""",(item_id,)).fetchone()
