@@ -81,13 +81,22 @@ def property_edit_tables(db):
         PRIMARY KEY(job_id,revision))""")
 
 
-def property_edit_history(job_id):
+def property_card_snapshot(job_id):
+    """Read the card and revision from one SQLite snapshot, not separate requests."""
     with connect() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_property_job_edits'").fetchone():
-            return []
-        return [dict(row) for row in db.execute(
-            "SELECT revision,reason,occurred_at FROM hq_property_job_edits WHERE job_id=? ORDER BY revision DESC",
-            (job_id,))]
+        db.execute("BEGIN")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_property_jobs'").fetchone():
+            return None, []
+        row = db.execute("""SELECT p.*,c.name FROM hq_property_jobs p JOIN hq_customers c
+            ON c.id=p.customer_id WHERE p.id=?""", (job_id,)).fetchone()
+        if row is None:
+            return None, []
+        history = []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='hq_property_job_edits'").fetchone():
+            history = [dict(event) for event in db.execute(
+                "SELECT revision,reason,occurred_at FROM hq_property_job_edits WHERE job_id=? ORDER BY revision DESC",
+                (job_id,))]
+        return dict(row), history
 
 
 def edit_property_job(job_id, revision, operation, actor, reason, fields):
@@ -116,8 +125,6 @@ def edit_property_job(job_id, revision, operation, actor, reason, fields):
         before = json.loads(row["details"])
         before["address"] = row["address"]
         after = dict(before, **fields)
-        if before == after:
-            return
         db.execute("UPDATE hq_property_jobs SET address=?,details=? WHERE id=?",
                    (after["address"], json.dumps(after), job_id))
         db.execute("""INSERT INTO hq_property_job_edits

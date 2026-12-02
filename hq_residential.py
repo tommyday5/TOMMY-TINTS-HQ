@@ -213,7 +213,7 @@ def residential_entry(values=None, operation=None):
 @residential.route("/hq/residential-tinting/jobs/<job_id>", methods=["GET","POST"])
 @required
 def property_card(job_id):
-    from hq_property_jobs import edit_property_job, property_edit_history
+    from hq_property_jobs import edit_property_job, property_card_snapshot
     if not re.fullmatch("[a-f0-9]{32}", job_id):
         abort(404)
     if request.method == "POST":
@@ -242,11 +242,10 @@ def property_card(job_id):
         except RuntimeError:
             abort(503)
         return redirect("/hq/residential-tinting/jobs/"+job_id,303)
-    rows = property_jobs(job_id=job_id)
-    if not rows:
+    card, history = property_card_snapshot(job_id)
+    if card is None:
         abort(404)
-    history = property_edit_history(job_id)
-    return render_template("hq_property_card.html", card=rows[0], details=json.loads(rows[0]["details"]),
+    return render_template("hq_property_card.html", card=card, details=json.loads(card["details"]),
                            history=history, revision=history[0]["revision"] if history else 0,
                            csrf=session["csrf"], operation=uuid.uuid4().hex)
 
