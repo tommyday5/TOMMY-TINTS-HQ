@@ -173,6 +173,103 @@ def coverage(db, ledger):
     return dict(matched=count, stale=stale, linked=linked if count else None)
 
 
+def period_overlap(db, ledger, start, through):
+    """Compare current exact expense evidence on cash and completion recording bases.
+
+    Unlinked cash is not necessarily overhead; a current link is not bank proof.
+    Current allocations are not historical as-of accounting balances.
+    """
+    from hq_job_contribution import recorded_completion_day
+    cash = {}
+    for entry in ledger["entries"]:
+        if not (entry["reviewed"] or entry["split"]):
+            continue
+        for number, line in enumerate(entry["lines"], 1):
+            if line["category"] in EXPENSE_CATEGORIES and line["pence"] < 0:
+                cash[(entry["id"], number if entry["split"] else None)] = (
+                    line["category"], -line["pence"])
+    jobs = {}
+    for job in db.execute("""SELECT id,revision FROM hq_work_records
+            WHERE kind='job' AND status='completed'""").fetchall():
+        day = recorded_completion_day(db, job["id"], job["revision"])
+        jobs[job["id"]] = ("undated" if day is None else
+                           "cohort" if start <= day <= through else "outside")
+    categories = {}
+    for category, amount in cash.values():
+        bucket = categories.setdefault(category, dict(total=0, linked=0, unmatched=0))
+        bucket["total"] += amount
+        bucket["unmatched"] += amount
+    cash_basis = dict(cohort=0, outside=0, undated=0, not_completed=0)
+    linked_cash = set()
+    linked_expenses = {}
+    stale_cohort = 0
+    for link in active_links(db):
+        data = json.loads(link["payload"])["data"]
+        work_id = data["expense"]["work_id"]
+        group = jobs.get(work_id, "not_completed")
+        key = (link["transaction_id"], data.get("split_line"))
+        if key not in cash and group != "cohort":
+            continue
+        if not current(db, link):
+            if group == "cohort":
+                stale_cohort += 1
+            continue
+        amount = data["expense"]["allocated_cost_pence"]
+        if key in cash:
+            category, cash_amount = cash[key]
+            if key in linked_cash or cash_amount != amount:
+                raise ValueError("Expense overlap does not conserve classified cash.")
+            linked_cash.add(key)
+            categories[category]["linked"] += amount
+            categories[category]["unmatched"] -= amount
+            cash_basis[group] += amount
+        if group == "cohort":
+            if link["expense_id"] in linked_expenses:
+                raise ValueError("Duplicate expense overlap.")
+            day = data["transaction"]["day"]
+            if start <= day <= through and key not in cash:
+                raise ValueError("Current period expense link lacks classified cash.")
+            linked_expenses[link["expense_id"]] = (amount, "in_period" if key in cash else "outside")
+    cohort = dict(jobs=sum(group == "cohort" for group in jobs.values()),
+                  jobs_without_entries=0, entries=0, unknown=0, known=None,
+                  linked_in_period=0, linked_outside=0, unmatched=0,
+                  stale=stale_cohort)
+    seen_jobs = set()
+    for expense in db.execute("""SELECT e.entry_id,e.work_id,e.allocated_cost_pence
+            FROM hq_work_expense_entries e JOIN hq_work_records w ON w.id=e.work_id
+            WHERE e.voided_at IS NULL AND w.kind='job' AND w.status='completed'"""):
+        if jobs.get(expense["work_id"]) != "cohort":
+            continue
+        seen_jobs.add(expense["work_id"])
+        cohort["entries"] += 1
+        amount = expense["allocated_cost_pence"]
+        if amount is None:
+            cohort["unknown"] += 1
+            continue
+        if type(amount) is not int or amount < 0:
+            raise ValueError("Invalid allocated expense amount.")
+        cohort["known"] = (cohort["known"] or 0) + amount
+        match = linked_expenses.pop(expense["entry_id"], None)
+        if match is None:
+            cohort["unmatched"] += amount
+        else:
+            if match[0] != amount:
+                raise ValueError("Expense allocation changed.")
+            cohort["linked_" + match[1]] += amount
+    cohort["jobs_without_entries"] = cohort["jobs"] - len(seen_jobs)
+    if linked_expenses or (cohort["known"] is not None and cohort["known"] !=
+            cohort["linked_in_period"] + cohort["linked_outside"] + cohort["unmatched"]):
+        raise ValueError("Expense cohort does not conserve allocations.")
+    if cohort["known"] is None:
+        for key in ("linked_in_period", "linked_outside", "unmatched"):
+            cohort[key] = None
+    cash_total = sum(amount for _, amount in cash.values()) if cash else None
+    return dict(categories=sorted(categories.items()), cash_total=cash_total,
+                cash_linked=sum(cash_basis.values()) if cash else None,
+                cash_unmatched=cash_total-sum(cash_basis.values()) if cash else None,
+                cash_basis=cash_basis, cohort=cohort, final_profit=None)
+
+
 def register(bp):
     @bp.route(URL, methods=["GET","POST"])
     @required

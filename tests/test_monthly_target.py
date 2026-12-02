@@ -41,6 +41,8 @@ class MonthlyTargetTests(unittest.TestCase):
         empty = current_month_report(self.today)
         self.assertIsNone(empty["target"])
         self.assertIsNone(empty["net"])
+        self.assertIsNone(empty["expense_overlap"]["cash_total"])
+        self.assertIsNone(empty["expense_overlap"]["cohort"]["known"])
         self.assertIsNone(empty["planned_month"])
         with connect() as db:
             schema(db)
@@ -423,6 +425,38 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(after["cash_movement"],before["cash_movement"])
         self.assertEqual(after["expenses"],before["expenses"])
         self.assertFalse(after["bank_verified"])
+        overlap=after["expense_overlap"]
+        self.assertEqual((overlap["cash_total"],overlap["cash_linked"],overlap["cash_unmatched"]),(5000,5000,0))
+        self.assertEqual(overlap["cash_basis"]["undated"],5000)
+        self.assertIsNone(overlap["cohort"]["known"])
+        # Completion timing is derived only from the canonical status audit.
+        with connect() as db:
+            db.execute("INSERT INTO hq_work_audit VALUES(?,?,?,?,?,?,?)",
+                ("audit",work,1,"status",json.dumps(dict(status="in_progress",kind="job")),
+                 json.dumps(dict(status="completed",kind="job")),"2026-11-02T10:00:00+00:00"))
+        self.add("b",-2500,"fuel",day="2026-10-31")
+        from hq_job_expense_evidence import save as save_link
+        with connect() as db:
+            prior=preview(db,entries[2],"b"*32,"Prior period evidence")
+            save_link(db,entries[2],"b"*32,"Prior period evidence",prior["approval"],"9"*32,"synthetic")
+        overlap=current_month_report(self.today)["expense_overlap"]
+        self.assertEqual(overlap["cash_basis"]["cohort"],5000)
+        self.assertEqual(overlap["cohort"]["known"],7500)
+        self.assertEqual(overlap["cohort"]["linked_in_period"],5000)
+        self.assertEqual(overlap["cohort"]["linked_outside"],2500)
+        self.assertEqual(overlap["cohort"]["unmatched"],0)
+        self.assertIsNone(overlap["final_profit"])
+        # Withdraw prior-month evidence to keep existing lifecycle assertions intact.
+        from hq_job_expense_evidence import withdraw
+        with connect() as db:
+            prior_link=next(l for l in active_links(db) if l["expense_id"]==entries[2])
+            withdraw(db,prior_link["id"],"Synthetic withdrawal","a"*32,"synthetic")
+            db.execute("DELETE FROM finance_transactions WHERE id=?",("b"*32,))
+        self.assertEqual(current_month_report(self.today)["expense_overlap"]["cohort"]["unmatched"],2500)
+        page=self.client.get("/hq/finance/monthly-target")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Monthly expense overlap and remaining review",page.data)
+        self.assertNotIn(b"Monthly expense overlap and remaining review",app.test_client().get("/book").data)
         # Replacing even identical classifications creates new evidence identity.
         save(ref,2,"save",lines,"synthetic-owner")
         self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=0,stale=2,linked=None))
