@@ -117,6 +117,19 @@
  <p>{{ materials.stale_stock }} changed purchase links; {{ materials.stale_job }} changed direct job links on current materials lines. Changed links are not counted as matched. Unmatched cash is not necessarily overhead.</p>
  {% if materials.rows %}<details><summary>Review exact material cash lines</summary><table><thead><tr><th>Transaction</th><th>Amount</th><th>Current evidence</th></tr></thead><tbody>{% for row in materials.rows %}<tr><td><a href="/hq/finance/transactions/{{ row.transaction }}/classify">{{ row.transaction }}</a>{% if row.split_line %} · split line {{ row.split_line }}{% endif %}</td><td>{{ money(row.amount) }}</td><td>{% if row.kind=='stock' %}<a href="/hq/workshop-stock/{{ row.item }}">Stock purchase</a>{% elif row.kind=='job' %}<a href="/hq/work/{{ row.work }}/review">Direct job expense</a>{% else %}Awaiting allocation{% endif %}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
  <p><a href="/hq/workshop-stock">Review recorded stock purchase evidence</a> · <a href="/hq/finance/job-expense-evidence">Review direct job expense evidence</a></p>
+ <h3>Material allocations by actual usage date</h3>
+ {% set used=report.material_period %}
+ <p>Record a date only from your actual usage evidence. Blank date with a reason withdraws a previous date. Posting, stock purchase and payment dates are not inferred as consumption. No stock, payment or allocated amount changes.</p>
+ <div class="grid"><article><h4>Known dated material allocation</h4><p class="value">{{ money(used.known) }}</p></article><article><h4>Dated entries with unknown costs</h4><p class="value">{{ used.missing }}</p></article><article><h4>Undated entries across all history</h4><p class="value">{{ used.undated|length }}</p></article></div>
+ <p>{{ used.count }} dated entries in this period; {{ used.outside }} outside. This is a current evidence subtotal, not complete COGS or net profit.</p>
+ {% if used.rows or used.undated %}<details><summary>Review or record material usage dates</summary>
+ {% for row in used.rows + used.undated %}<article><h4>{{ row.name }} — {{ money(row.cost) }}</h4><p><a href="/hq/work/{{ row.work }}/costs">Review job {{ row.work[:8] }}</a> · {{ row.day or 'Date unknown' }} · {{ row.reason }}</p>
+ {% if csrf and row.editable %}<form method="post" action="/hq/finance/monthly-target/material-date">
+ <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="entry" value="{{ row.entry }}"><input type="hidden" name="operation" value="{{ operation() }}"><input type="hidden" name="revision" value="{{ row.revision }}"><input type="hidden" name="month" value="{{ report.month }}">
+ <label>Actual usage date <input type="date" name="used_on" value="{{ row.day or '' }}"></label>
+ <label>Evidence or correction reason <input name="reason" maxlength="180" required></label>
+ <label><input type="checkbox" name="confirm" value="yes" required> Confirm this usage date or withdrawal</label>
+ <button type="submit">Save usage date</button></form>{% endif %}</article>{% endfor %}</details>{% endif %}
  <h3>Saved labour by actual work period</h3>
  {% set labour=report.labour_period %}
  <p>Current saved time entries attributed to the selected UK period using explicit work intervals or consistent saved timer events, not the date the entry was posted. Includes active and completed jobs. Breaks are excluded by the timer. Labour cost uses saved internal rates, not customer charge-out rates.</p>

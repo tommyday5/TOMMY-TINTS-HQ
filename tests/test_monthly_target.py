@@ -355,6 +355,63 @@ class MonthlyTargetTests(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_time_entries").fetchone()[0],8)
 
+
+    def test_material_usage_date_owner_evidence_lifecycle(self):
+        current_month_report(self.today)
+        job, entry, corrected = "1"*32, "2"*32, "3"*32
+        with connect() as db:
+            db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                       ("c",None,"Synthetic customer","","","2026-11-01"))
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       ("v","c","Synthetic","Car","","","2026-11-01"))
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job,"HQ-"+job,"c","v","job","Synthetic paint","","","","in_progress",10000,0,0,"2026-11-01"))
+            db.execute("INSERT INTO hq_work_material_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (entry,job,"4"*32,"f","Clearcoat",150000,"ml",750,"","a","2026-12-02",None,None))
+        empty=current_month_report(self.today)["material_period"]
+        self.assertIsNone(empty["known"])
+        self.assertEqual(len(empty["undated"]),1)
+        url="/hq/finance/monthly-target/material-date"
+        data=dict(entry=entry,operation="5"*32,revision="0",used_on="2026-11-03",
+                  reason="Synthetic usage evidence",csrf="target-csrf",confirm="yes",month="2026-11")
+        self.assertNotEqual(app.test_client().post(url,data=data).status_code,303)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        self.assertEqual(self.client.post(url,data=dict(data,csrf="wrong")).status_code,403)
+        self.assertEqual(self.client.post(url,data=dict(data,confirm="no")).status_code,400)
+        self.assertEqual(self.client.post(url,data=dict(data,used_on="9999-12-01")).status_code,409)
+        self.assertEqual(self.client.post(url,data=data).status_code,303)
+        self.assertEqual(self.client.post(url,data=data).status_code,303)
+        self.assertEqual(self.client.post(url,data=dict(data,operation="6"*32)).status_code,409)
+        self.assertEqual(current_month_report(self.today)["material_period"]["known"],750)
+        self.assertIsNone(current_month_report(self.today,"2026-10")["material_period"]["known"])
+        page=self.client.get("/hq/finance/monthly-target?month=2026-11")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Material allocations by actual usage date",page.data)
+        self.assertNotIn(b"Material allocations by actual usage date",app.test_client().get("/book").data)
+        # A cost-only correction preserves the date; it does not count the old cost.
+        with connect() as db:
+            db.execute("UPDATE hq_work_material_entries SET voided_at='2026-12-02' WHERE entry_id=?",(entry,))
+            db.execute("INSERT INTO hq_work_material_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (corrected,job,"7"*32,"f","Clearcoat",150000,"ml",None,"","a","2026-12-02",None,None))
+            db.execute("INSERT INTO hq_work_material_cost_corrections VALUES(?,?,?,?,?,?)",
+                       ("7"*32,job,entry,corrected,"f","Synthetic correction"))
+            db.execute("UPDATE hq_work_records SET revision=2 WHERE id=?",(job,))
+        report=current_month_report(self.today)["material_period"]
+        self.assertEqual((report["count"],report["missing"]),(1,1))
+        self.assertIsNone(report["known"])
+        self.assertEqual(self.client.post(url,data=data).status_code,409)
+        withdrawal=dict(data,entry=corrected,operation="8"*32,revision="2",used_on="",reason="Date not supported")
+        self.assertEqual(self.client.post(url,data=withdrawal).status_code,303)
+        self.assertEqual(len(current_month_report(self.today)["material_period"]["undated"]),1)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_material_usage_dates").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_material_entries").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT quantity_milli FROM hq_work_material_entries WHERE entry_id=?",(corrected,)).fetchone()[0],150000)
+
     def test_owner_http_and_native_saved_target(self):
         url = "/hq/finance/monthly-target"
         self.assertEqual(self.client.get(url).status_code,302)
