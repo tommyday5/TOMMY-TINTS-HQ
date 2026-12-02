@@ -147,13 +147,66 @@ class ActualWorkTimeTests(unittest.TestCase):
         change_work_status(self.work_id, "in_progress", expected_revision=4)
         change_work_status(self.work_id, "completed", expected_revision=5)
         locked = self.client.get(self.url)
-        self.assertIn(b"New time entries and corrections", locked.data)
+        self.assertIn(b"Completed-job review", locked.data)
+        self.assertIn(b'name="completed_review" value="yes" required', locked.data)
+        self.assertNotIn(b"Reverse mistaken entry", locked.data)
         self.assertNotIn(b"Save actual time", locked.data)
         self.assertEqual(self.client.post(self.url, data=self.form(revision="6")).status_code, 400)
         # Authentication is mandatory even for reading private staff costs.
         other = app.test_client()
         self.assertEqual(other.get(self.url).status_code, 302)
         self.assertEqual(other.post(self.url, data=self.form(revision="6")).status_code, 302)
+
+    def test_completed_job_explicit_labour_corrections_preserve_evidence_and_status(self):
+        self.login()
+        self.approve()
+        self.assertEqual(self.client.post(self.url, data=self.form()).status_code, 303)
+        change_work_status(self.work_id, "in_progress", expected_revision=4)
+        change_work_status(self.work_id, "completed", expected_revision=5)
+        initial = time_ledger_snapshot(self.work_id)
+        original = initial["entries"][0]
+        self.assertFalse(initial["can_edit_time"])
+        self.assertTrue(initial["can_review_completed_time"])
+        rate_url = self.url + "/" + original["entry_id"] + "/rate"
+        rate = {"csrf": "time-csrf", "revision": "6", "operation_id": original["rate_operation"],
+                "hourly_cost_pounds": "18.50", "reason": "Fixture payroll allocation"}
+        self.assertEqual(app.test_client().post(rate_url, data=rate).status_code, 302)
+        self.assertEqual(self.client.post(rate_url, data=dict(rate, csrf="bad")).status_code, 403)
+        self.assertIn("rate_invalid=1", self.client.post(rate_url, data=rate).location)
+        approved = dict(rate, completed_review="yes")
+        self.assertIn("rate_invalid=1", self.client.post(rate_url, data=dict(approved, reason="")).location)
+        self.assertIn("conflict=1", self.client.post(rate_url, data=dict(approved, revision="5")).location)
+        self.assertIn("rate_corrected=1", self.client.post(rate_url, data=approved).location)
+        self.assertIn("rate_corrected=1", self.client.post(rate_url, data=approved).location)
+        after_rate = time_ledger_snapshot(self.work_id)
+        self.assertEqual((after_rate["revision"], after_rate["minutes_total"], after_rate["actual_labour_cost_pence"]), (7, 120, 3700))
+        active = next(e for e in after_rate["entries"] if e["voided_at"] is None)
+        minutes_url = self.url + "/" + active["entry_id"] + "/minutes"
+        minutes = {"csrf": "time-csrf", "revision": "7", "operation_id": active["minute_operation"],
+                   "minutes": "90", "reason": "Fixture verified break omitted"}
+        self.assertIn("minutes_invalid=1", self.client.post(minutes_url, data=minutes).location)
+        minutes["completed_review"] = "yes"
+        self.assertIn("minutes_invalid=1", self.client.post(minutes_url, data=dict(minutes, minutes="121")).location)
+        self.assertIn("minutes_corrected=1", self.client.post(minutes_url, data=minutes).location)
+        self.assertIn("minutes_corrected=1", self.client.post(minutes_url, data=minutes).location)
+        final = time_ledger_snapshot(self.work_id)
+        self.assertEqual((final["revision"], final["status"], final["minutes_total"],
+                          final["actual_labour_cost_pence"], final["entry_count"]), (8, "completed", 90, 2775, 1))
+        self.assertEqual(len(final["entries"]), 3)
+        self.assertEqual(read_work_record(self.work_id)["price_pence"], 35000)
+        self.assertEqual(read_work_record(self.work_id)["deposit_pence"], 5000)
+        self.assertFalse(final["payment_verified"])
+        self.assertEqual(self.client.post(self.url, data=dict(self.form(revision="8"), completed_review="yes")).status_code, 400)
+        current = next(e for e in final["entries"] if e["voided_at"] is None)
+        self.assertEqual(self.client.post(self.url + "/" + current["entry_id"] + "/void",
+            data={"csrf": "time-csrf", "revision": "8"}).status_code, 400)
+        with connect() as db:
+            actions = [row[0] for row in db.execute("SELECT action FROM hq_work_audit WHERE work_id=? ORDER BY revision", (self.work_id,))]
+            self.assertEqual(actions[-2:], ["completed_time_rate_corrected", "completed_time_minutes_corrected"])
+            db.execute("INSERT INTO hq_work_archive_state (work_id,is_archived) VALUES (?,1) ON CONFLICT(work_id) DO UPDATE SET is_archived=1", (self.work_id,))
+        self.assertFalse(time_ledger_snapshot(self.work_id)["can_review_completed_time"])
+        self.assertIn("rate_invalid=1", self.client.post(self.url + "/" + current["entry_id"] + "/rate",
+            data=dict(approved, revision="8", operation_id=uuid.uuid4().hex, hourly_cost_pounds="20.00")).location)
 
     def test_stale_browser_and_conflicting_replay_fail_closed(self):
         self.login()
