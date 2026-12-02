@@ -148,6 +148,7 @@ def expense_ledger_snapshot(work_id):
         "entries": history,
         "history_truncated": total_history > 100,
         "can_edit_expenses": work["kind"] == "job" and work["status"] in _ALLOWED and not work["is_archived"],
+        "can_review_completed_expenses": work["kind"] == "job" and work["status"] == "completed" and not work["is_archived"],
         "payment_verified": False,
     })
     return work
@@ -159,7 +160,10 @@ def append_work_expense(work_id, payload, expected_revision, owner_identity):
     _validate_revision(expected_revision)
     fields = _payload(payload)
     actor = _actor_fingerprint(owner_identity)
-    fingerprint = _fingerprint(fields)
+    late = payload.get("completed_review") == "yes"
+    if late and not fields["source_note"]:
+        raise ValueError("Enter evidence for the late expense allocation")
+    fingerprint = _fingerprint({**fields, "completed_review": True} if late else fields)
     with connect() as db:
         db.execute("PRAGMA foreign_keys=ON")
         _schema(db)
@@ -172,8 +176,9 @@ def append_work_expense(work_id, payload, expected_revision, owner_identity):
             if previous["work_id"] != work_id or not hmac.compare_digest(previous["payload_fingerprint"], fingerprint):
                 raise StaleWorkRecordError("This operation was already used with different expense details")
             return previous["entry_id"]
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Expenses can only be recorded on approved or in-progress jobs")
+        allowed = work["status"] == "completed" if late else work["status"] in _ALLOWED
+        if work["kind"] != "job" or not allowed or work["is_archived"]:
+            raise ValueError("Expenses require an active job or explicit completed-job review")
         if work["revision"] != expected_revision:
             raise StaleWorkRecordError("This job changed. Reload before recording expenses.")
         updated = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
@@ -187,7 +192,7 @@ def append_work_expense(work_id, payload, expected_revision, owner_identity):
             VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (entry_id,work_id,fields["operation_id"],fingerprint,fields["expense_type"],
              fields["description"],fields["allocated_cost_pence"],fields["source_note"],actor,_now()))
-        _audit_work(db, work_id, expected_revision + 1, "actual_expense_added",
+        _audit_work(db, work_id, expected_revision + 1, "completed_expense_added" if late else "actual_expense_added",
                     {"entry_count_change": 0},
                     {"entry_count_change": 1, "entry_id": entry_id, "cost_known": fields["allocated_cost_pence"] is not None})
     return entry_id
@@ -244,9 +249,10 @@ def correct_work_expense_cost(work_id, entry_id, payload, expected_revision, own
                      "description": "Cost correction",
                      "allocated_cost_pounds": payload["allocated_cost_pounds"]})["allocated_cost_pence"]
     actor = _actor_fingerprint(owner_identity)
-    fingerprint = _fingerprint({"action": "expense_cost_corrected", "operation_id": operation,
-                                "work_id": work_id, "entry_id": entry_id,
-                                "cost": cost, "reason": reason.strip()})
+    late = payload.get("completed_review") == "yes"
+    fields = {"action": "expense_cost_corrected", "operation_id": operation,
+              "work_id": work_id, "entry_id": entry_id, "cost": cost, "reason": reason.strip()}
+    fingerprint = _fingerprint({**fields, "completed_review": True} if late else fields)
     with connect() as db:
         db.execute("PRAGMA foreign_keys=ON")
         _schema(db)
@@ -266,8 +272,9 @@ def correct_work_expense_cost(work_id, entry_id, payload, expected_revision, own
             raise LookupError("Expense entry not found")
         if entry["voided_at"] is not None or work["revision"] != expected_revision:
             raise StaleWorkRecordError("Expense or job changed; reload history.")
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Closed or archived job costs are locked")
+        allowed = work["status"] == "completed" if late else work["status"] in _ALLOWED
+        if work["kind"] != "job" or not allowed or work["is_archived"]:
+            raise ValueError("Closed or archived job costs require an eligible explicit review")
         if entry["allocated_cost_pence"] == cost:
             raise ValueError("Enter a changed cost")
         changed = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
@@ -284,7 +291,7 @@ def correct_work_expense_cost(work_id, entry_id, payload, expected_revision, own
             VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (replacement, work_id, operation, fingerprint, entry["expense_type"],
              entry["description"], cost, reason.strip(), actor, now))
-        _audit_work(db, work_id, expected_revision + 1, "actual_expense_cost_corrected",
+        _audit_work(db, work_id, expected_revision + 1, "completed_expense_cost_corrected" if late else "actual_expense_cost_corrected",
                     {"entry_id": entry_id, "allocated_cost_pence": entry["allocated_cost_pence"]},
                     {"entry_id": replacement, "allocated_cost_pence": cost})
     return replacement
