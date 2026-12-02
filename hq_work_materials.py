@@ -366,14 +366,16 @@ def correct_work_material_cost(work_id, entry_id, payload, expected_revision, ow
     return replacement
 
 
-def post_stock_usage(db, stock_operation, work_id, revision, payload, owner_identity, *, late=False):
-    """Post explicitly reviewed material usage in the stock transaction."""
+def post_stock_usage(db, stock_operation, work_id, revision, payload, owner_identity, *, late=False, existing_stock=False):
+    """Post reviewed usage, including cost-only posting for an existing stock movement."""
     _validate_id(work_id)
     _validate_revision(revision)
     fields = _payload(payload)
-    if fields["operation_id"] != stock_operation:
+    if not existing_stock and fields["operation_id"] != stock_operation:
         raise ValueError("Stock operation mismatch")
-    if db.execute("SELECT 1 FROM hq_work_material_entries WHERE operation_id=?", (stock_operation,)).fetchone():
+    if db.execute("SELECT 1 FROM hq_workshop_stock_material_links WHERE stock_operation=?", (stock_operation,)).fetchone():
+        raise ValueError("Stock movement already has a job material allocation")
+    if db.execute("SELECT 1 FROM hq_work_material_entries WHERE operation_id=?", (fields["operation_id"],)).fetchone():
         raise ValueError("Material operation already exists")
     # Existing manually recorded usage may be the same physical consumption.
     if db.execute("""SELECT 1 FROM hq_work_material_entries WHERE work_id=?

@@ -170,4 +170,43 @@ class WorkshopStockTests(unittest.TestCase):
             with connect() as db:
                 self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],984000)
             self.assertEqual(read_work_record(work)["revision"],7)
-
+            # Cost-only allocation of the exact already deducted movement.
+            with connect() as db:
+                original=db.execute("SELECT operation FROM hq_workshop_stock_events WHERE item_id=? AND reference='Stock only'",(item,)).fetchone()[0]
+            self.assertIn(b"Allocate existing usage without changing stock",client.get(url).data)
+            link=dict(target=original,reference="Reviewed invoice",job_revision="7",
+                      confirm_cost="yes",actual_cost="3.75")
+            self.assertEqual(post(url,"link_cost",7,**link).status_code,409)
+            link["completed_review"]="yes"
+            self.assertEqual(post(url,"link_cost",7,**dict(link,job_revision="6")).status_code,409)
+            self.assertEqual(post(url,"link_cost",7,**dict(link,target=uuid.uuid4().hex)).status_code,409)
+            link_op=uuid.uuid4().hex
+            self.assertEqual(post(url,"link_cost",7,link_op,**link).status_code,303)
+            self.assertEqual(post(url,"link_cost",7,link_op,**link).status_code,303)
+            self.assertEqual(post(url,"link_cost",8,**dict(link,job_revision="8")).status_code,409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],984000)
+                allocated=db.execute("SELECT entry_id FROM hq_workshop_stock_material_links WHERE stock_operation=?",(original,)).fetchone()[0]
+                self.assertEqual(db.execute("SELECT quantity_milli,actual_cost_pence FROM hq_work_material_entries WHERE entry_id=?",(allocated,)).fetchone()[:],(15000,375))
+            self.assertIn(b"Withdraw cost allocation only",client.get(url).data)
+            replacement=correct_work_material_cost(work,allocated,dict(operation_id=uuid.uuid4().hex,
+                reason="Updated cost evidence",actual_cost_pounds="4.00",completed_review="yes"),8,"test-owner")
+            withdraw=dict(target=link_op,reference="Wrong cost allocation",job_revision="9",completed_review="yes")
+            self.assertEqual(post(url,"unlink_cost",8,**dict(withdraw,job_revision="8")).status_code,409)
+            withdrawal=uuid.uuid4().hex
+            self.assertEqual(post(url,"unlink_cost",8,withdrawal,**withdraw).status_code,303)
+            self.assertEqual(post(url,"unlink_cost",8,withdrawal,**withdraw).status_code,303)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],984000)
+                self.assertIsNotNone(db.execute("SELECT voided_at FROM hq_work_material_entries WHERE entry_id=?",(replacement,)).fetchone()[0])
+            self.assertEqual(post(url,"link_cost",9,**dict(link,job_revision="10",actual_cost="")).status_code,303)
+            self.assertEqual(post(url,"unlink_cost",10,**dict(withdraw,job_revision="11")).status_code,409)
+            self.assertEqual(post(url,"reverse",10,target=original,reference="Correct physical usage",
+                job_revision="11",completed_review="yes").status_code,303)
+            self.assertEqual(post(url,"link_cost",11,**dict(link,job_revision="12")).status_code,409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],999000)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
+            row=read_work_record(work)
+            self.assertEqual((row["revision"],row["status"],row["price_pence"]),(12,"completed",50000))

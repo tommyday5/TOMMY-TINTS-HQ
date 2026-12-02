@@ -104,6 +104,18 @@ def apply(db, form, actor, item_id):
                     fields["actual_cost_pence"]=None if raw=="" else number(raw,2,MAX_COST)
                 elif form.get("work_id"):
                     fields["work_id"]=ref(form.get("work_id"))
+        elif action in ("link_cost","unlink_cost"):
+            fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
+            if not re.fullmatch(r"[0-9]{1,18}",form.get("job_revision","")):
+                raise ValueError("Reload the linked job revision")
+            fields["job_revision"]=int(form["job_revision"])
+            if form.get("completed_review")=="yes":
+                fields["completed_review"]=True
+            if action=="link_cost":
+                if form.get("confirm_cost")!="yes":
+                    raise ValueError("Confirm this stock usage is not already costed")
+                raw=form.get("actual_cost","")
+                fields["actual_cost_pence"]=None if raw=="" else number(raw,2,MAX_COST)
         elif action=="reverse":
             fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
             if form.get("job_revision"):
@@ -159,6 +171,38 @@ def apply(db, form, actor, item_id):
             if not row["archived"]:
                 raise ValueError("Item is already active")
             db.execute("UPDATE hq_workshop_stock SET archived=0 WHERE id=?",(item_id,))
+        elif action in ("link_cost","unlink_cost"):
+            # These events never change physical stock. The original usage is
+            # the durable link target, so ordinary stock reversal still works.
+            target=db.execute("""SELECT * FROM hq_workshop_stock_events
+                WHERE operation=? AND item_id=? AND action=?""",
+                (fields["target"],item_id,"usage" if action=="link_cost" else "link_cost")).fetchone()
+            if not target or not target["work_id"] or db.execute(
+                    "SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?", (fields["target"],)).fetchone():
+                raise ValueError("Select an unreversed job-linked movement")
+            work_id=target["work_id"]
+            stock_op=target["operation"] if action=="link_cost" else json.loads(target["payload"])["target"]
+            original=db.execute("""SELECT * FROM hq_workshop_stock_events
+                WHERE operation=? AND item_id=? AND work_id=? AND action='usage' AND delta<0""",
+                (stock_op,item_id,work_id)).fetchone()
+            if not original or db.execute("SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?",(stock_op,)).fetchone():
+                raise ValueError("Original stock usage is missing or reversed")
+            if action=="link_cost":
+                try:
+                    post_stock_usage(db,stock_op,work_id,fields["job_revision"],{
+                        "operation_id":op,"material_name":row["label"],"unit":row["unit"],
+                        "quantity":str(Decimal(-original["delta"])/1000),
+                        "actual_cost_pence":"" if fields["actual_cost_pence"] is None else str(fields["actual_cost_pence"]),
+                        "source_note":"Existing stock usage "+stock_op},actor,
+                        late=fields.get("completed_review",False),existing_stock=True)
+                except StaleWorkRecordError as exc:
+                    raise ValueError(str(exc)) from exc
+            else:
+                if not db.execute("SELECT 1 FROM hq_workshop_stock_material_links WHERE stock_operation=?",(stock_op,)).fetchone():
+                    raise ValueError("No active cost link remains")
+                reverse_stock_usage(db,stock_op,fields["job_revision"],actor,late=fields.get("completed_review",False))
+                db.execute("DELETE FROM hq_workshop_stock_material_links WHERE stock_operation=?",(stock_op,))
+                reverses=target["operation"]
         elif action=="reverse":
             target=db.execute("""SELECT * FROM hq_workshop_stock_events
                 WHERE operation=? AND item_id=? AND action IN ('purchase','usage','waste','count')""",
@@ -273,9 +317,10 @@ def register(bp):
                     if not item:
                         abort(404)
                     events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
-                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed
+                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed,
+                        EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=json_extract(e.payload,'$.target')) AS source_reversed
                         FROM hq_workshop_stock_events e
-                        LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=e.operation
+                        LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=CASE WHEN e.action='link_cost' THEN json_extract(e.payload,'$.target') ELSE e.operation END
                         LEFT JOIN hq_work_records w ON w.id=e.work_id
                         WHERE e.item_id=? ORDER BY e.revision DESC LIMIT 100""",(item_id,))]
                     latest=db.execute("""SELECT operation,action FROM hq_workshop_stock_events
