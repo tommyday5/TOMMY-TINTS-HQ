@@ -8,7 +8,7 @@ import uuid
 from decimal import Decimal
 from flask import abort, current_app, redirect, render_template, request, session, url_for
 from itsdangerous import URLSafeTimedSerializer, BadSignature
-from customer_request_store import connect
+from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_core_records import StaleWorkRecordError
 from hq_native_work import native_work
@@ -164,3 +164,59 @@ def material_usage_calculator(work_id):
     response=current_app.make_response((render_template('hq_material_usage_calculator.html',work=work,products=saved_products,product_operations={p["id"]:uuid.uuid4().hex for p in saved_products},calculation=calculation,token=token,error=error,csrf=session['csrf'],operation=uuid.uuid4().hex),status))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response
+
+
+def quote_kits():
+    return [
+        {key: product[key] for key in ('id', 'name', 'revision', 'basis')}
+        for product in products()
+        if product['unit'] == 'ml' and product['basis'].get('method') == 'clearcoat_kit'
+    ]
+
+
+@native_work.route('/api/hq/quote/clearcoat-kit', methods=['GET', 'POST'])
+@required
+def quote_clearcoat_kit():
+    """Reuse the actual job catalogue, without writing any quote or job usage."""
+    try:
+        if not storage_ready():
+            raise RuntimeError('Persistent HQ storage required.')
+        if request.method == 'GET':
+            payload, status = {'kits': quote_kits()}, 200
+        elif not secrets.compare_digest(request.headers.get('X-HQ-CSRF', ''), session.get('csrf', 'not-set')):
+            payload, status = {'error': 'Refresh HQ before trying again.'}, 403
+        elif request.content_length is None or request.content_length > 4096:
+            payload, status = {'error': 'Invalid kit request size.'}, 413
+        elif not request.is_json or not isinstance(data := request.get_json(silent=True), dict):
+            payload, status = {'error': 'Invalid kit request.'}, 400
+        elif data.get('action') == 'save':
+            if any(not isinstance(data.get(key), str) for key in
+                   ('operation', 'product_id', 'product_revision', 'name', 'price', 'clear_ml', 'hardener_ml')):
+                raise ValueError('Enter the kit name, total price and both component volumes.')
+            existing = data['product_id']
+            if existing and not any(p['id'] == existing for p in quote_kits()):
+                raise ValueError('Choose an existing clearcoat kit or add a new one.')
+            pid = save_product(dict(data, unit='ml', method='clearcoat_kit'), session.get('google_sub'))
+            payload, status = {'kits': quote_kits(), 'selected': pid}, 200
+        elif data.get('action') == 'estimate':
+            pid = ident(data.get('product'))
+            kit = next((p for p in quote_kits() if p['id'] == pid), None)
+            if kit is None:
+                raise ValueError('Choose a saved clearcoat kit.')
+            if type(data.get('revision')) is not int or data['revision'] != kit['revision']:
+                raise StaleWorkRecordError('The kit price changed. Reload the pack price and calculate again.')
+            used = number(data.get('used'), 3, 1000000, True)
+            line = cost_line(dict(kit['basis'], name=kit['name'], used_quantity=used, waste_percent='0'))
+            payload, status = {'cost_pence': int(Decimal(line['cost']) * 100)}, 200
+        else:
+            payload, status = {'error': 'Choose a kit action.'}, 400
+    except StaleWorkRecordError as exc:
+        payload, status = {'error': str(exc)}, 409
+    except (TypeError, ValueError) as exc:
+        payload, status = {'error': str(exc)}, 400
+    except (RuntimeError, sqlite3.Error):
+        current_app.logger.exception('Clearcoat quote catalogue unavailable')
+        payload, status = {'error': 'The saved kit prices are temporarily unavailable.'}, 503
+    response = current_app.json.response(payload)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response, status
