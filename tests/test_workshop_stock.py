@@ -214,7 +214,7 @@ class WorkshopStockTests(unittest.TestCase):
 
     def test_purchase_debit_evidence_without_quantity_or_cash_change(self):
         from hq_workshop_stock import purchase_debit, purchase_digest, purchase_links
-        from hq_job_expense_evidence import preview, prepare_schema
+        from hq_job_expense_evidence import preview, prepare_schema, save, withdraw, active_links
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
             "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
             "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
@@ -242,8 +242,25 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertNotIn(b"Synthetic supplier",app.test_client().get("/book").data)
             form=dict(target=purchase,purchase_debit=choice,reference="Exact invoice evidence")
             self.assertEqual(post(url,"link_purchase",2,**dict(form,purchase_debit=tx+":"+"0"*64)).status_code,409)
+            work=create_native_work(dict(operation_id=uuid.uuid4().hex,customer_name="Synthetic",
+                email="fixture@example.invalid",phone="",make="Ford",model="Focus",model_year="",
+                registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
+            entry=uuid.uuid4().hex
+            with connect() as db:
+                db.execute("INSERT INTO hq_work_expense_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (entry,work,uuid.uuid4().hex,"fingerprint","other","Synthetic expense",2050,
+                     "Synthetic invoice","actor","2026-11-30",None,None))
+                proposal=preview(db,entry,tx,"Synthetic duplicate")
+                save(db,entry,tx,"Synthetic duplicate",proposal["approval"],uuid.uuid4().hex,"actor")
+                target=active_links(db)[0]["id"]
+            self.assertEqual(post(url,"link_purchase",2,**form).status_code,409)
+            with connect() as db:
+                withdraw(db,target,"Wrong evidence",uuid.uuid4().hex,"actor")
             op=uuid.uuid4().hex
             self.assertEqual(post(url,"link_purchase",2,op,**form).status_code,303)
+            with connect() as db:
+                with self.assertRaisesRegex(ValueError,"stock purchase"):
+                    preview(db,entry,tx,"Synthetic duplicate")
             self.assertEqual(post(url,"link_purchase",2,op,**form).status_code,303)
             self.assertEqual(post(url,"link_purchase",3,**form).status_code,409)
             self.assertEqual(post(url,"reverse",3,target=purchase,reference="Wrong receipt").status_code,409)
