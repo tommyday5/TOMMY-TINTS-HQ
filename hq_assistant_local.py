@@ -186,7 +186,7 @@ def answer(message):
         if not storage_ready():
             raise LocalRecordsUnavailable("HQ job storage is unavailable.")
         try:
-            return _result(job_lookup(*query))
+            return dict(_result(job_lookup(*query)[:11990]), history_query=query[0], data_source="hq_job_history")
         except sqlite3.Error as exc:
             raise LocalRecordsUnavailable("HQ could not read the job cards. Please try again.") from exc
     if not storage_ready():
