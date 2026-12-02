@@ -124,7 +124,7 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 #jobCardFocus:not([hidden]) ~ #hqJobCards details{border-top:1px solid #40444d}
 #jobCardFocus:not([hidden]) ~ #hqJobCards summary{padding:.8rem 0;cursor:pointer;font-weight:650}
 #jobCardFocus:not([hidden]) ~ #hqJobCards details>.button,#jobCardFocus:not([hidden]) ~ #hqJobCards details>button{display:inline-block;margin:.25rem}
-</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><link rel="stylesheet" href="/static/sheet-job-browser.css"><script src="/static/hq-sheet-comparison.js"></script><script src="/static/hq-job-actuals.js"></script><link rel="stylesheet" href="/static/hq-price-guidance.css"><script src="/static/hq-price-guidance.js"></script><script src="/static/hq-quick-price.js"></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
+</style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><link rel="stylesheet" href="/static/sheet-job-browser.css"><script src="/static/hq-sheet-comparison.js"></script><script src="/static/hq-job-actuals.js"></script><link rel="stylesheet" href="/static/hq-price-guidance.css"><script src="/static/hq-price-guidance.js"></script><script src="/static/hq-quick-price.js"></script><script src="/static/hq-bodywork-quote.js"></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
 <section id="overview" class="page{% if pane != 'overview' %} hidden{% endif %}"><div class="dashboard-intro"><div><span class="eyebrow">BUSINESS COMMAND CENTRE</span><h2>Welcome to Tommy Tints HQ</h2><p><a href="/hq/integrations">Integration health</a></p><p>Everything you need to run the workshop, in one place.</p></div><button class="primary" data-go="calculator">＋ New Quote</button></div><div class="grid metric-grid"><a class="card metric hq-jobs-shortcut" href="/hq/jobs"><span class="metric-icon" aria-hidden="true">▤</span><small>Workshop</small><div class="value">Jobs</div><span class="metric-note">Browse by customer or vehicle</span></a><div class="card metric"><span class="metric-icon">▦</span><small>Bookings &amp; availability</small><div class="value">Calendar</div><span class="metric-note">Check appointment conflicts</span></div><div class="card metric"><span class="metric-icon">£</span><small>Job profitability</small><div class="value">Costing</div><span class="metric-note">Calculate before accepting work</span></div><div class="card metric"><span class="metric-icon">⌖</span><small>Maintenance routes</small><div class="value">Planner</div><span class="metric-note">Find customers due together</span></div></div><div class="dashboard-panels"><div class="card action-panel"><div class="panel-title"><h2>Quick actions</h2><span class="eyebrow">WORKSHOP TOOLS</span></div><div class="action-grid"><button class="primary" data-go="calculator">＋ Create Quote</button><a class="button" href="/hq/jobs">▤ View Jobs</a><button data-go="maintenance">▦ Calendar &amp; Routes</button><button data-go="materials">⚒ Job Costing</button><button data-go="timer">◷ Job Timer</button><button data-go="integrations">⚙ Connections</button></div></div><div class="card status-panel"><h2>HQ connection status</h2><div class="status-line"><span>Google Sheets</span><span class="status-pill">Connect to view live data</span></div><div class="status-line"><span>Google Calendar</span><span class="status-pill">Check in Maintenance</span></div><div class="status-line"><span>Square appointments</span><span class="status-pill muted-pill">Not yet integrated</span></div><p class="status-footnote">This dashboard deliberately does not show invented bookings, income or customer balances. Live KPI cards will be enabled after data sources are verified.</p></div></div></section>
 <section id="calculator" class="page{% if pane != 'calculator' %} hidden{% endif %}"><div class="card">
 <h2>Quick Quote</h2>
@@ -136,6 +136,8 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 <label id="quoteOverride" hidden><input id="quoteUseJobFigures" type="checkbox"> Use my job figures</label>
 <label for="hours">Labour hours</label><input id="hours" type="number" min="0" step=".01" inputmode="decimal">
 <p id="rateDisplay" class="muted"></p>
+{% include "hq_bodywork_quote_panel.html" %}
+
 <label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">
 <label for="consumables">Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" inputmode="decimal">
 <label for="overhead">Additional overhead allowance (£, optional)</label><input id="overhead" type="number" min="0" step=".01" inputmode="decimal" placeholder="0">
@@ -654,6 +656,13 @@ const quickPrice = HQQuickPrice.mount(document,HQPriceGuidance,async payload=>{
  if(!response.ok)throw Error(data.error||"Unable to calculate quote");
  return data;
 },service=>hqData?.services?.[service],window);
+HQBodyworkQuote.mount(document, async service => {
+ const response = await fetch("/api/quote/bodywork-reference?" + new URLSearchParams({service}), {credentials:"same-origin"});
+ if (response.redirected) throw Error("Sign back into HQ to compare previous jobs.");
+ const data = await response.json();
+ if (!response.ok) throw Error(data.error || "Unable to compare job history.");
+ return data;
+});
 let seconds=0,startedAt=null,interval=null,alerted={};
 try{const saved=JSON.parse(localStorage.getItem(TIMER_STORAGE_KEY)||"null");if(saved&&Number.isFinite(saved.seconds)&&saved.seconds>=0&&saved.seconds<1e8){seconds=saved.seconds;if(typeof saved.ref==="string")$("jobRef").value=saved.ref.slice(0,40);if(Number.isFinite(saved.estimate)&&saved.estimate>0)$("estimatedHours").value=saved.estimate;if(saved.alerted&&typeof saved.alerted==="object")alerted=saved.alerted;}}catch(e){}
 function saveTimer(){try{localStorage.setItem(TIMER_STORAGE_KEY,JSON.stringify({seconds:elapsed(),ref:$("jobRef").value,estimate:Number($("estimatedHours").value),alerted}));}catch(e){}}
@@ -943,6 +952,25 @@ text-decoration:none;font-weight:700}</style></head><body>
     version = build_version()
     html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url())
     return _with_updates(html, version)
+@app.get("/api/quote/bodywork-reference")
+@required
+def quote_bodywork_reference():
+    from hq_bodywork_quote import actual_hour_reference
+    service = request.args.get("service", "").strip()
+    if not service or len(service) > 80:
+        return jsonify(error="Choose the exact Cost Library service to compare"), 400
+    entry = _google_connection("sheets")
+    if not entry or entry[1] <= time.time():
+        return jsonify(error="Reconnect Google Sheets to compare previous jobs"), 401
+    try:
+        jobs, counts = read_job_comparison_source(entry[0])
+        result = jsonify(actual_hour_reference(jobs, counts, service))
+        result.headers["Cache-Control"] = "private, no-store"
+        return result
+    except (ValueError, requests.RequestException):
+        return jsonify(error="Job history unavailable. Check the workshop estimate manually."), 502
+
+
 @app.post("/api/quote/estimate")
 @required
 def quote_estimate():

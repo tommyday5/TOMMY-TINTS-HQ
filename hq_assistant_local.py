@@ -8,9 +8,11 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
+from assistant_memory import history as assistant_history
 from customer_request_store import storage_ready
 from hq_core_records import work_summary, recent_work_records, read_work_record
 from hq_assistant_jobs import job_lookup, job_query
+from hq_assistant_quote import quote_reply
 from hq_spending_reader import build_spending_report
 
 
@@ -168,6 +170,9 @@ def answer(message):
     """Handle explicit local commands only, without exporting stored records."""
     if not isinstance(message, str) or not message.strip() or len(message) > 3000:
         raise ValueError("Message must contain 1 to 3000 characters")
+    quote = quote_reply(message, read_history=assistant_history)
+    if quote is not None:
+        return quote
     command = " ".join(message.casefold().split()).rstrip("?.!")
     spending = _spending_period(command)
     if spending:

@@ -391,6 +391,23 @@ def new_work():
     if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
         abort(403)
     values = request.form.to_dict(flat=True)
+    if values.get("intent") == "bodywork_prefill":
+        try:
+            notes = _field(values, "notes", 1500, True)
+            tier = _field(values, "customer_tier", 15, True)
+            if tier not in ("retail", "trade"):
+                raise ValueError("Invalid customer tier")
+            search = _field(values, "q", 80)
+            customers, vehicles = _choices(search)
+        except ValueError:
+            abort(400)
+        return render_template("native_work.html", new=True, jobs_return=jobs_return,
+                               bodywork_prefill=True,
+                               values={"kind": "quote", "service": "Bodywork & Paint",
+                                       "customer_tier": tier, "notes": notes},
+                               csrf=session["csrf"], operation_id=uuid.uuid4().hex,
+                               customers=customers, vehicles=vehicles, search=search,
+                               services=sorted(SERVICES), tiers=TIERS, error=None)
     if values.get("service") == "Residential Window Tinting":
         from hq_residential import residential_entry
         initial = {key: values.get(key, "") for key in ("customer_name","email","phone","notes","preferred_date","preferred_time")}
