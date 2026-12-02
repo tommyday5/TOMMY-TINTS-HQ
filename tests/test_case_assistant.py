@@ -12,7 +12,7 @@ from app import app
 from customer_request_store import connect
 from hq_auth import issue_session
 from hq_auth_store import auth_db
-from hq_case_assistant import mail_text, mailbox_refs, reconcile, response_draft
+from hq_case_assistant import case_mail_reference, mail_text, mailbox_refs, reconcile, response_draft
 from hq_creditor_cases import save_case
 
 
@@ -101,6 +101,67 @@ class CaseAssistantTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mail_text("test-token", "CASE-1234", "no")
             self.assertEqual(provider.call_count, 1)
+
+    def test_business_mail_lookup_refuses_stale_shared_and_personal_references(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(
+            os.environ, HQ_DATA_DIR=tmp, HQ_SESSION_SECRET="synthetic-case-test", GOOGLE_CLIENT_ID="test",
+            GOOGLE_CLIENT_SECRET="test", HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
+            client = app.test_client()
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db, "case-owner"), csrf="test-csrf", google_sub="case-owner")
+            identifier = uuid.uuid4().hex
+            fields = dict(creditor="Synthetic Supplier A", reference="CASE-1234",
+                          scope="business", status="disputed", inclusion="exclude")
+            save_case(identifier, uuid.uuid4().hex, 0, fields, "case-owner")
+            path = "/hq/case-assistant"
+            page = client.get(path + "?kind=creditor&record=" + identifier)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b'name="expected_reference" value="CASE-1234"', page.data)
+            record = dict(fields, id=identifier, archived=False)
+            self.assertEqual(case_mail_reference("creditor", record, "CASE-1234"), "CASE-1234")
+            data = dict(kind="creditor", record=identifier, action="email", csrf="test-csrf",
+                        expected_reference="CASE-1234")
+            with patch("hq_case_assistant.gmail._get") as provider:
+                stale = client.post(path, data={**data, "expected_reference": "CASE-OLD"})
+                self.assertEqual(stale.status_code, 400)
+                self.assertIn(b"missing or changed", stale.data)
+                other = uuid.uuid4().hex
+                other_fields = dict(fields, creditor="Synthetic Supplier B", reference="case-1234")
+                save_case(other, uuid.uuid4().hex, 0, other_fields, "case-owner")
+                # Archiving a competing case must not make its old emails safe to match.
+                save_case(other, uuid.uuid4().hex, 1, dict(other_fields, archived="yes"), "case-owner")
+                for action in ("email", "read_email"):
+                    blocked = client.post(path, data={**data, "action": action, "message": "msg1"})
+                    self.assertEqual(blocked.status_code, 400)
+                    self.assertIn(b"shared by multiple HQ records", blocked.data)
+                personal = uuid.uuid4().hex
+                save_case(personal, uuid.uuid4().hex, 0, dict(fields, creditor="Synthetic Personal",
+                          reference="PERSONAL-5678", scope="personal"), "case-owner")
+                blocked = client.post(path, data={**data, "record": personal,
+                                      "expected_reference": "PERSONAL-5678"})
+                self.assertEqual(blocked.status_code, 400)
+                self.assertIn(b"requires a current business or guarantee case", blocked.data)
+                provider.assert_not_called()
+            # A customer invoice and a creditor demand may reuse the same reference.
+            cross = uuid.uuid4().hex
+            save_case(cross, uuid.uuid4().hex, 0, dict(fields, creditor="Synthetic Supplier C",
+                      reference="CROSS-1234"), "case-owner")
+            with connect() as db:
+                customer, invoice = uuid.uuid4().hex, uuid.uuid4().hex
+                db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                           (customer, None, "Synthetic customer", "", "", "2026-01-01"))
+                db.execute("""INSERT INTO hq_receivables
+                    (id,customer_id,work_id,invoice_ref,issue_date,due_date,amount_pence,status,memo,
+                     archived,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (invoice, customer, None, "CROSS-1234", "2026-01-01", "2026-01-02",
+                     1000, "issued", "", 0, 1, "2026-01-01", "2026-01-01"))
+            with patch("hq_case_assistant.gmail._get") as provider:
+                for kind, ident in (("creditor", cross), ("invoice", invoice)):
+                    blocked = client.post(path, data={**data, "kind": kind, "record": ident,
+                                          "expected_reference": "CROSS-1234"})
+                    self.assertEqual(blocked.status_code, 400)
+                    self.assertIn(b"shared by multiple HQ records", blocked.data)
+                provider.assert_not_called()
 
     def test_owner_evidence_pdf_arithmetic_and_reviewed_reply_never_write(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(
