@@ -20,7 +20,7 @@ from hq_work_expenses import _tables as expense_tables
 from hq_work_progress import _actor_fingerprint
 
 URL = "/hq/finance/job-expense-evidence"
-HEX = re.compile(r"[0-9a-f]{32}\\Z")
+HEX = re.compile(r"[0-9a-f]{32}")
 
 
 def schema(db):
