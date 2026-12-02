@@ -30,6 +30,8 @@ def recorded_completion_day(db, work_id, revision):
 def exposure(db, start=None, through=None):
     groups = {}
     services = {}
+    period_services = {}
+    period_review = []
     rows = []
     period = dict(count=0, comparable=0, missing=0, undated=0, outside=0,
                   price=None, costs=None, difference=None)
@@ -92,17 +94,39 @@ def exposure(db, start=None, through=None):
                 period["outside"] += 1
             else:
                 period["count"] += 1
+                month_group = period_services.setdefault((bool(job["archived"]), service), dict(
+                    service=service or None, archived=bool(job["archived"]), count=0,
+                    comparable=0, missing=0, price=None, costs=None, difference=None,
+                    labour=None, materials=None, expenses=None))
+                month_group["count"] += 1
                 if difference is None:
                     period["missing"] += 1
+                    month_group["missing"] += 1
+                    if len(period_review) < 100:
+                        period_review.append(dict(id=job["id"], service=service or None,
+                            archived=bool(job["archived"]), day=day, reasons=reasons))
                 else:
-                    period["comparable"] += 1
-                    for key, value in (("price",price),("costs",recorded),("difference",difference)):
-                        period[key] = (period[key] or 0) + value
+                    for bucket in (period, month_group):
+                        bucket["comparable"] += 1
+                        for key, value in (("price",price),("costs",recorded),("difference",difference)):
+                            bucket[key] = (bucket[key] or 0) + value
+                    for key, value in components:
+                        month_group[key] = (month_group[key] or 0) + value
         if len(rows) < 100:
             rows.append(dict(id=job["id"], service=cost["service"], archived=bool(job["archived"]),
                 price=price, known=cost["partial_known_three_ledger_pence"],
                 difference=difference, reasons=reasons))
     service_rows = [services[key] for key in sorted(services,
                     key=lambda key: (key[0], not bool(key[1]), key[1].casefold(), key[1]))]
+    month_rows = [period_services[key] for key in sorted(period_services,
+                  key=lambda key: (key[0], not bool(key[1]), key[1].casefold(), key[1]))]
+    for key in ("count", "comparable", "missing"):
+        if sum(g[key] for g in month_rows) != period[key]:
+            raise ValueError("Monthly service counts do not reconcile.")
+    for key in ("price", "costs", "difference"):
+        values = [g[key] for g in month_rows if g[key] is not None]
+        if (sum(values) if values else None) != period[key]:
+            raise ValueError("Monthly service amounts do not reconcile.")
     return dict(groups=groups, services=service_rows, rows=rows, count=sum(g["count"] for g in groups.values()),
-                period=period, final_profit=None, reconciled=False)
+                period=period, period_services=month_rows, period_review=period_review,
+                final_profit=None, reconciled=False)
