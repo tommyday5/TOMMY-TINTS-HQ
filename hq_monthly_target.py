@@ -3,10 +3,11 @@ import calendar
 from contextlib import closing
 from datetime import date, datetime
 import re
+import secrets
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from flask import abort, render_template, request
+from flask import abort, render_template, request, redirect, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 
@@ -102,6 +103,7 @@ def current_month_report(today, month=None):
     from hq_job_expense_evidence import schema as expense_link_schema, coverage as expense_link_coverage, period_overlap
     from hq_material_cash_review import material_cash_review
     from hq_dated_labour_review import review as dated_labour
+    from hq_material_usage_dates import tables as usage_tables, review as usage_review
     from hq_receipt_statement_links import schema as receipt_link_schema
     from hq_receipt_service_attribution import service_period, refund_period, settlement_service_period
     first, through, last = selected_period(today, month)
@@ -118,6 +120,7 @@ def current_month_report(today, month=None):
         work_schema(db)
         time_tables(db)
         material_tables(db)
+        usage_tables(db)
         expense_tables(db)
         receipt_link_schema(db)
         expense_link_schema(db)
@@ -141,6 +144,7 @@ def current_month_report(today, month=None):
         overlap = period_overlap(db, ledger, start, through.isoformat())
         materials_cash = material_cash_review(db, ledger)
         labour_period = dated_labour(db, start, through.isoformat())
+        material_period = usage_review(db, start, through.isoformat())
         if overlap['cash_total'] != expenses['total'] or (overlap['cash_linked'] or 0) != (expense_links['linked'] or 0):
             raise ValueError('Expense overlap does not reconcile to recorded cash.')
         payables = commitment_review(db, today)
@@ -227,7 +231,7 @@ def current_month_report(today, month=None):
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
                 settlements=settlements, settlement_services=settlement_services, receipt_services=receipt_services, refund_services=refund_services, receivables=receivables, creditors=creditors, jobs=jobs,
-                expenses=expenses, expense_links=expense_links, expense_overlap=overlap, materials_cash=materials_cash, labour_period=labour_period, payables=payables, bank_verified=False)
+                expenses=expenses, expense_links=expense_links, expense_overlap=overlap, materials_cash=materials_cash, labour_period=labour_period, material_period=material_period, payables=payables, bank_verified=False)
 
 
 def register(bp):
@@ -246,4 +250,40 @@ def register(bp):
             report = current_month_report(today, month)
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
             return render_template("finance_monthly_target.html", report=None), 503, {"Cache-Control":"no-store"}
-        return render_template("finance_monthly_target.html", report=report), 200, {"Cache-Control":"no-store"}
+        return render_template("finance_monthly_target.html", report=report, csrf=session.get("csrf"), operation=lambda:secrets.token_hex(16)), 200, {"Cache-Control":"no-store"}
+
+    @bp.post("/hq/finance/monthly-target/material-date")
+    @required
+    def material_date():
+        from hq_core_records import _schema, StaleWorkRecordError
+        from hq_work_materials import _tables
+        from hq_material_usage_dates import tables, save
+        if not storage_ready():
+            abort(503)
+        if request.content_length is None or request.content_length>8192:
+            abort(413)
+        csrf,actor=session.get("csrf"),session.get("google_sub")
+        if not csrf or not actor or not secrets.compare_digest(request.form.get("csrf",""),csrf):
+            abort(403)
+        if request.form.get("confirm")!="yes":
+            abort(400)
+        today=datetime.now(ZoneInfo("Europe/London")).date()
+        month=request.form.get("month")
+        try:
+            selected_period(today,month)
+            if not month:
+                raise ValueError("Select a month.")
+            with closing(connect()) as db, db:
+                _schema(db)
+                _tables(db)
+                tables(db)
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                save(db,request.form.get("entry"),request.form.get("operation"),
+                    int(request.form.get("revision","")),request.form.get("used_on"),
+                    request.form.get("reason"),actor,today)
+        except (ValueError,TypeError,OverflowError,StaleWorkRecordError):
+            abort(409)
+        except (sqlite3.Error,OSError):
+            abort(503)
+        return redirect("/hq/finance/monthly-target?month="+month,303)
