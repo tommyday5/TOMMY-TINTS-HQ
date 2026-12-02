@@ -41,11 +41,11 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 {% if request.args.get("saved") == "1" %}<p class="success" role="status">Material usage saved against this HQ job.</p>{% endif %}
 {% if request.args.get("voided") == "1" %}<p class="success" role="status">Material usage reversed; original retained in history.</p>{% endif %}
 {% if request.args.get("cost_corrected") == "1" %}<p class="success" role="status">Allocated material cost corrected; original usage and cost evidence retained.</p>{% endif %}
-{% if request.args.get("cost_invalid") == "1" %}<p class="error" role="alert">Cost correction not saved. Enter a changed cost (blank for unknown) and a reason on an active entry.</p>{% endif %}
+{% if request.args.get("cost_invalid") == "1" %}<p class="error" role="alert">Cost correction not saved. Enter a changed cost (blank for unknown) and a reason on an eligible entry; completed jobs need explicit approval.</p>{% endif %}
 {% if request.args.get("conflict") == "1" %}<p class="error" role="alert">This job changed. Review the latest revision before correcting an entry.</p>{% endif %}
-{% if work.can_edit_materials %}
+{% if work.can_edit_materials or work.can_review_completed_materials %}
 <form class="panel" method="post" action="/hq/work/{{ work.id }}/materials">
-<h2>Record material used</h2><p>For stock-tracked consumption, use <a href="/hq/workshop-stock">combined stock and job material entry</a> instead of entering it twice.</p>
+<h2>{{ "Record late completed-job material" if work.can_review_completed_materials else "Record material used" }}</h2>{% if work.can_review_completed_materials %}<p class="notice">Manual allocation only. Review existing material and stock history first; do not duplicate consumption. Stock quantities and job completion remain unchanged.</p>{% else %}<p>For stock-tracked consumption, use <a href="/hq/workshop-stock">combined stock and job material entry</a> instead of entering it twice.</p>{% endif %}
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <input type="hidden" name="operation_id" value="{{ operation_id }}">
@@ -62,13 +62,14 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <input id="actualCost" name="actual_cost_pounds" type="number" inputmode="decimal" min="0" max="1000000" step="0.01"
  value="{{ values.get('actual_cost_pounds','') if 'actual_cost_pounds' in values else ('%.2f'|format(values.get('actual_cost_pence')|int/100) if values.get('actual_cost_pence','').isdigit() else '') }}" placeholder="Blank means unknown">
 <p class="hint">Example: 8.61 means £8.61 actual consumption cost. Enter 0 only if you have verified the allocated material cost is genuinely zero. Do not enter retail selling price.</p>
-<label for="sourceNote">Private source / measurement note (optional)</label>
-<input id="sourceNote" name="source_note" maxlength="160" value="{{ values.get('source_note','') }}" placeholder="e.g. 300ml mixed; weighed / supplier invoice reviewed">
+<label for="sourceNote">Private source / measurement note ({{ "required" if work.can_review_completed_materials else "optional" }})</label>
+<input id="sourceNote" name="source_note" maxlength="160" {% if work.can_review_completed_materials %}required{% endif %} value="{{ values.get('source_note','') }}" placeholder="e.g. 300ml mixed; weighed / supplier invoice reviewed">
 <p class="hint">A save advances the canonical HQ work revision. Re-submitting the same operation cannot duplicate an entry.</p>
+{% if work.can_review_completed_materials %}<label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve late manual usage on the completed job; no stock movement.</label>{% endif %}
 <button type="submit">Save material usage</button>
 </form>
 {% else %}
-<div class="panel"><p>Material entries and corrections are available only on approved or in-progress jobs. Closed or draft records can still be reviewed.</p></div>
+<div class="panel"><p>Material entries and corrections are available on active jobs or by explicit review on a non-archived completed job. Other records remain read-only.</p></div>
 {% endif %}
 <section class="panel" id="materialHistory"><h2>Material usage history</h2>
 {% if work.entries %}
@@ -80,7 +81,7 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time></p>
 {% if entry.replaced_by %}<p>Cost superseded by entry {{ entry.replaced_by[-8:] }}; original retained.</p>{% endif %}
 {% if entry.corrected_from %}<p>Cost correction of entry {{ entry.corrected_from[-8:] }}: {{ entry.correction_reason }}</p>{% endif %}
-{% if work.can_edit_materials and not entry.voided_at %}
+{% if (work.can_edit_materials or work.can_review_completed_materials) and not entry.voided_at %}
 <details><summary>Correct actual allocated cost (keep quantity)</summary>
 <form method="post" action="/hq/work/{{ work.id }}/materials/{{ entry.entry_id }}/cost">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -89,12 +90,13 @@ li{padding:8px 0;overflow-wrap:anywhere}time{color:#b4b9c4}
 <label>Corrected actual cost (£)<input name="actual_cost_pounds" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" value="{{ '%.2f'|format(entry.actual_cost_pence/100) if entry.actual_cost_pence is not none else '' }}"></label>
 <p class="hint">Blank explicitly clears the cost to unknown; zero means verified zero. Quantity, unit, material, source note and selling price remain unchanged.</p>
 <label>Correction reason<input name="reason" required maxlength="160"></label>
+{% if work.can_review_completed_materials %}<label><input style="width:auto" type="checkbox" name="completed_review" value="yes" required> Approve cost correction without reopening or changing stock quantity.</label>{% endif %}
 <button class="secondary" type="submit">Save corrected cost</button>
 </form></details>
-{% if entry.stock_operation %}<p>Linked stock usage: reverse the movement in <a href="/hq/workshop-stock">Workshop stock</a> to reverse both ledgers.</p>{% else %}<form method="post" action="/hq/work/{{ work.id }}/materials/{{ entry.entry_id }}/void">
+{% if work.can_edit_materials %}{% if entry.stock_operation %}<p>Linked stock usage: reverse the movement in <a href="/hq/workshop-stock">Workshop stock</a> to reverse both ledgers.</p>{% else %}<form method="post" action="/hq/work/{{ work.id }}/materials/{{ entry.entry_id }}/void">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
-<button class="secondary" type="submit">Reverse mistaken usage entry</button></form>{% endif %}
+<button class="secondary" type="submit">Reverse mistaken usage entry</button></form>{% endif %}{% endif %}
 {% endif %}</li>
 {% endfor %}</ol>
 {% else %}<p>No materials have been recorded for this HQ job.</p>{% endif %}

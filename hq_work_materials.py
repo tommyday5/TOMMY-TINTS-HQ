@@ -192,6 +192,7 @@ def material_ledger_snapshot(work_id, history_offset=0):
         "history_offset": history_offset,
         "history_has_next": history_offset + len(entries) < history_count,
         "can_edit_materials": work["kind"] == "job" and work["status"] in _ALLOWED and not work["is_archived"],
+        "can_review_completed_materials": work["kind"] == "job" and work["status"] == "completed" and not work["is_archived"],
         "payment_verified": False,
     })
     return work
@@ -203,16 +204,19 @@ def append_work_material(work_id, payload, expected_revision, owner_identity):
     _validate_revision(expected_revision)
     fields = _payload(payload)
     actor = _actor_fingerprint(owner_identity)
-    fingerprint = _fingerprint(fields)
+    late = payload.get("completed_review") == "yes"
+    if late and not fields["source_note"]:
+        raise ValueError("Enter measurement or cost evidence for the late material usage")
+    fingerprint = _fingerprint({**fields, "completed_review": True} if late else fields)
     with connect() as db:
         db.execute("PRAGMA foreign_keys=ON")
         _schema(db)
         _tables(db)
         db.execute("BEGIN IMMEDIATE")
-        return _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint)
+        return _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint, late=late)
 
 
-def _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint):
+def _append_in_transaction(db, work_id, fields, expected_revision, actor, fingerprint, *, late=False):
     """Caller owns the write transaction and has initialized both schemas."""
     work = _work(db, work_id)
     previous = db.execute(
@@ -224,8 +228,13 @@ def _append_in_transaction(db, work_id, fields, expected_revision, actor, finger
         if previous["voided_at"] is not None:
             raise MaterialEntryAlreadyUsedError("This material entry has been reversed or corrected.")
         return previous["entry_id"]
-    if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-        raise ValueError("Materials can only be recorded on approved or in-progress jobs")
+    allowed = work["status"] == "completed" if late else work["status"] in _ALLOWED
+    if work["kind"] != "job" or not allowed or work["is_archived"]:
+        raise ValueError("Materials require an active job or explicit completed-job review")
+    if late and db.execute("""SELECT 1 FROM hq_work_material_entries WHERE work_id=? AND voided_at IS NULL
+        AND lower(material_name)=lower(?) AND unit=? AND quantity_milli=?""",
+        (work_id, fields["material_name"], fields["unit"], fields["quantity_milli"])).fetchone():
+        raise ValueError("Matching usage already recorded; review the existing entry before adding a late allocation")
     if work["revision"] != expected_revision:
         raise StaleWorkRecordError("This job changed. Reload before recording materials.")
     changed = db.execute(
@@ -241,7 +250,7 @@ def _append_in_transaction(db, work_id, fields, expected_revision, actor, finger
         (entry_id, work_id, fields["operation_id"], fingerprint, fields["material_name"],
          fields["quantity_milli"], fields["unit"], fields["actual_cost_pence"],
          fields["source_note"], actor, _now()))
-    _audit_work(db, work_id, expected_revision + 1, "material_usage_added",
+    _audit_work(db, work_id, expected_revision + 1, "completed_material_usage_added" if late else "material_usage_added",
                 {"entry_count_change": 0},
                 {"entry_count_change": 1, "entry_id": entry_id,
                  "cost_known": fields["actual_cost_pence"] is not None})
@@ -303,8 +312,10 @@ def correct_work_material_cost(work_id, entry_id, payload, expected_revision, ow
     cost = _payload({"operation_id": operation, "material_name": "cost correction",
                      "quantity": "1", "unit": "each",
                      "actual_cost_pounds": payload["actual_cost_pounds"]})["actual_cost_pence"]
-    fingerprint = _fingerprint({"operation_id": operation, "work_id": work_id,
-                               "entry_id": entry_id, "cost": cost, "reason": reason.strip()})
+    late = payload.get("completed_review") == "yes"
+    fields = {"operation_id": operation, "work_id": work_id,
+              "entry_id": entry_id, "cost": cost, "reason": reason.strip()}
+    fingerprint = _fingerprint({**fields, "completed_review": True} if late else fields)
     with connect() as db:
         db.execute("PRAGMA foreign_keys=ON")
         _schema(db)
@@ -326,8 +337,9 @@ def correct_work_material_cost(work_id, entry_id, payload, expected_revision, ow
             raise LookupError("Material entry not found")
         if entry["voided_at"] is not None or work["revision"] != expected_revision:
             raise StaleWorkRecordError("Material entry or job changed; reload history.")
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Closed or archived job material history is locked")
+        allowed = work["status"] == "completed" if late else work["status"] in _ALLOWED
+        if work["kind"] != "job" or not allowed or work["is_archived"]:
+            raise ValueError("Closed or archived job material costs require an eligible explicit review")
         if entry["actual_cost_pence"] == cost:
             raise ValueError("Enter a changed cost")
         changed = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
@@ -348,7 +360,7 @@ def correct_work_material_cost(work_id, entry_id, payload, expected_revision, ow
                    (replacement, entry_id))
         db.execute("INSERT INTO hq_work_material_cost_corrections VALUES(?,?,?,?,?,?)",
                    (operation, work_id, entry_id, replacement, fingerprint, reason.strip()))
-        _audit_work(db, work_id, expected_revision + 1, "material_cost_corrected",
+        _audit_work(db, work_id, expected_revision + 1, "completed_material_cost_corrected" if late else "material_cost_corrected",
                     {"entry_id": entry_id, "cost_known": entry["actual_cost_pence"] is not None},
                     {"entry_id": replacement, "cost_known": cost is not None})
     return replacement
