@@ -104,6 +104,7 @@ button:disabled{opacity:.55;cursor:not-allowed}.secondary{background:#272b33;bor
 <p class="hint">Classification only; no unverified tier prices are calculated automatically.</p></div>
 <div><label for="service">Service category</label>
 <select id="service" name="service" {% if locked %}disabled{% endif %}>
+{% if from_assistant and new and not values.get('service') %}<option value="" selected>Select service</option>{% endif %}
 {% for service in services %}
 {% set choice = values.get('service', '' if new else record.service) %}
 <option value="{{ service }}" {% if service == choice %}selected{% endif %}>{{ service }}</option>
