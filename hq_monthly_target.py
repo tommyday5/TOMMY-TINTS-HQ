@@ -84,6 +84,7 @@ def current_month_report(today):
     from hq_work_expenses import _tables as expense_tables
     from hq_job_contribution import exposure as job_contribution
     from hq_expense_payables import expense_review, commitment_review
+    from hq_job_expense_evidence import schema as expense_link_schema, coverage as expense_link_coverage
     from hq_receipt_statement_links import schema as receipt_link_schema
     from hq_receipt_service_attribution import service_period, refund_period, settlement_service_period
     start = today.replace(day=1).isoformat()
@@ -101,6 +102,7 @@ def current_month_report(today):
         material_tables(db)
         expense_tables(db)
         receipt_link_schema(db)
+        expense_link_schema(db)
         db.commit()
         db.execute("BEGIN")
         plan = db.execute("SELECT target,revision FROM finance_plan WHERE id=1").fetchone()
@@ -117,6 +119,7 @@ def current_month_report(today):
         creditors = creditor_exposure(db, today)
         jobs = job_contribution(db, start, today.isoformat())
         expenses = expense_review(ledger)
+        expense_links = expense_link_coverage(db, ledger)
         payables = commitment_review(db, today)
         from hq_bill_allocations import active_by_bill
         allocations = active_by_bill(db)
@@ -200,7 +203,7 @@ def current_month_report(today):
                                    outgoing=ledger["outgoing"] if ledger["entries"] else None,
                                    net=ledger["incoming"]-ledger["outgoing"] if ledger["entries"] else None),
                 settlements=settlements, settlement_services=settlement_services, receipt_services=receipt_services, refund_services=refund_services, receivables=receivables, creditors=creditors, jobs=jobs,
-                expenses=expenses, payables=payables, bank_verified=False)
+                expenses=expenses, expense_links=expense_links, payables=payables, bank_verified=False)
 
 
 def register(bp):
