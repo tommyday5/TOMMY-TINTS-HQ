@@ -272,8 +272,29 @@ class ResidentialTests(unittest.TestCase):
   self.assertEqual(customer.post(customer_path,data={**reply,'csrf':'bad'}).status_code,403)
   with connect() as db:
    before=tuple(db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('hq_work_records','hq_vehicles','hq_residential_quotes'))
+  draft=self.c.post(url,data=dict(self.form,operation=uuid.uuid4().hex,action='save_job')).location
+  association=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',job_revision='0',action='link',
+                   quote_id=quote_id,reason='Reviewed property and scope',confirm='yes')
+  self.assertEqual(self.c.post(draft+'/estimate',data=association).status_code,303)
+  authorise=dict(csrf='test',operation=uuid.uuid4().hex,revision='0',job_revision='0',link_revision='1',
+                 publication=pid,action='authorise',reason='Reviewed accepted installation scope',confirm='yes')
+  authpath=draft+'/authorisation'
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,409)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,303)
+  self.assertIn(b'Authorise accepted work',self.c.get(draft).data)
+  self.assertNotIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(customer.post(authpath,data=authorise).status_code,302)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,csrf='bad')).status_code,403)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,publication=uuid.uuid4().hex)).status_code,409)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,link_revision='0')).status_code,409)
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,303)
+  self.assertEqual(self.c.post(authpath,data=authorise).status_code,303)
+  self.assertIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,reason='Different reason')).status_code,409)
+  self.assertNotIn(b'Reviewed accepted installation scope',customer.get(customer_path).data)
+  with connect() as db:
+   self.assertEqual(db.execute('SELECT count(*) FROM hq_property_authorisations').fetchone()[0],1)
   self.assertEqual(customer.post(customer_path,data={**reply,'decision':'declined'}).status_code,409)
   self.assertIn(b'accepted',self.c.get(path).data)
   self.assertTrue(customer.get(pdf_path).data.startswith(b'%PDF-'))
@@ -290,6 +311,12 @@ class ResidentialTests(unittest.TestCase):
    self.assertIn('Not separately recorded', ' '.join(public_document_lines({**p,'public_scope':None})))
   with connect() as db: db.execute('UPDATE customer_requests SET notes=? WHERE id=?',('Revised scope',rid))
   self.assertNotIn(b'Synthetic property',customer.get(customer_path).data)
+  self.assertIn(b'Authorisation stale',self.c.get(draft).data)
+  withdrawal=dict(authorise,operation=uuid.uuid4().hex,revision='1',action='withdraw',reason='Source scope changed')
+  self.assertEqual(self.c.post(authpath,data=withdrawal).status_code,303)
+  self.assertEqual(self.c.post(authpath,data=withdrawal).status_code,303)
+  self.assertNotIn(b'Owner-authorised work',self.c.get(draft).data)
+  self.assertEqual(self.c.post(authpath,data=dict(authorise,operation=uuid.uuid4().hex,revision='2')).status_code,409)
   self.assertEqual(customer.post(customer_path,data=reply).status_code,404)
   self.assertEqual(customer.get(pdf_path).status_code,404)
   self.assertTrue(self.c.get(owner_pdf).data.startswith(b'%PDF-'))
