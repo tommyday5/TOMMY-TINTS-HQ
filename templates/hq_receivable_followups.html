@@ -7,6 +7,7 @@
 {% if invoice is defined %}
 <p><a href="/hq/finance/receivable-followups">Back to follow-up queue</a></p>
 <h2>{{ invoice.invoice_ref }} · {{ invoice.customer_name }}</h2>
+<p><a href="/hq/case-assistant?kind=invoice&amp;record={{ invoice.id }}">Review this invoice in the case assistant</a></p>
 <p>Invoice status: {{ invoice.status }}{% if invoice.archived %} · Archived{% endif %}. Closing this plan does not close the invoice.</p>
 {% if invoice.status in ('issued','disputed') or history %}
 <form method="post">
