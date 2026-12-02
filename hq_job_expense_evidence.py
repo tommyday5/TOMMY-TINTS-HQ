@@ -14,7 +14,7 @@ from flask import abort, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_expense_payables import EXPENSE_CATEGORIES
-from hq_finance_splits import active as split_active, tables as split_tables
+from hq_finance_splits import active as split_active, tables as split_tables, latest as split_latest, validate_lines
 from hq_core_records import _schema as work_schema
 from hq_work_expenses import _tables as expense_tables
 from hq_work_progress import _actor_fingerprint
@@ -52,7 +52,7 @@ def active_links(db):
         ORDER BY l.id DESC""").fetchall()
 
 
-def context(db, expense_id, ref, reason):
+def context(db, expense_id, ref, reason, split_line=None):
     from hq_native_finance import transaction_archived
     reason = reason.strip()
     if not HEX.fullmatch(expense_id) or not HEX.fullmatch(ref) or not 1 <= len(reason) <= 500:
@@ -65,21 +65,44 @@ def context(db, expense_id, ref, reason):
     if (not expense or expense["kind"] != "job" or
             type(expense["allocated_cost_pence"]) is not int or expense["allocated_cost_pence"] <= 0):
         raise ValueError("Select an active, positively priced existing job expense allocation.")
-    if (not tx or transaction_archived(db, ref) or not tx["reviewed"] or
-            tx["category"] not in EXPENSE_CATEGORIES or split_active(db,ref) or
+    if not tx or transaction_archived(db, ref) or tx["amount"] >= 0:
+        raise ValueError("Select an active native debit.")
+    data = dict(expense=dict(expense), transaction=dict(tx), reason=reason)
+    if split_active(db, ref):
+        event = split_latest(db, ref)
+        if event["revision"] != tx["revision"]:
+            raise ValueError("Split revision changed; review the transaction.")
+        lines = validate_lines(json.loads(event["payload"])["lines"], tx["amount"])
+        if type(split_line) is not int or not 1 <= split_line <= len(lines):
+            raise ValueError("Choose the exact numbered split expense line.")
+        line = lines[split_line - 1]
+        if (line["category"] not in EXPENSE_CATEGORIES or
+                line["pence"] != -expense["allocated_cost_pence"]):
+            raise ValueError("Choose a classified expense line of the exact opposite amount.")
+        data.update(split_line=split_line, split_revision=event["revision"], split_value=line)
+    elif (split_line is not None or not tx["reviewed"] or
+            tx["category"] not in EXPENSE_CATEGORIES or
             tx["amount"] != -expense["allocated_cost_pence"]):
         raise ValueError("Select an active reviewed unsplit expense debit of the exact opposite amount.")
-    return dict(expense=dict(expense), transaction=dict(tx), reason=reason)
+    return data
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def preview(db, expense_id, ref, reason):
-    data = context(db, expense_id, ref, reason)
-    if any(l["expense_id"] == expense_id or l["transaction_id"] == ref for l in active_links(db)):
-        raise ValueError("Expense or debit already linked. Withdraw that evidence first.")
+def preview(db, expense_id, ref, reason, split_line=None):
+    data = context(db, expense_id, ref, reason, split_line)
+    for link in active_links(db):
+        if link["expense_id"] == expense_id:
+            raise ValueError("Expense already linked. Withdraw that evidence first.")
+        if link["transaction_id"] == ref:
+            previous = json.loads(link["payload"])["data"]
+            # Whole-debit and stale links block all reuse; current disjoint
+            # split lines may each be linked to a different expense.
+            if (split_line is None or previous.get("split_line") is None or
+                    previous.get("split_line") == split_line or not current(db, link)):
+                raise ValueError("Debit or split line already linked or stale. Withdraw that evidence first.")
     watermark = db.execute("""SELECT MAX(id) FROM finance_job_expense_links
         WHERE expense_id=? OR transaction_id=?""",(expense_id,ref)).fetchone()[0]
     return dict(data=data, approval=digest([data,watermark]))
@@ -88,7 +111,7 @@ def preview(db, expense_id, ref, reason):
 def current(db, link):
     try:
         data = json.loads(link["payload"])["data"]
-        return context(db,link["expense_id"],link["transaction_id"],data["reason"]) == data
+        return context(db,link["expense_id"],link["transaction_id"],data["reason"],data.get("split_line")) == data
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -100,7 +123,7 @@ def append(db, expense_id, ref, state, payload, op, actor):
             op,actor,datetime.now(timezone.utc).isoformat()))
 
 
-def save(db, expense_id, ref, reason, approval, op, actor):
+def save(db, expense_id, ref, reason, approval, op, actor, split_line=None):
     if not HEX.fullmatch(op):
         raise ValueError("Operation required.")
     prior = db.execute("SELECT * FROM finance_job_expense_links WHERE operation=?", (op,)).fetchone()
@@ -109,10 +132,11 @@ def save(db, expense_id, ref, reason, approval, op, actor):
         if (prior["state"] == "linked" and prior["actor"] == actor and
                 prior["expense_id"] == expense_id and prior["transaction_id"] == ref and
                 payload["approval"] == approval and payload["data"]["reason"] == reason.strip() and
+                payload["data"].get("split_line") == split_line and
                 any(l["id"] == prior["id"] for l in active_links(db)) and current(db,prior)):
             return
         raise ValueError("Operation already used or evidence changed.")
-    proposal = preview(db,expense_id,ref,reason)
+    proposal = preview(db,expense_id,ref,reason,split_line)
     if not secrets.compare_digest(proposal["approval"],approval):
         raise ValueError("Evidence changed; preview again.")
     append(db,expense_id,ref,"linked",proposal,op,actor)
@@ -144,7 +168,7 @@ def coverage(db, ledger):
         if not current(db,row):
             stale += 1
             continue
-        linked += -entries[row["transaction_id"]]["amount"]
+        linked += json.loads(row["payload"])["data"]["expense"]["allocated_cost_pence"]
         count += 1
     return dict(matched=count, stale=stale, linked=linked if count else None)
 
@@ -173,10 +197,14 @@ def register(bp):
                     reason = request.form.get("reason","")
                     op = request.form.get("operation","")
                     actor = _actor_fingerprint(session.get("google_sub",""))
+                    raw_line = request.form.get("split_line", "")
+                    if raw_line not in ("", "1", "2", "3", "4", "5"):
+                        raise ValueError("Select an exact split line number.")
+                    split_line = int(raw_line) if raw_line else None
                     if action == "preview":
-                        proposal = preview(db,expense,ref,reason)
+                        proposal = preview(db,expense,ref,reason,split_line)
                     elif action == "save" and request.form.get("confirm") == "yes":
-                        save(db,expense,ref,reason,request.form.get("approval",""),op,actor)
+                        save(db,expense,ref,reason,request.form.get("approval",""),op,actor,split_line)
                     elif action == "withdraw" and request.form.get("confirm") == "yes":
                         raw = request.form.get("target","")
                         if not re.fullmatch(r"[0-9]{1,18}",raw):
@@ -194,16 +222,33 @@ def register(bp):
             prepare_schema(db)
             db.commit()
             db.execute("BEGIN")
-            links = [dict(row, current=current(db,row), operation=secrets.token_hex(16)) for row in active_links(db)]
+            links = [dict(row, current=current(db,row), operation=secrets.token_hex(16),
+                split_line=json.loads(row["payload"])["data"].get("split_line")) for row in active_links(db)]
             history = [dict(row) for row in db.execute("""SELECT id,expense_id,transaction_id,
                 state,payload,created_at FROM finance_job_expense_links ORDER BY id DESC LIMIT 100""")]
             expenses = [dict(row) for row in db.execute("""SELECT e.entry_id,e.work_id,e.description,
                 e.allocated_cost_pence FROM hq_work_expense_entries e JOIN hq_work_records w ON w.id=e.work_id
                 WHERE e.voided_at IS NULL AND e.allocated_cost_pence>0 AND w.kind='job'
                 ORDER BY e.created_at DESC,e.entry_id LIMIT 100""")]
-            txs = [dict(row) for row in db.execute("""SELECT id,day,description,amount FROM finance_transactions
-                WHERE amount<0 AND reviewed=1 ORDER BY day DESC,id LIMIT 100""")
-                if not transaction_archived(db,row["id"]) and not split_active(db,row["id"])]
+            txs = []
+            for row in db.execute("""SELECT id,day,description,amount,reviewed,revision,category
+                FROM finance_transactions WHERE amount<0 ORDER BY day DESC,id LIMIT 100"""):
+                if transaction_archived(db,row["id"]):
+                    continue
+                if split_active(db,row["id"]):
+                    event = split_latest(db,row["id"])
+                    if event["revision"] != row["revision"]:
+                        continue
+                    try:
+                        lines = validate_lines(json.loads(event["payload"])["lines"],row["amount"])
+                    except (ValueError,TypeError,KeyError):
+                        continue
+                    eligible = [dict(line, number=i) for i,line in enumerate(lines,1)
+                                if line["category"] in EXPENSE_CATEGORIES]
+                    if eligible:
+                        txs.append(dict(row, expense_lines=eligible))
+                elif row["reviewed"] and row["category"] in EXPENSE_CATEGORIES:
+                    txs.append(dict(row, expense_lines=[]))
         return render_template("finance_job_expense_evidence.html",proposal=proposal,error=error,
             links=links,history=history,expenses=expenses,transactions=txs,
             operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}
