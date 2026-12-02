@@ -2,23 +2,25 @@
 <title>Job expense evidence | Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head><body><main>
 {% macro money(pence) %}{{ "£{:,.2f}".format(pence/100) }}{% endmacro %}
 <p><a href="/hq/finance/monthly-target">Monthly finance review</a></p>
-<h1>Job expense debit evidence</h1><p>Cross-reference an existing job expense to an exact reviewed cash debit. Both already exist: this does not add cash, cost, supplier payment, bank verification or profit. Only whole unsplit debit matches are supported. A changed debit or replaced expense makes the evidence stale.</p>
+<h1>Job expense debit evidence</h1><p>Cross-reference an existing job expense to an exact reviewed cash debit. Both already exist: this does not add cash, cost, supplier payment, bank verification or profit. Match a whole reviewed unsplit debit, or one exact numbered classified split expense line. Each line can be linked only once. A changed debit or replaced expense makes the evidence stale.</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if proposal %}<article><h2>Review exact evidence</h2>
 <p>Job <a href="/hq/work/{{ proposal.data.expense.work_id }}/costs">{{ proposal.data.expense.work_id }}</a> · {{ proposal.data.expense.description }} · {{ money(proposal.data.expense.allocated_cost_pence) }}</p>
-<p>Debit {{ proposal.data.transaction.day }} · {{ proposal.data.transaction.description }} · {{ money(proposal.data.transaction.amount) }} · {{ proposal.data.transaction.category }}</p><p>Reason: {{ proposal.data.reason }}</p>
+<p>Debit {{ proposal.data.transaction.day }} · {{ proposal.data.transaction.description }} · {{ money(proposal.data.transaction.amount) }} · {{ proposal.data.transaction.category }}</p>{% if proposal.data.split_line is defined %}<p>Exact split line {{ proposal.data.split_line }} · {{ proposal.data.split_value.category }} · {{ money(proposal.data.split_value.pence) }} (revision {{ proposal.data.split_revision }})</p>{% endif %}<p>Reason: {{ proposal.data.reason }}</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="action" value="save">
 <input type="hidden" name="expense" value="{{ proposal.data.expense.entry_id }}"><input type="hidden" name="transaction" value="{{ proposal.data.transaction.id }}">
-<input type="hidden" name="reason" value="{{ proposal.data.reason }}"><input type="hidden" name="approval" value="{{ proposal.approval }}"><input type="hidden" name="operation" value="{{ operation }}">
+<input type="hidden" name="split_line" value="{{ proposal.data.split_line|default('') }}"><input type="hidden" name="reason" value="{{ proposal.data.reason }}"><input type="hidden" name="approval" value="{{ proposal.approval }}"><input type="hidden" name="operation" value="{{ operation }}">
 <label><input type="checkbox" name="confirm" value="yes" required> I reviewed the source evidence and approve this exact cross-reference only.</label><button>Save expense evidence link</button></form></article>{% endif %}
 <form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="action" value="preview">
 <label>Existing job expense ID<input name="expense" list="expenses" required maxlength="32" pattern="[0-9a-f]{32}"></label>
 <datalist id="expenses">{% for e in expenses %}<option value="{{ e.entry_id }}">{{ e.description }} · {{ money(e.allocated_cost_pence) }} · {{ e.work_id }}</option>{% endfor %}</datalist>
 <label>Existing native debit ID<input name="transaction" list="transactions" required maxlength="32" pattern="[0-9a-f]{32}"></label>
-<datalist id="transactions">{% for t in transactions %}<option value="{{ t.id }}">{{ t.day }} · {{ t.description }} · {{ money(t.amount) }}</option>{% endfor %}</datalist>
+<datalist id="transactions">{% for t in transactions %}<option value="{{ t.id }}">{{ t.day }} · {{ t.description }} · {{ money(t.amount) }}{% if t.expense_lines %} · split{% endif %}</option>{% endfor %}</datalist>
+<label>Split line (leave blank for whole debit)<select name="split_line"><option value="">Whole debit</option>{% for n in range(1,6) %}<option value="{{ n }}">Line {{ n }}</option>{% endfor %}</select></label>
+<details><summary>Eligible expense lines on recent split debits</summary>{% for t in transactions if t.expense_lines %}<p>{{ t.day }} · {{ t.description }} · {{ t.id }}{% for line in t.expense_lines %}<br>Line {{ line.number }} · {{ line.category }} · {{ money(line.pence) }}{% endfor %}</p>{% else %}<p>No eligible recent split debits.</p>{% endfor %}</details>
 <label>Supporting evidence or reason<textarea name="reason" required maxlength="500"></textarea></label><button>Preview exact expense match</button></form>
 <p>The suggestions show up to 100 recent candidates; exact older IDs can be entered directly.</p>
-<h2>Active links</h2>{% for l in links %}<article><p>{{ l.expense_id }} → {{ l.transaction_id }} · {% if l.current %}Current evidence{% else %}Stale — withdraw and review{% endif %}</p>
+<h2>Active links</h2>{% for l in links %}<article><p>{{ l.expense_id }} → {{ l.transaction_id }}{% if l.split_line %} · split line {{ l.split_line }}{% endif %} · {% if l.current %}Current evidence{% else %}Stale — withdraw and review{% endif %}</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="action" value="withdraw"><input type="hidden" name="target" value="{{ l.id }}"><input type="hidden" name="operation" value="{{ l.operation }}">
 <label>Withdrawal reason<input name="reason" required maxlength="500"></label><label><input type="checkbox" name="confirm" value="yes" required> Withdraw only this link; retain history.</label><button>Withdraw link</button></form></article>{% else %}<p>No active links.</p>{% endfor %}
 <h2>Latest 100 evidence events</h2>{% for h in history %}<details><summary>{{ h.created_at }} · {{ h.state }} · {{ h.expense_id }} → {{ h.transaction_id }}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ h.payload }}</pre></details>{% else %}<p>No saved evidence.</p>{% endfor %}
