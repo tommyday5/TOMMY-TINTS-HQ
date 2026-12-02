@@ -113,6 +113,30 @@ def lists():
     return invoices, [row for row in creditors if not row["archived"]][:100]
 
 
+def case_mail_reference(kind, record, expected):
+    """Fail closed on ambiguous/stale references before contacting business Gmail."""
+    ref = record["invoice_ref"] if kind == "invoice" else record["reference"]
+    if not MAIL_REF.fullmatch(ref) or expected != ref:
+        raise ValueError("The case reference is missing or changed. Reload and review the original correspondence.")
+    if record.get("archived") or (kind == "creditor" and record.get("scope") not in ("business", "joint_or_guarantee")):
+        raise ValueError("Business Gmail lookup requires a current business or guarantee case. Review other correspondence separately.")
+    key = ref.casefold()
+    with closing(connect()) as db, db:
+        db.execute("BEGIN")
+        matches = set()
+        # Include archived records: their historical messages can still match.
+        for row in db.execute("SELECT id,identity FROM hq_creditor_cases"):
+            identity = json.loads(row["identity"])
+            if identity[1] == key:
+                matches.add(("creditor", row["id"]))
+        for row in db.execute("SELECT id,invoice_ref FROM hq_receivables"):
+            if row["invoice_ref"].strip().casefold() == key:
+                matches.add(("invoice", row["id"]))
+        if matches != {(kind, record["id"])}:
+            raise ValueError("The reference is shared by multiple HQ records or no longer matches. Review the original thread manually; no mailbox search was made.")
+    return ref
+
+
 def mailbox_refs(token, ref):
     """Explicit lookup of exact references in subject lines of the existing business mailbox."""
     if not MAIL_REF.fullmatch(ref):
@@ -311,7 +335,7 @@ def register(app, gmail_token):
                 elif not record:
                     raise ValueError("Select an existing record first.")
                 elif action in ("email", "read_email"):
-                    ref = record["invoice_ref"] if kind == "invoice" else record["reference"]
+                    ref = case_mail_reference(kind, record, field(args, "expected_reference", 120))
                     token = gmail_token()
                     if not token:
                         raise ValueError("Connect the Tommy Tints business Gmail to look up matching references.")
