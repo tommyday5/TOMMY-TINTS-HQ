@@ -5,6 +5,7 @@ import uuid
 
 from flask import abort, render_template, request, session
 from hq_auth import required
+from hq_property_jobs import property_jobs
 from hq_assistant_jobs import _REF, job_query
 from hq_complete_jobs import native_history, sheet_results
 from hq_native_work import native_work, native_work_record, _choices, SERVICES, TIERS
@@ -78,6 +79,10 @@ def assistant_review():
         tier = re.search(r"\b(retail|trade|maintenance)\b", message, re.I)
         if tier:
             values["customer_tier"] = tier[1].lower()
+        if re.search(r"\b(residential|house|home|property)\b", message, re.I) and re.search(r"\btint\w*", message, re.I):
+            from hq_residential import residential_entry
+            values["customer_id"] = values.get("customer_id") or "new"
+            return residential_entry(values)
         return render_template("native_work.html", new=True, values=values, search=name, customers=customers,
                                vehicles=vehicles, operation_id=uuid.uuid4().hex, **ctx)
     ref = _REF.search(message.lower())
@@ -117,5 +122,5 @@ def full_job_history():
     active = native_history(term, False)
     archived = native_history(term, True)
     sheet, notice = sheet_results(term)
-    return render_template("full_job_history.html", active=active, archived=archived, sheet=sheet,
+    return render_template("full_job_history.html", active=active, archived=archived, sheet=sheet, property_cards=property_jobs(term),
                            notice=notice, term=term)

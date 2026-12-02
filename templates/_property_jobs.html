@@ -1,0 +1,1 @@
+{% if property_cards %}<section><h2>Residential job cards ({{ property_cards|length }})</h2><ul class="jobs-list">{% for card in property_cards %}<li class="jobs-card"><a href="{{ url_for('residential.property_card', job_id=card.id) }}">{{ card.name }} · {{ card.address }}</a> · Draft</li>{% endfor %}</ul></section>{% endif %}
