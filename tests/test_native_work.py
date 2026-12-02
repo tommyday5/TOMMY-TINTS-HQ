@@ -707,5 +707,56 @@ class NativeWorkTests(unittest.TestCase):
         self.assertNotIn(b"Fixture corrected evidence", app.test_client().get("/book").data)
 
 
+    def test_completed_job_material_review_preserves_lifecycle_and_history(self):
+        from hq_work_materials import material_ledger_snapshot
+        self.login()
+        work_id = self.post().headers["Location"].split("/")[3]
+        set_draft_financials(work_id, 55000, 0, expected_revision=0)
+        change_work_status(work_id, "ready_for_review", expected_revision=1)
+        change_work_status(work_id, "approved", expected_revision=2)
+        change_work_status(work_id, "in_progress", expected_revision=3)
+        change_work_status(work_id, "completed", expected_revision=4)
+        path = "/hq/work/" + work_id + "/materials"
+        self.assertIn(b"Record late completed-job material", self.client.get(path).data)
+        form = dict(csrf="test-csrf", revision="5", operation_id=uuid.uuid4().hex,
+                    material_name="Fixture primer", quantity="100", unit="ml",
+                    actual_cost_pounds="", source_note="Fixture measured usage")
+        self.assertEqual(self.client.post(path, data=form).status_code, 400)
+        approved = dict(form, completed_review="yes")
+        self.assertEqual(self.client.post(path, data=dict(approved, source_note="")).status_code, 400)
+        self.assertEqual(self.client.post(path, data=dict(approved, csrf="bad")).status_code, 403)
+        self.assertEqual(app.test_client().post(path, data=approved).status_code, 302)
+        self.assertEqual(self.client.post(path, data=approved).status_code, 303)
+        self.assertEqual(self.client.post(path, data=approved).status_code, 303)
+        state = material_ledger_snapshot(work_id)
+        self.assertEqual((state["status"], state["revision"], state["entry_count"], state["actual_material_cost_pence"]),
+                         ("completed", 6, 1, None))
+        self.assertEqual(self.client.post(path, data=dict(approved, revision="6", operation_id=uuid.uuid4().hex)).status_code, 400)
+        entry = state["entries"][0]["entry_id"]
+        route = path + "/" + entry + "/cost"
+        correction = dict(csrf="test-csrf", revision="6", operation_id=uuid.uuid4().hex,
+                          actual_cost_pounds="15.67", reason="Fixture invoice evidence")
+        self.assertIn("cost_invalid=1", self.client.post(route, data=correction).location)
+        correction["completed_review"] = "yes"
+        self.assertIn("conflict=1", self.client.post(route, data=dict(correction, revision="5")).location)
+        self.assertIn("cost_corrected=1", self.client.post(route, data=correction).location)
+        self.assertIn("cost_corrected=1", self.client.post(route, data=correction).location)
+        final = material_ledger_snapshot(work_id)
+        self.assertEqual((final["status"], final["revision"], final["entry_count"], final["actual_material_cost_pence"]),
+                         ("completed", 7, 1, 1567))
+        self.assertEqual(len(final["entries"]), 2)
+        self.assertTrue(all(e["quantity_milli"] == 100000 for e in final["entries"]))
+        self.assertTrue(all(e["source_note"] == "Fixture measured usage" for e in final["entries"]))
+        self.assertFalse(final["payment_verified"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_material_links").fetchone()[0], 0)
+            actions = [r[0] for r in db.execute("SELECT action FROM hq_work_audit WHERE work_id=? ORDER BY revision", (work_id,))]
+            self.assertEqual(actions[-2:], ["completed_material_usage_added", "completed_material_cost_corrected"])
+            db.execute("INSERT INTO hq_work_archive_state (work_id,is_archived) VALUES (?,1) ON CONFLICT(work_id) DO UPDATE SET is_archived=1", (work_id,))
+        self.assertEqual(self.client.post(path, data=dict(approved, revision="7", operation_id=uuid.uuid4().hex, material_name="Other")).status_code, 400)
+        self.assertFalse(material_ledger_snapshot(work_id)["can_review_completed_materials"])
+        self.assertNotIn(b"Fixture invoice evidence", app.test_client().get("/book").data)
+
+
 if __name__ == "__main__":
     unittest.main()
