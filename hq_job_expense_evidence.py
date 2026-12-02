@@ -15,7 +15,6 @@ from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_expense_payables import EXPENSE_CATEGORIES
 from hq_finance_splits import active as split_active, tables as split_tables
-from hq_native_finance import schema as finance_schema, transaction_archived
 from hq_core_records import _schema as work_schema
 from hq_work_expenses import _tables as expense_tables
 from hq_work_progress import _actor_fingerprint
@@ -37,6 +36,7 @@ def schema(db):
 
 
 def prepare_schema(db):
+    from hq_native_finance import schema as finance_schema
     finance_schema(db)
     split_tables(db)
     work_schema(db)
@@ -53,6 +53,7 @@ def active_links(db):
 
 
 def context(db, expense_id, ref, reason):
+    from hq_native_finance import transaction_archived
     reason = reason.strip()
     if not HEX.fullmatch(expense_id) or not HEX.fullmatch(ref) or not 1 <= len(reason) <= 500:
         raise ValueError("Exact expense and transaction IDs and supporting reason required.")
@@ -152,6 +153,7 @@ def register(bp):
     @bp.route(URL, methods=["GET","POST"])
     @required
     def job_expense_evidence():
+        from hq_native_finance import transaction_archived
         if not storage_ready():
             abort(503)
         error, proposal, status = None, None, 200
@@ -192,7 +194,7 @@ def register(bp):
             prepare_schema(db)
             db.commit()
             db.execute("BEGIN")
-            links = [dict(row, current=current(db,row)) for row in active_links(db)]
+            links = [dict(row, current=current(db,row), operation=secrets.token_hex(16)) for row in active_links(db)]
             history = [dict(row) for row in db.execute("""SELECT id,expense_id,transaction_id,
                 state,payload,created_at FROM finance_job_expense_links ORDER BY id DESC LIMIT 100""")]
             expenses = [dict(row) for row in db.execute("""SELECT e.entry_id,e.work_id,e.description,
