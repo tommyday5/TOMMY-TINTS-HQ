@@ -210,3 +210,72 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
             row=read_work_record(work)
             self.assertEqual((row["revision"],row["status"],row["price_pence"]),(12,"completed",50000))
+
+
+    def test_purchase_debit_evidence_without_quantity_or_cash_change(self):
+        from hq_workshop_stock import purchase_debit, purchase_digest, purchase_links
+        from hq_job_expense_evidence import preview, prepare_schema, save, withdraw, active_links
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client=app.test_client()
+            path="/hq/workshop-stock"
+            self.assertEqual(client.get(path).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            def post(url,action,revision,op=None,**extra):
+                return client.post(url,data=dict(csrf="test-csrf",confirm="yes",
+                    action=action,revision=str(revision),operation=op or uuid.uuid4().hex,**extra))
+            item, purchase, tx = [uuid.uuid4().hex for _ in range(3)]
+            url=path+"/"+item
+            self.assertEqual(post(path,"create",0,item,label="Synthetic clearcoat",unit="ml",
+                quantity="10",reference="Count").status_code,303)
+            self.assertEqual(post(url,"purchase",1,purchase,quantity="100",
+                purchase_cost="20.50",reference="Synthetic invoice").status_code,303)
+            with connect() as db:
+                prepare_schema(db)
+                db.execute("INSERT INTO finance_transactions VALUES(?,?,?,?,?,?,?)",
+                    (tx,"2026-11-30","Synthetic supplier",-2050,"materials",1,0))
+                choice=tx+":"+purchase_digest(purchase_debit(db,tx))
+            self.assertIn(b"Synthetic supplier",client.get(url).data)
+            self.assertNotIn(b"Synthetic supplier",app.test_client().get("/book").data)
+            form=dict(target=purchase,purchase_debit=choice,reference="Exact invoice evidence")
+            self.assertEqual(post(url,"link_purchase",2,**dict(form,purchase_debit=tx+":"+"0"*64)).status_code,409)
+            work=create_native_work(dict(operation_id=uuid.uuid4().hex,customer_name="Synthetic",
+                email="fixture@example.invalid",phone="",make="Ford",model="Focus",model_year="",
+                registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
+            entry=uuid.uuid4().hex
+            with connect() as db:
+                db.execute("INSERT INTO hq_work_expense_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (entry,work,uuid.uuid4().hex,"fingerprint","other","Synthetic expense",2050,
+                     "Synthetic invoice","actor","2026-11-30",None,None))
+                proposal=preview(db,entry,tx,"Synthetic duplicate")
+                save(db,entry,tx,"Synthetic duplicate",proposal["approval"],uuid.uuid4().hex,"actor")
+                target=active_links(db)[0]["id"]
+            self.assertEqual(post(url,"link_purchase",2,**form).status_code,409)
+            with connect() as db:
+                withdraw(db,target,"Wrong evidence",uuid.uuid4().hex,"actor")
+            op=uuid.uuid4().hex
+            self.assertEqual(post(url,"link_purchase",2,op,**form).status_code,303)
+            with connect() as db:
+                with self.assertRaisesRegex(ValueError,"stock purchase"):
+                    preview(db,entry,tx,"Synthetic duplicate")
+            self.assertEqual(post(url,"link_purchase",2,op,**form).status_code,303)
+            self.assertEqual(post(url,"link_purchase",3,**form).status_code,409)
+            self.assertEqual(post(url,"reverse",3,target=purchase,reference="Wrong receipt").status_code,409)
+            self.assertIn(b"Current recorded match",client.get(url).data)
+            with connect() as db:
+                self.assertEqual(len(purchase_links(db)),1)
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],110000)
+                self.assertEqual(db.execute("SELECT amount FROM finance_transactions WHERE id=?",(tx,)).fetchone()[0],-2050)
+                db.execute("UPDATE finance_transactions SET revision=revision+1 WHERE id=?",(tx,))
+            self.assertIn(b"Stale",client.get(url).data)
+            withdrawal=uuid.uuid4().hex
+            self.assertEqual(post(url,"unlink_purchase",3,withdrawal,target=op,reference="Source changed").status_code,303)
+            self.assertEqual(post(url,"unlink_purchase",3,withdrawal,target=op,reference="Source changed").status_code,303)
+            self.assertEqual(post(url,"reverse",4,target=purchase,reference="Wrong receipt").status_code,303)
+            with connect() as db:
+                self.assertEqual(len(purchase_links(db)),0)
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],10000)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
