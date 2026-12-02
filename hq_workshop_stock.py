@@ -58,6 +58,37 @@ def note(value, limit, required=False):
     return value
 
 
+def purchase_links(db):
+    """Active evidence links, including stale sources until explicitly withdrawn."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_workshop_stock_events'").fetchone():
+        return []
+    return db.execute("""SELECT e.* FROM hq_workshop_stock_events e
+        WHERE e.action='link_purchase' AND NOT EXISTS (
+            SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation)""").fetchall()
+
+
+def purchase_debit(db, ref_id):
+    from hq_native_finance import transaction_archived
+    from hq_finance_splits import active as split_active
+    tx = db.execute("SELECT * FROM finance_transactions WHERE id=?", (ref_id,)).fetchone()
+    if (not tx or tx["amount"] >= 0 or tx["category"] != "materials" or not tx["reviewed"]
+            or transaction_archived(db, ref_id) or split_active(db, ref_id)):
+        raise ValueError("Select a reviewed, active, unsplit materials debit.")
+    return dict(tx)
+
+
+def purchase_digest(tx):
+    return hashlib.sha256(json.dumps(tx, sort_keys=True).encode()).hexdigest()
+
+
+def purchase_current(db, link):
+    fields = json.loads(link["payload"])
+    try:
+        return purchase_digest(purchase_debit(db, fields["transaction"])) == fields["transaction_digest"]
+    except ValueError:
+        return False
+
+
 def apply(db, form, actor, item_id):
     op=ref(form.get("operation"))
     if not actor or form.get("confirm")!="yes":
@@ -104,6 +135,16 @@ def apply(db, form, actor, item_id):
                     fields["actual_cost_pence"]=None if raw=="" else number(raw,2,MAX_COST)
                 elif form.get("work_id"):
                     fields["work_id"]=ref(form.get("work_id"))
+        elif action in ("link_purchase","unlink_purchase"):
+            fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
+            if action=="link_purchase":
+                choice=form.get("purchase_debit","").split(":")
+                if len(choice)!=2:
+                    raise ValueError("Select exact purchase debit evidence")
+                fields["transaction"]=ref(choice[0])
+                fields["transaction_digest"]=choice[1]
+                if not re.fullmatch(r"[0-9a-f]{64}",fields["transaction_digest"]):
+                    raise ValueError("Reload the exact debit evidence")
         elif action in ("link_cost","unlink_cost"):
             fields.update(target=ref(form.get("target")),reference=note(form.get("reference"),180,True))
             if not re.fullmatch(r"[0-9]{1,18}",form.get("job_revision","")):
@@ -171,6 +212,29 @@ def apply(db, form, actor, item_id):
             if not row["archived"]:
                 raise ValueError("Item is already active")
             db.execute("UPDATE hq_workshop_stock SET archived=0 WHERE id=?",(item_id,))
+        elif action in ("link_purchase","unlink_purchase"):
+            from hq_job_expense_evidence import active_links
+            links = purchase_links(db)
+            if action=="link_purchase":
+                target=db.execute("""SELECT * FROM hq_workshop_stock_events
+                    WHERE operation=? AND item_id=? AND action='purchase' AND purchase_pence>0""",
+                    (fields["target"],item_id)).fetchone()
+                if not target or db.execute("SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?",
+                        (fields["target"],)).fetchone():
+                    raise ValueError("Select an unreversed purchase with a known positive cost")
+                tx=purchase_debit(db,fields["transaction"])
+                if purchase_digest(tx)!=fields["transaction_digest"] or -tx["amount"]!=target["purchase_pence"]:
+                    raise ValueError("Debit changed or does not equal the recorded purchase cost")
+                if any(json.loads(l["payload"])["target"]==fields["target"] or
+                       json.loads(l["payload"])["transaction"]==fields["transaction"] for l in links):
+                    raise ValueError("Purchase or debit already linked; withdraw that evidence first")
+                if any(l["transaction_id"]==fields["transaction"] for l in active_links(db)):
+                    raise ValueError("Debit already linked to a job expense")
+            else:
+                target=next((l for l in links if l["operation"]==fields["target"] and l["item_id"]==item_id),None)
+                if not target:
+                    raise ValueError("Select an active purchase evidence link")
+                reverses=target["operation"]
         elif action in ("link_cost","unlink_cost"):
             # These events never change physical stock. The original usage is
             # the durable link target, so ordinary stock reversal still works.
@@ -216,6 +280,8 @@ def apply(db, form, actor, item_id):
                 or db.execute("SELECT 1 FROM hq_workshop_stock_events WHERE reverses=?",
                               (fields["target"],)).fetchone()):
                 raise ValueError("Only the latest unreversed movement can be reversed; use a new physical count otherwise")
+            if any(json.loads(l["payload"])["target"]==target["operation"] for l in purchase_links(db)):
+                raise ValueError("Withdraw purchase debit evidence before reversing the physical receipt")
             delta=-target["delta"]
             reverses=target["operation"]
             if fields.get("completed_review") and not db.execute(
@@ -290,6 +356,12 @@ def register(bp):
         try:
             with closing(connect()) as db, db:
                 tables(db)
+                from hq_native_finance import schema as finance_schema
+                from hq_finance_splits import tables as split_tables
+                from hq_job_expense_evidence import schema as job_expense_schema
+                finance_schema(db)
+                split_tables(db)
+                job_expense_schema(db)
                 db.commit()
                 if request.method=="POST":
                     if request.content_length is None or request.content_length>8192:
@@ -310,6 +382,8 @@ def register(bp):
                 items=[]
                 jobs=[]
                 latest=None
+                debit_options=[]
+                purchase_evidence={}
                 if item_id is None:
                     items=[dict(r) for r in db.execute("SELECT * FROM hq_workshop_stock ORDER BY archived,label_key")]
                 else:
@@ -323,6 +397,18 @@ def register(bp):
                         LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=CASE WHEN e.action='link_cost' THEN json_extract(e.payload,'$.target') ELSE e.operation END
                         LEFT JOIN hq_work_records w ON w.id=e.work_id
                         WHERE e.item_id=? ORDER BY e.revision DESC LIMIT 100""",(item_id,))]
+                    for link in purchase_links(db):
+                        if link["item_id"]==item_id:
+                            payload=json.loads(link["payload"])
+                            purchase_evidence[payload["target"]]=dict(operation=link["operation"],
+                                transaction=payload["transaction"], current=purchase_current(db,link))
+                    for tx in db.execute("""SELECT id FROM finance_transactions WHERE amount<0
+                        AND reviewed=1 AND category='materials' ORDER BY day DESC,id LIMIT 100"""):
+                        try:
+                            value=purchase_debit(db,tx["id"])
+                        except ValueError:
+                            continue
+                        debit_options.append(dict(value,digest=purchase_digest(value)))
                     latest=db.execute("""SELECT operation,action FROM hq_workshop_stock_events
                         WHERE item_id=? AND action IN ('purchase','usage','waste','count','reverse')
                         ORDER BY revision DESC LIMIT 1""",(item_id,)).fetchone()
@@ -333,6 +419,7 @@ def register(bp):
                         ORDER BY w.created_at DESC LIMIT 200""")]
                 return render_template("hq_workshop_stock.html",item=item,items=items,
                     events=events,jobs=jobs,latest=latest,units=UNITS,csrf=csrf,error=error,
+                    debit_options=debit_options,purchase_evidence=purchase_evidence,
                     operation=lambda:secrets.token_hex(16)),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except LookupError:
             abort(404)
