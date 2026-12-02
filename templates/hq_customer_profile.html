@@ -51,4 +51,4 @@ code{overflow-wrap:anywhere}button.button{font:inherit;cursor:pointer}form{margi
 <a href="/hq/work/{{ w.id }}/customer-document">Customer-safe work document</a> · <a href="/hq/jobs/breakdown">Group jobs &amp; share PDF</a> · {% if w.source_request_id.startswith('HQ-') %}<a href="/hq/work/{{ w.id }}/edit">Open native HQ job card</a>{% else %}<a href="/?page=jobs">Open in HQ job cards</a>{% endif %}
 </article>{% else %}<p>No linked HQ quotes or jobs.</p>{% endfor %}
 <p>Customer records and work stay in HQ SQLite. No Google Sheets, Gmail, Calendar, Square, payments or public account access are changed by viewing this page.</p>
-</main></body></html>
+{% include '_property_jobs.html' %}</main></body></html>

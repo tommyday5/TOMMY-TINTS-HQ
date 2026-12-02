@@ -26,6 +26,7 @@
       <a class="jobs-btn jobs-primary" href="{{ new_job_url }}"><span aria-hidden="true">+</span> New job</a>
     </header>
     <main>
+      <p><a href="/hq/residential-tinting">New residential tint job</a></p>
       {% if selected %}
       <a class="jobs-back" href="{{ back_url }}"><span aria-hidden="true">←</span> Back to {{ group_names[group_by] }}</a>
       {% endif %}
@@ -65,7 +66,7 @@
         <button class="jobs-btn jobs-search" type="submit">Find jobs</button>
       </form>
       <div class="jobs-results-heading">
-        <h2>{{ total_jobs }} job{{ '' if total_jobs == 1 else 's' }} · {{ total_groups }} {{ group_by }} group{{ '' if total_groups == 1 else 's' }}</h2>
+        <h2>{{ total_jobs + property_cards|length }} job{{ '' if total_jobs == 1 else 's' }} · {{ total_groups }} {{ group_by }} group{{ '' if total_groups == 1 else 's' }}</h2>
         <a class="jobs-btn" href="{{ url_for('native_work.full_job_history', q=q or none) }}">Search full job history →</a>
         <a class="jobs-sheets" href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>
       </div>
@@ -73,6 +74,7 @@
       {% if q or status_filter %}
       <a class="jobs-clear" href="{{ url_for('native_work.job_directory', group_by=group_by, selected=selected or none, from_page=from_page if selected and from_page > 1 else none) }}">Clear filters</a>
       {% endif %}
+      {% include '_property_jobs.html' %}
       {% if not selected and groups %}
       <ul class="jobs-list" aria-label="{{ group_by|capitalize }} groups">
         {% for group in groups %}
@@ -109,7 +111,7 @@
         </li>
         {% endfor %}
       </ul>
-      {% else %}
+      {% elif not property_cards %}
       <section class="jobs-empty">
         {% if q or status_filter %}
         <h2>No matching jobs</h2><p>Try a shorter name, registration or J number, or clear the filters to see all jobs{% if selected %} in this group{% endif %}.</p>

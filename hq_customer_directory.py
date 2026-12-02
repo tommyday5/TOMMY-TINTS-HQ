@@ -136,7 +136,8 @@ def profile(customer_id):
     except (OSError, sqlite3.Error):
         current_app.logger.exception("HQ customer profile unavailable")
         abort(503)
-    return render_template("hq_customer_profile.html", customer=customer,
+    from hq_property_jobs import property_jobs
+    return render_template("hq_customer_profile.html", property_cards=property_jobs(customer=customer_id), customer=customer,
                            vehicles=vehicles, work=work, work_count=work_count,
                            archived=archived, archive_revision=archive_revision,
                            operation_id=uuid.uuid4().hex, csrf=session["csrf"])
@@ -227,6 +228,17 @@ def _customer_creation_tables(db):
 
 def create_standalone_customer(payload, owner_identity):
     """Idempotent native contact CREATE. Never creates a job, Sheets link or account."""
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        return insert_customer(db, payload, owner_identity)
+
+
+def insert_customer(db, payload, owner_identity):
+    """Create a canonical customer inside the caller's write transaction."""
+    customer_edit_tables(db)
+    _customer_creation_tables(db)
     fields, operation_id = _new_customer_fields(payload)
     secret = current_app.secret_key
     if not isinstance(secret, str) or not secret:
@@ -234,48 +246,42 @@ def create_standalone_customer(payload, owner_identity):
     encoded = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
     fingerprint = hmac.new(secret.encode(), encoded, hashlib.sha256).hexdigest()
     actor = _actor_fingerprint(owner_identity)
-    with connect() as db:
-        db.execute("PRAGMA foreign_keys=ON")
-        _schema(db)
-        customer_edit_tables(db)
-        _customer_creation_tables(db)
-        db.execute("BEGIN IMMEDIATE")
-        prior = db.execute("""SELECT customer_id,payload_fingerprint
-            FROM hq_standalone_customer_creations WHERE operation_id=?""",
-            (operation_id,)).fetchone()
-        if prior is not None:
-            if not hmac.compare_digest(prior["payload_fingerprint"], fingerprint):
-                raise CustomerCreationConflict(
-                    "This form was already used with different details. Open a new form.")
-            return prior["customer_id"]
-        if fields["email"] and db.execute("""SELECT 1 FROM hq_customers
-            WHERE lower(trim(email))=? LIMIT 1""", (fields["email"],)).fetchone():
-            raise ValueError("Email already exists in HQ. Select the existing customer.")
-        if fields["phone"]:
-            digits = re.sub(r"\D", "", fields["phone"])
-            if any(re.sub(r"\D", "", row[0] or "") == digits for row in db.execute(
-                    "SELECT phone FROM hq_customers WHERE phone <> ''")):
-                raise ValueError("Telephone number already exists in HQ. Select the existing customer.")
-        if not fields["email"] and not fields["phone"] and db.execute(
-                "SELECT 1 FROM hq_customers WHERE lower(trim(name))=lower(trim(?))",
-                (fields["name"],)).fetchone():
-            raise ValueError("That name already exists in HQ. Review the existing customer before creating an unidentified duplicate.")
-        customer_id = uuid.uuid4().hex
-        now = datetime.now(timezone.utc).isoformat()
-        db.execute("""INSERT INTO hq_customers
-            (id,source_request_id,name,email,phone,created_at)
-            VALUES (?,NULL,?,?,?,?)""",
-            (customer_id, fields["name"], fields["email"], fields["phone"], now))
-        if fields["address"] or fields["postcode"]:
-            db.execute("""INSERT INTO hq_customer_addresses(customer_id,address,postcode)
-                VALUES (?,?,?)""",
-                (customer_id, fields["address"], fields["postcode"]))
-        db.execute("""INSERT INTO hq_standalone_customer_creations
-            VALUES (?,?,?,?,?)""",
-            (operation_id, customer_id, fingerprint, actor, now))
-        db.execute("""INSERT INTO hq_standalone_customer_events
-            VALUES (?,?,?,?,?)""",
-            (uuid.uuid4().hex, customer_id, "created", actor, now))
+    prior = db.execute("""SELECT customer_id,payload_fingerprint
+        FROM hq_standalone_customer_creations WHERE operation_id=?""",
+        (operation_id,)).fetchone()
+    if prior is not None:
+        if not hmac.compare_digest(prior["payload_fingerprint"], fingerprint):
+            raise CustomerCreationConflict(
+                "This form was already used with different details. Open a new form.")
+        return prior["customer_id"]
+    if fields["email"] and db.execute("""SELECT 1 FROM hq_customers
+        WHERE lower(trim(email))=? LIMIT 1""", (fields["email"],)).fetchone():
+        raise ValueError("Email already exists in HQ. Select the existing customer.")
+    if fields["phone"]:
+        digits = re.sub(r"\D", "", fields["phone"])
+        if any(re.sub(r"\D", "", row[0] or "") == digits for row in db.execute(
+                "SELECT phone FROM hq_customers WHERE phone <> ''")):
+            raise ValueError("Telephone number already exists in HQ. Select the existing customer.")
+    if not fields["email"] and not fields["phone"] and db.execute(
+            "SELECT 1 FROM hq_customers WHERE lower(trim(name))=lower(trim(?))",
+            (fields["name"],)).fetchone():
+        raise ValueError("That name already exists in HQ. Review the existing customer before creating an unidentified duplicate.")
+    customer_id = uuid.uuid4().hex
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute("""INSERT INTO hq_customers
+        (id,source_request_id,name,email,phone,created_at)
+        VALUES (?,NULL,?,?,?,?)""",
+        (customer_id, fields["name"], fields["email"], fields["phone"], now))
+    if fields["address"] or fields["postcode"]:
+        db.execute("""INSERT INTO hq_customer_addresses(customer_id,address,postcode)
+            VALUES (?,?,?)""",
+            (customer_id, fields["address"], fields["postcode"]))
+    db.execute("""INSERT INTO hq_standalone_customer_creations
+        VALUES (?,?,?,?,?)""",
+        (operation_id, customer_id, fingerprint, actor, now))
+    db.execute("""INSERT INTO hq_standalone_customer_events
+        VALUES (?,?,?,?,?)""",
+        (uuid.uuid4().hex, customer_id, "created", actor, now))
     return customer_id
 
 

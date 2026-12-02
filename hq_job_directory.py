@@ -169,8 +169,12 @@ def register_job_directory(blueprint):
         new_job_url = url_for(".new_work", kind="job", customer_id=data["group_customer_id"],
                               vehicle_id=selected if group_by == "vehicle" and selected else None,
                               return_to=directory_url)
+        from hq_property_jobs import property_jobs
+        include_property = status in ("", "draft") and (not selected or group_by == "customer" or
+                                                        (group_by == "status" and selected == "draft"))
+        cards = property_jobs(q, selected if group_by == "customer" else "") if include_property else []
         return render_template(
-            "hq_jobs_directory.html", **data, group_by=group_by, selected=selected, new_job_url=new_job_url,
+            "hq_jobs_directory.html", property_cards=cards, **data, group_by=group_by, selected=selected, new_job_url=new_job_url,
             q=q, status_filter=status, statuses=tuple(WORK_TRANSITIONS), from_page=from_page,
             prev_url=prev_url, next_url=next_url, back_url=back_url, directory_url=directory_url
         ), 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}

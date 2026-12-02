@@ -10,6 +10,7 @@ from hq_core_records import _schema
 from hq_work_progress import _actor_fingerprint
 from hq_sheets_live import SPREADSHEET_ID
 from maintenance_economics import travel_charge
+from hq_property_jobs import resolve_customer, save_property_job, property_jobs
 
 residential=Blueprint('residential',__name__)
 
@@ -87,7 +88,7 @@ def source_review(db, quote_id):
 def edit_source(quote_id):
     if not storage_ready():
         abort(503)
-    if not request.content_length or request.content_length>4096:
+    if not request.content_length or request.content_length>16000:
         abort(400)
     csrf, actor = session.get('csrf'), session.get('google_sub')
     if not csrf or not actor or not hmac.compare_digest(request.form.get('csrf',''),csrf):
@@ -201,6 +202,23 @@ def stamp(data,result):
 def privacy(response):
     response.headers['Cache-Control']='private, no-store';response.headers['X-Robots-Tag']='noindex, nofollow';response.headers['Referrer-Policy']='no-referrer';return response
 
+def residential_entry(values=None, operation=None):
+    with connect() as db:
+        tables(db)
+        customers = db.execute("SELECT id,name FROM hq_customers ORDER BY name,id").fetchall()
+    return render_template("hq_residential.html", customers=customers, values=values or {}, history=[],
+                           csrf=session["csrf"], operation=operation or uuid.uuid4().hex)
+
+
+@residential.get("/hq/residential-tinting/jobs/<job_id>")
+@required
+def property_card(job_id):
+    rows = property_jobs(job_id=job_id)
+    if not rows:
+        abort(404)
+    return render_template("hq_property_card.html", card=rows[0], details=json.loads(rows[0]["details"]))
+
+
 @residential.route('/hq/residential-tinting',methods=['GET','POST'])
 @required
 def workspace():
@@ -209,15 +227,25 @@ def workspace():
         tables(db)
         source_tables(db)
     if request.method=='POST':
-        if request.content_length is None or request.content_length>4096:abort(413)
+        if request.content_length is None or request.content_length>16000:abort(413)
         if not hmac.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
         values={k:request.form.get(k,'') for k in ('customer_id','address','tier','hours','metres','film_rate','mobile','one_way_miles','film_description')}
+        if values["customer_id"] == "new":
+            values.update({k: request.form.get(k, "").strip() for k in ("customer_name", "email", "phone")})
+        for key in ("notes", "preferred_date", "preferred_time"):
+            if request.form.get(key):
+                values[key] = request.form[key]
         operation=request.form.get('operation','')
         try:
             if not re.fullmatch('[a-f0-9]{32}',operation):raise ValueError('Invalid quote operation')
             if not values['address'].strip() or len(values['address'])>240 or len(values['film_description'])>160:raise ValueError('Enter property address and a short film description')
+            if len(values.get("notes", "")) > 1500:
+                raise ValueError("Keep job notes within 1500 characters.")
+            if request.form.get("action") == "save_job":
+                save_property_job(values, operation, stamp(values, "property-job"))
+                return redirect("/hq/residential-tinting/jobs/" + operation, 303)
             with connect() as db:
-                if not db.execute('SELECT 1 FROM hq_customers WHERE id=?',(values['customer_id'],)).fetchone():raise ValueError('Select an existing HQ customer')
+                resolve_customer(db, values, operation)
                 prior=db.execute('SELECT * FROM hq_residential_quotes WHERE operation=?',(operation,)).fetchone()
             action=request.form.get('action')
             if action not in ('preview','save'):abort(400)
@@ -237,13 +265,14 @@ def workspace():
                         if prior['stamp']!=signature or prior['actor']!=session.get('google_sub'):raise ValueError('Save operation already used for different details')
                         identifier=prior['id']
                     else:
+                        customer = resolve_customer(db, values, operation, save=True)
                         db.execute('INSERT INTO hq_residential_quotes(id,customer_id,operation,stamp,actor,details,result) VALUES(?,?,?,?,?,?,?)',
-                            (identifier,values['customer_id'],operation,signature,session.get('google_sub'),json.dumps(values,sort_keys=True),json.dumps(result,sort_keys=True)))
+                            (identifier,customer,operation,signature,session.get('google_sub'),json.dumps(values,sort_keys=True),json.dumps(result,sort_keys=True)))
                 return redirect('/hq/residential-tinting?quote='+identifier,303)
         except ValueError as exc:error=str(exc);status=409
         except (requests.RequestException,KeyError,RuntimeError):error='Pricing rules unavailable. No price or successful save is claimed.';status=503
     with connect() as db:
-        customers=[dict(r) for r in db.execute('SELECT id,name FROM hq_customers ORDER BY name LIMIT 500')]
+        customers=[dict(r) for r in db.execute('SELECT id,name FROM hq_customers ORDER BY name,id')]
         history=[dict(r) for r in db.execute('SELECT q.id,c.name,q.created_at FROM hq_residential_quotes q JOIN hq_customers c ON c.id=q.customer_id ORDER BY q.created_at DESC LIMIT 100')]
         saved=db.execute('SELECT q.*,c.name FROM hq_residential_quotes q JOIN hq_customers c ON c.id=q.customer_id WHERE q.id=?',(request.args.get('quote',''),)).fetchone()
         sources=source_review(db,saved['id']) if saved else None
