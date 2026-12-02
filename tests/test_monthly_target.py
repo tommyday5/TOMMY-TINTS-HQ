@@ -365,3 +365,78 @@ class MonthlyTargetTests(unittest.TestCase):
         stale_form={**save_form,"transaction":"b"*32,"reason":"Another source",
                     "operation":"5"*32,"approval":new["approval"]}
         self.assertEqual(self.client.post(url,data=stale_form).status_code,409)
+
+    def test_split_job_expenses_are_disjoint_and_revision_bound(self):
+        from hq_job_expense_evidence import preview, active_links
+        url = "/hq/finance/job-expense-evidence"
+        self.add("a",-7500,"unclassified",0)
+        ref = "a"*32
+        lines = [dict(category="fuel",pence=-2500), dict(category="materials",pence=-2500),
+                 dict(category="other",pence=-2500)]
+        save(ref,1,"save",lines,"synthetic-owner")
+        before = current_month_report(self.today)
+        work = "1"*32
+        entries = ["2"*32,"3"*32,"4"*32]
+        with connect() as db:
+            db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                       ("c",None,"Synthetic split customer","","","2026-11-01"))
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       ("v","c","Synthetic","Car","","","2026-11-01"))
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (work,"HQ-"+work,"c","v","job","Synthetic job","","","","completed",50000,0,1,"2026-11-01"))
+            for i,entry in enumerate(entries):
+                db.execute("INSERT INTO hq_work_expense_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (entry,work,"operation-"+str(i),"fingerprint","transport","Synthetic expense "+str(i),
+                            2500,"Synthetic invoice","actor","2026-11-01",None,None))
+            for invalid in (None,0,3,4,True):
+                with self.assertRaises(ValueError):
+                    preview(db,entries[0],ref,"Synthetic split source",invalid)
+            first = preview(db,entries[0],ref,"Synthetic split source",1)
+            second_stale = preview(db,entries[1],ref,"Synthetic split source",2)
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page = self.client.get(url)
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Line 2",page.data)
+        form = dict(csrf="target-csrf",expense=entries[0],transaction=ref,reason="Synthetic split source",
+                    split_line="1")
+        self.assertIn(b"Exact split line 1",self.client.post(url,data={**form,"action":"preview"}).data)
+        first_form = {**form,"action":"save","operation":"5"*32,"approval":first["approval"],"confirm":"yes"}
+        self.assertEqual(self.client.post(url,data=first_form).status_code,200)
+        self.assertEqual(self.client.post(url,data=first_form).status_code,200)
+        self.assertEqual(self.client.post(url,data={**first_form,"split_line":"2"}).status_code,409)
+        self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=1,stale=0,linked=2500))
+        second_form = {**first_form,"expense":entries[1],"split_line":"2",
+                       "operation":"6"*32,"approval":second_stale["approval"]}
+        self.assertEqual(self.client.post(url,data=second_form).status_code,409)
+        with connect() as db:
+            with self.assertRaises(ValueError):
+                preview(db,entries[1],ref,"Duplicate line",1)
+            second = preview(db,entries[1],ref,"Synthetic split source",2)
+        second_form["approval"] = second["approval"]
+        self.assertEqual(self.client.post(url,data=second_form).status_code,200)
+        after = current_month_report(self.today)
+        self.assertEqual(after["expense_links"],dict(matched=2,stale=0,linked=5000))
+        self.assertEqual(after["cash_movement"],before["cash_movement"])
+        self.assertEqual(after["expenses"],before["expenses"])
+        self.assertFalse(after["bank_verified"])
+        # Replacing even identical classifications creates new evidence identity.
+        save(ref,2,"save",lines,"synthetic-owner")
+        self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=0,stale=2,linked=None))
+        with connect() as db:
+            with self.assertRaises(ValueError):
+                preview(db,entries[2],ref,"Stale split blocks reuse",1)
+            links = [row["id"] for row in active_links(db)]
+        for i,link in enumerate(links):
+            withdrawal = dict(csrf="target-csrf",action="withdraw",target=str(link),
+                reason="Split changed",operation=str(7+i)*32,confirm="yes")
+            self.assertEqual(self.client.post(url,data=withdrawal).status_code,200)
+        with connect() as db:
+            self.assertEqual(len(active_links(db)),0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_transactions").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_expense_entries").fetchone()[0],3)
+            preview(db,entries[2],ref,"New split evidence",1)
+        self.assertEqual(current_month_report(self.today)["expense_links"],dict(matched=0,stale=0,linked=None))
