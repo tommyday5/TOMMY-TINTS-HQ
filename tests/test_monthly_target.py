@@ -314,6 +314,9 @@ class MonthlyTargetTests(unittest.TestCase):
                  "Synthetic invoice","actor","2026-11-01",None,None))
             with self.assertRaises(ValueError):
                 preview(db,entry,"c"*32,"wrong amount")
+            for invalid in ("a"*31, "a"*33, "g"*32, "a"*32+"\n", "a"*32+r"\Z"):
+                with self.assertRaises(ValueError):
+                    preview(db,entry,invalid,"Invalid identifier")
             proposed=preview(db,entry,"a"*32,"Synthetic invoice matched")
         before=current_month_report(self.today)
         with self.client.session_transaction() as sess, auth_db() as db:
