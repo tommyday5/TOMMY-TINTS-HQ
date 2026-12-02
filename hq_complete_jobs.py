@@ -78,6 +78,10 @@ def sheet_results(term, status=""):
         price = detail["quoted_price_pence"]
         parts = [*fields, detail.get("job_date"), f"Quoted £{price / 100:,.2f}" if price is not None else None,
                  f"Actual hours {detail['actual_hours']}" if detail.get("actual_hours") is not None else None]
+        for key, label in (("actual_materials_pence", "Actual materials"), ("actual_consumables_pence", "Actual consumables")):
+            value = detail.get(key)
+            if value is not None:
+                parts.append(f"{label} £{value / 100:,.2f}")
         matches.append(" · ".join(str(p) for p in parts if p))
     return list(reversed(matches)), notice
 
