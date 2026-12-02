@@ -241,6 +241,7 @@ def time_ledger_snapshot(work_id, history_offset=0, *, saved_entry_id=None, miss
         "missing_rates_view": missing_rates,
         "history_has_next": history_offset + len(entries) < history_count,
         "can_edit_time": can_edit_time(work),
+        "can_review_completed_time": work["kind"] == "job" and work["status"] == "completed" and not work["is_archived"],
         "payment_verified": False,
     })
     return work
@@ -353,8 +354,9 @@ def void_work_time(work_id, entry_id, expected_revision, owner_identity):
             raise LookupError("Time entry not found")
         if row["voided_at"] is not None:
             return work["revision"]  # Exact replay, no duplicate reversal.
-        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
-            raise ValueError("Closed or archived work time is locked")
+        allowed = work["status"] == "completed" if completed_review else work["status"] in _ALLOWED
+        if work["kind"] != "job" or not allowed or work["is_archived"]:
+            raise ValueError("Closed work time requires explicit completed-job correction review; archived work is locked")
         if work["revision"] != expected_revision:
             raise StaleWorkRecordError("This job changed. Reload before correcting time.")
         updated = db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
@@ -412,8 +414,10 @@ def _correct_work_time(work_id, entry_id, payload, expected_revision, owner_iden
                 if kind == "minutes" and old["hourly_cost_pence"] is not None else "",
         })
         rate = fields["hourly_cost_pence"]
-        fingerprint = _fingerprint({("rate_correction" if kind == "rate" else "minute_correction"): entry_id, "reason": reason,
-            "revision": expected_revision, "fields": fields})
+        completed_review = payload.get("completed_review") == "yes"
+        correction_fields = {("rate_correction" if kind == "rate" else "minute_correction"): entry_id, "reason": reason,
+            "revision": expected_revision, "fields": fields}
+        fingerprint = _fingerprint({**correction_fields, "completed_review": True} if completed_review else correction_fields)
         prior = db.execute("""SELECT entry_id,work_id,payload_fingerprint
             FROM hq_work_time_entries WHERE operation_id=?""",
             (fields["operation_id"],)).fetchone()
@@ -448,13 +452,13 @@ def _correct_work_time(work_id, entry_id, payload, expected_revision, owner_iden
         if kind == "rate":
             db.execute("INSERT INTO hq_work_time_rate_corrections VALUES (?,?,?,?)",
                 (replacement, entry_id, reason, timestamp))
-            _audit_work(db, work_id, expected_revision+1, "actual_time_rate_corrected",
+            _audit_work(db, work_id, expected_revision+1, "completed_time_rate_corrected" if completed_review else "actual_time_rate_corrected",
                 {"entry_id": entry_id, "hourly_cost_pence": old["hourly_cost_pence"]},
                 {"entry_id": replacement, "hourly_cost_pence": rate})
         else:
             db.execute("INSERT INTO hq_work_time_minute_corrections VALUES (?,?,?,?)",
                 (replacement, entry_id, reason, timestamp))
-            _audit_work(db, work_id, expected_revision+1, "actual_time_minutes_corrected",
+            _audit_work(db, work_id, expected_revision+1, "completed_time_minutes_corrected" if completed_review else "actual_time_minutes_corrected",
                 {"entry_id": entry_id, "minutes": old["minutes"]},
                 {"entry_id": replacement, "minutes": fields["minutes"], "reason": reason})
         # The original timer session remains linked to its original posting.
