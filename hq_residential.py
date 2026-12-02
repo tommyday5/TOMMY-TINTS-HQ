@@ -210,6 +210,116 @@ def residential_entry(values=None, operation=None):
                            csrf=session["csrf"], operation=operation or uuid.uuid4().hex)
 
 
+def property_quote_tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_property_quote_events(
+        job_id TEXT NOT NULL REFERENCES hq_property_jobs(id),
+        revision INTEGER NOT NULL, operation TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('link','unlink')),
+        quote_id TEXT REFERENCES hq_residential_quotes(id),
+        job_revision INTEGER NOT NULL, reason TEXT NOT NULL,
+        occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(job_id,revision))""")
+
+
+def property_quote_matches(card, quote):
+    if quote is None or card["customer_id"] != quote["customer_id"]:
+        return False
+    norm = lambda s: " ".join(s.casefold().split())
+    return bool(norm(card["address"])) and norm(card["address"]) == norm(json.loads(quote["details"])["address"])
+
+
+def property_quote_review(card, job_revision):
+    with connect() as db:
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        events = []
+        if "hq_property_quote_events" in names:
+            events = [dict(r) for r in db.execute(
+                "SELECT * FROM hq_property_quote_events WHERE job_id=? ORDER BY revision DESC", (card["id"],))]
+        active = events[0] if events and events[0]["action"] == "link" else None
+        candidates = []
+        fresh = False
+        if "hq_residential_quotes" in names:
+            if active:
+                quote = db.execute("SELECT * FROM hq_residential_quotes WHERE id=?", (active["quote_id"],)).fetchone()
+                fresh = active["job_revision"] == job_revision and property_quote_matches(card, quote)
+            else:
+                for quote in db.execute("SELECT * FROM hq_residential_quotes WHERE customer_id=? ORDER BY created_at DESC,id", (card["customer_id"],)):
+                    if property_quote_matches(card, quote):
+                        candidates.append(dict(id=quote["id"], created_at=quote["created_at"],
+                            total=json.loads(quote["result"])["total"], notes=json.loads(quote["details"]).get("notes","")))
+        return dict(events=events,active=active,fresh=fresh,candidates=candidates,
+                    revision=events[0]["revision"] if events else 0, operation=uuid.uuid4().hex)
+
+
+@residential.post("/hq/residential-tinting/jobs/<job_id>/estimate")
+@required
+def property_quote_link(job_id):
+    from hq_property_jobs import property_tables, property_edit_tables
+    if not storage_ready():
+        abort(503)
+    if not re.fullmatch("[a-f0-9]{32}", job_id):
+        abort(404)
+    if not request.content_length or request.content_length > 12000:
+        abort(413)
+    csrf, actor = session.get("csrf"), session.get("google_sub")
+    if not csrf or not actor or not hmac.compare_digest(request.form.get("csrf",""),csrf):
+        abort(403)
+    keys = {"csrf","operation","revision","job_revision","action","quote_id","reason","confirm"}
+    if set(request.form) != keys or any(len(request.form.getlist(k)) != 1 for k in keys):
+        abort(400)
+    op, rev, jrev, action, qid = (request.form[k] for k in ("operation","revision","job_revision","action","quote_id"))
+    reason = request.form["reason"].strip()
+    if (not re.fullmatch("[a-f0-9]{32}", op) or not re.fullmatch("[0-9]{1,18}",rev)
+        or not re.fullmatch("[0-9]{1,18}",jrev) or action not in ("link","unlink")
+        or not 5 <= len(reason) <= 200 or request.form["confirm"] != "yes"
+        or (action == "link" and not re.fullmatch("[a-f0-9]{32}",qid))
+        or (action == "unlink" and qid)):
+        abort(400)
+    rev,jrev = int(rev),int(jrev)
+    qid = qid or None
+    actor = _actor_fingerprint(actor)
+    target = "/hq/residential-tinting/jobs/"+job_id
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        property_tables(db)
+        property_edit_tables(db)
+        tables(db)
+        property_quote_tables(db)
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        card = db.execute("SELECT * FROM hq_property_jobs WHERE id=?", (job_id,)).fetchone()
+        if card is None:
+            abort(404)
+        current_job_rev = db.execute("SELECT coalesce(max(revision),0) FROM hq_property_job_edits WHERE job_id=?", (job_id,)).fetchone()[0]
+        latest = db.execute("SELECT * FROM hq_property_quote_events WHERE job_id=? ORDER BY revision DESC LIMIT 1", (job_id,)).fetchone()
+        current = latest["revision"] if latest else 0
+        prior = db.execute("SELECT * FROM hq_property_quote_events WHERE operation=?", (op,)).fetchone()
+        if prior:
+            if (prior["job_id"] == job_id and prior["actor"] == actor and prior["action"] == action
+                and prior["quote_id"] == qid and prior["reason"] == reason
+                and prior["revision"] == rev+1 == current and prior["job_revision"] == jrev == current_job_rev):
+                return redirect(target,303)
+            abort(409)
+        if rev != current or jrev != current_job_rev:
+            abort(409)
+        active = latest is not None and latest["action"] == "link"
+        if action == "link":
+            quote = db.execute("SELECT * FROM hq_residential_quotes WHERE id=?", (qid,)).fetchone()
+            if active or not property_quote_matches(card,quote):
+                abort(409)
+            duplicate = db.execute("""SELECT 1 FROM hq_property_quote_events e
+                WHERE e.quote_id=? AND e.action='link' AND e.revision=(
+                    SELECT max(x.revision) FROM hq_property_quote_events x WHERE x.job_id=e.job_id)""",(qid,)).fetchone()
+            if duplicate:
+                abort(409)
+        elif not active:
+            abort(409)
+        db.execute("""INSERT INTO hq_property_quote_events
+            (job_id,revision,operation,actor,action,quote_id,job_revision,reason)
+            VALUES(?,?,?,?,?,?,?,?)""",(job_id,current+1,op,actor,action,qid,jrev,reason))
+    return redirect(target,303)
+
+
 @residential.route("/hq/residential-tinting/jobs/<job_id>", methods=["GET","POST"])
 @required
 def property_card(job_id):
@@ -247,7 +357,8 @@ def property_card(job_id):
         abort(404)
     return render_template("hq_property_card.html", card=card, details=json.loads(card["details"]),
                            history=history, revision=history[0]["revision"] if history else 0,
-                           csrf=session["csrf"], operation=uuid.uuid4().hex)
+                           csrf=session["csrf"], operation=uuid.uuid4().hex,
+                           quote_review=property_quote_review(card, history[0]["revision"] if history else 0))
 
 
 @residential.route('/hq/residential-tinting',methods=['GET','POST'])
