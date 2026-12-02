@@ -265,7 +265,7 @@ def register(bp):
         csrf,actor=session.get("csrf"),session.get("google_sub")
         if not csrf or not actor or not secrets.compare_digest(request.form.get("csrf",""),csrf):
             abort(403)
-        if request.form.get("confirm")!="yes":
+        if request.form.get("confirm")!="yes" or "used_on" not in request.form:
             abort(400)
         today=datetime.now(ZoneInfo("Europe/London")).date()
         month=request.form.get("month")
