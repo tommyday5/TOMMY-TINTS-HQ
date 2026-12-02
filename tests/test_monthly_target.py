@@ -295,6 +295,66 @@ class MonthlyTargetTests(unittest.TestCase):
         self.assertEqual(changed["missing"],2)
         self.assertIsNone(changed["difference"])
 
+
+    def test_dated_labour_review_excludes_posting_dates_and_ambiguous_periods(self):
+        from datetime import datetime
+        from hq_work_timer import tables as timer_tables
+        def ts(value):
+            return int(datetime.fromisoformat(value+"+00:00").timestamp())
+        current_month_report(self.today)
+        job="1"*32
+        with connect() as db:
+            db.execute("INSERT INTO hq_customers VALUES(?,?,?,?,?,?)",
+                       ("c",None,"Synthetic customer","","","2026-11-01"))
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                       ("v","c","Synthetic","Car","","","2026-11-01"))
+            db.execute("""INSERT INTO hq_work_records
+                (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                 preferred_date,preferred_time,status,price_pence,deposit_pence,revision,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job,"HQ-"+job,"c","v","job","Synthetic tint","","","","in_progress",10000,0,0,"2026-11-01"))
+            timer_tables(db)
+            for ref,minutes,rate,void in [
+                ("manual",60,6000,None),("old",60,1000,"2026-11-28"),
+                ("corrected",60,5000,None),("boundary",120,3000,None),
+                ("unknown",30,None,None),("undated",30,2000,None),
+                ("outside",30,2000,None),("invalid",30,2000,None)]:
+                db.execute("INSERT INTO hq_work_time_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ref,job,"op-"+ref,"f",minutes,"prep","",rate,"a","2026-12-02",void,None))
+            for ref,a,b in [
+                ("manual","2026-11-05T10:00:00","2026-11-05T11:00:00"),
+                ("boundary","2026-10-31T23:00:00","2026-11-01T01:00:00"),
+                ("unknown","2026-11-07T10:00:00","2026-11-07T10:30:00"),
+                ("outside","2026-10-20T10:00:00","2026-10-20T10:30:00")]:
+                db.execute("INSERT INTO hq_work_time_intervals VALUES(?,?,?)",(ref,ts(a),ts(b)))
+            db.execute("INSERT INTO hq_work_time_rate_corrections VALUES(?,?,?,?)",
+                       ("corrected","old","Synthetic rate correction","2026-12-02"))
+            for sid,ref,seconds in [("timer","old",3600),("bad","invalid",999)]:
+                db.execute("INSERT INTO hq_timer_sessions VALUES(?,?,?,?,?,?,?,?,?)",
+                    (sid,job,"saved",seconds,1800,ts("2026-11-08T11:30:00"),4,ref,None))
+                for rev,action,stamp in [(-1,"start","2026-11-08T10:00:00"),
+                    (0,"pause","2026-11-08T10:30:00"),(1,"resume","2026-11-08T11:00:00"),
+                    (2,"finish","2026-11-08T11:30:00")]:
+                    db.execute("INSERT INTO hq_timer_events VALUES(?,?,?,?,?,?,?)",
+                        (sid+action,sid,job,action,rev,ts(stamp),""))
+        report=current_month_report(self.today)["labour_period"]
+        self.assertEqual((report["dated"],report["minutes"],report["known"],report["unknown"]),
+                         (3,150,11000,1))
+        self.assertEqual((report["undated"],report["boundary"],report["outside"]),(2,1,1))
+        self.assertIsNone(report["final_cost"])
+        self.assertEqual({r["entry"] for r in report["rows"]},{"manual","corrected","unknown"})
+        self.assertEqual(current_month_report(self.today,"2026-10")["labour_period"]["known"],1000)
+        self.assertIsNone(current_month_report(self.today,"2026-09")["labour_period"]["known"])
+        with self.client.session_transaction() as sess, auth_db() as db:
+            sess.update(hq_sid=issue_session(db,"synthetic-owner"),google_sub="synthetic-owner",csrf="target-csrf")
+        page=self.client.get("/hq/finance/monthly-target?month=2026-11")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Saved labour by actual work period",page.data)
+        self.assertIn(b"110.00",page.data)
+        self.assertNotIn(b"Saved labour by actual work period",app.test_client().get("/book").data)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_time_entries").fetchone()[0],8)
+
     def test_owner_http_and_native_saved_target(self):
         url = "/hq/finance/monthly-target"
         self.assertEqual(self.client.get(url).status_code,302)
