@@ -316,12 +316,29 @@ class WorkshopStockTests(unittest.TestCase):
             link2=uuid.uuid4().hex
             self.assertEqual(post(url,"link_purchase",8,link2,**second).status_code,303)
             self.assertIn(b"split line 2",client.get(url).data)
+            from datetime import date
+            from hq_monthly_target import current_month_report
+            report=current_month_report(date(2026,12,2),"2026-11")
+            material=report["materials_cash"]
+            self.assertEqual((material["total"],material["stock"],material["job"],material["unmatched"]),(8050,4100,0,3950))
+            self.assertEqual(sum(row["amount"] for row in material["rows"]),8050)
+            self.assertFalse(report["bank_verified"])
+            self.assertIsNone(current_month_report(date(2026,12,2),"2026-10")["materials_cash"]["total"])
+            with connect() as db:
+                proposal=preview(db,entry,tx,"Independent direct job expense")
+                save(db,entry,tx,"Independent direct job expense",proposal["approval"],uuid.uuid4().hex,"actor")
+            material=current_month_report(date(2026,12,2),"2026-11")["materials_cash"]
+            self.assertEqual((material["stock"],material["job"],material["unmatched"]),(4100,2050,1900))
             with connect() as db:
                 self.assertEqual(len(purchase_links(db)),2)
                 self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],210000)
                 self.assertEqual(db.execute("SELECT amount FROM finance_transactions WHERE id=?",(split_tx,)).fetchone()[0],-6000)
             save_split(split_tx,1,"save",lines,"actor")
             self.assertIn(b"Stale",client.get(url).data)
+            material=current_month_report(date(2026,12,2),"2026-11")["materials_cash"]
+            self.assertEqual((material["stock"],material["job"],material["unmatched"],material["stale_stock"]),(0,2050,6000,2))
+            with connect() as db:
+                withdraw(db,active_links(db)[0]["id"],"Synthetic withdrawal",uuid.uuid4().hex,"actor")
             self.assertEqual(post(url,"unlink_purchase",9,target=link2,reference="Revised invoice split").status_code,303)
             with connect() as db:
                 with self.assertRaisesRegex(ValueError,"stock purchase"):
