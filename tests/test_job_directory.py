@@ -176,5 +176,25 @@ class JobDirectoryTests(unittest.TestCase):
                              (2, "A Motors", "completed"))
 
 
+    def test_private_assistant_reads_the_same_job_cards(self):
+        from assistant_memory import history
+        endpoint = "/api/hq/assistant/chat"
+        def ask(prompt):
+            return self.client.post(endpoint, json={"message": prompt}, headers={"X-HQ-CSRF": "csrf"})
+        with patch("app.openai_chat") as provider, patch("hq_assistant_local.storage_ready", return_value=True):
+            self.assertEqual(ask("Show me the Ford jobs").status_code, 302)
+            with self.client.session_transaction() as session, auth_db() as db:
+                session.update(hq_sid=issue_session(db, "owner"), csrf="csrf", google_sub="owner")
+            self.assertIn("108 matching HQ job cards", ask("Show me jobs for A Motors").get_json()["reply"])
+            reply = ask("Pull up J4620").get_json()["reply"]
+            self.assertIn("REG 2 · Window tint", reply)
+            self.assertIn("Saved labour time: not recorded", reply)
+            self.assertIn("Recorded materials cost: not recorded", reply)
+            self.assertIn("REG 2", ask("How many hours did it take?").get_json()["reply"])
+            self.assertIn("No matching", ask("Pull up the Kia job card").get_json()["reply"])
+            self.assertEqual(history(provider_visible_only=True), [])
+            provider.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
