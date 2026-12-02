@@ -66,6 +66,7 @@
       </form>
       <div class="jobs-results-heading">
         <h2>{{ total_jobs }} job{{ '' if total_jobs == 1 else 's' }} · {{ total_groups }} {{ group_by }} group{{ '' if total_groups == 1 else 's' }}</h2>
+        <a class="jobs-btn" href="{{ url_for('native_work.full_job_history', q=q or none) }}">Search full job history →</a>
         <a class="jobs-sheets" href="{{ url_for('home', page='jobs', source='sheets', sheet_q=q or none) }}">{{ 'Find in older Sheets jobs' if q else 'Older Sheets jobs' }} <span aria-hidden="true">→</span></a>
       </div>
       {% endif %}

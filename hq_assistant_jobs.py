@@ -3,6 +3,7 @@ import re
 
 from flask import has_request_context, session
 
+from hq_complete_jobs import historical_reply, native_history
 from customer_request_store import connect
 from hq_core_records import _schema, work_search_source
 from hq_work_cost_overview import cost_overview_snapshot
@@ -15,7 +16,8 @@ please can could would you me i we did do have has had are is was were been get 
 up search look list read access see open check bring what which how many much long hours time spent
 worked logged saved materials costs cost price priced pricing details information status notes customer
 customers vehicle vehicles car cars job jobs card cards quote quotes registration registrations latest
-recent hq from called named done work completed archived charge charged take it total balance owed owe does they he she amount paid payments
+recent system whole showme back historical saved previously earliest hq from called named done work completed archived charge charged take it total balance owed owe does they he she amount paid payments
+older oldest newest full complete entire exists exist available app alright then way should be really here they everything really if whether in okay that ensure check confirm loaded present please currently database
 outstanding them those last history past previous costed ive there out spend one again""".split())
 
 
@@ -64,7 +66,19 @@ def job_lookup(term, kind, status, archived):
         rows = db.execute(f"""SELECT w.id,w.service,w.status,w.notes,w.price_pence,c.name,
             v.make,v.model,v.registration,{ref} AS job_ref""" + source
             + " ORDER BY w.created_at DESC,w.id DESC LIMIT 12", args).fetchall()
+    history = ""
+    if kind == "job" and not archived and not exact_id:
+        history = historical_reply(term, status)
+        older = native_history(term, True)
+        if status:
+            older = [r for r in older if r["status"] == status]
+        if older:
+            history += f"\nArchived HQ cards: {len(older)}.\n" + "\n".join(
+                " · ".join(filter(None, (r["job_ref"] or "HQ-" + r["id"], r["name"], r["make"], r["model"],
+                                         r["registration"], r["service"]))) for r in older[:12])
     if not rows:
+        if history:
+            return "No matching current HQ job cards." + history
         return f"No matching {'archived ' if archived else ''}HQ {kind} cards found. Try the registration, customer name or job reference."
     lines = [f"{count} matching HQ {kind} card{'s' if count != 1 else ''}" + (" (latest 12 shown)" if count > 12 else "")]
     for row in rows:
@@ -87,4 +101,4 @@ def job_lookup(term, kind, status, archived):
             lines.extend(("Saved labour time: " + hours,
                           "Recorded materials cost: " + _money(cost["material_recorded_total_pence"])))
     lines.append("Card prices are saved charges. Payment and outstanding balances require the payment ledger.")
-    return "\n".join(lines)
+    return "\n".join(lines) + history
