@@ -539,12 +539,8 @@ def _draft_pence(raw):
     return int(whole) * 100 + int(fraction.ljust(2, "0"))
 
 
-def save_workshop_plan(work_id, form, expected_revision):
-    """Save draft-only estimates, never actual costs, labour or agreed prices."""
-    if not HEX_ID.fullmatch(work_id):
-        raise ValueError("Invalid native work ID")
-    if type(expected_revision) is not int or not 0 <= expected_revision < 2**63 - 1:
-        raise ValueError("Invalid draft revision")
+def workshop_plan_fields(form):
+    """Validate estimate inputs without changing a record."""
     raw = form.get("planned_minutes", "")
     if raw and (not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 30000):
         raise ValueError("Estimated labour must be 1–30000 whole minutes or blank")
@@ -554,9 +550,18 @@ def save_workshop_plan(work_id, form, expected_revision):
         if value is not None and value > maximum:
             raise ValueError("Estimated amount exceeds allowed range")
         return value
-    fields = {"planned_minutes": int(raw) if raw else None,
-              "planned_material_pence": money("planned_material", 100000000),
-              "planned_sale_rate_pence": money("planned_sale_rate", 1000000)}
+    return {"planned_minutes": int(raw) if raw else None,
+            "planned_material_pence": money("planned_material", 100000000),
+            "planned_sale_rate_pence": money("planned_sale_rate", 1000000)}
+
+
+def save_workshop_plan(work_id, form, expected_revision, *, assistant_review=False):
+    """Save draft-only estimates, never actual costs, labour or agreed prices."""
+    if not HEX_ID.fullmatch(work_id):
+        raise ValueError("Invalid native work ID")
+    if type(expected_revision) is not int or not 0 <= expected_revision < 2**63 - 1:
+        raise ValueError("Invalid draft revision")
+    fields = workshop_plan_fields(form)
     with connect() as db:
         _schema(db)
         _tables(db)
@@ -576,6 +581,8 @@ def save_workshop_plan(work_id, form, expected_revision):
             raise ValueError("Historical work requires separate reconciliation before planning")
         before = {key: row[key] for key in fields}
         if before == fields:
+            if assistant_review and row["revision"] not in (expected_revision, expected_revision + 1):
+                raise StaleWorkRecordError("This draft changed since review. Request a fresh review.")
             return row["revision"]
         if row["revision"] != expected_revision:
             raise StaleWorkRecordError("This work record changed. Refresh before editing.")

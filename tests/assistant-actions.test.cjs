@@ -130,3 +130,21 @@ test('new draft requires confirmation and only links the verified created ID', a
   assert.equal(writes, 1);
   assert.equal(card.children[3].href, '/hq/work/' + workId + '/edit');
 });
+
+
+test('workshop estimate requires confirmation and links to exact native price review', async () => {
+  const {doc} = setup();
+  const workId = 'f'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'draft_workshop_estimate', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Draft workshop estimate saved', action:'draft_workshop_estimate', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and save draft estimate');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/review');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Draft workshop estimate saved');
+});
