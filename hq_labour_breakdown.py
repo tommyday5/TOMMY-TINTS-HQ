@@ -19,8 +19,9 @@ def valuation(work_id):
     costs = cost_overview_snapshot(work_id)
     if work['revision'] != costs['revision']:
         raise ValueError('Job changed; reload before reviewing')
-    plan = costs.get('workshop_plan_comparison') or {}
-    rate = plan.get('planned_sale_rate_pence')
+    resolved = costs['customer_cost_explanation']
+    rate = resolved['sale_rate_pence']
+    work['sale_rate_source'] = resolved.get('sale_rate_source')
     minutes = work['minutes_total']
     value = int((Decimal(minutes) * rate / 60).quantize(Decimal('1'), rounding=ROUND_HALF_UP)) if rate is not None and work['entry_count'] else None
     return work, rate, value
@@ -70,7 +71,8 @@ def labour_breakdown(work_id):
         'Labour breakdown', work_id,
         [('Customer', work['customer_name']), ('Vehicle', vehicle or 'Not recorded')],
         [('Saved actual working time', time_text),
-         ('Customer hourly charge', f'£{rate / 100:,.2f}/hour' if rate is not None else 'Not configured on this job'),
+         ('Standard trade rate (reference)' if work['sale_rate_source'] == 'trade_default'
+          else 'Customer hourly charge', f'£{rate / 100:,.2f}/hour' if rate is not None else 'Not configured on this job'),
          ('Labour value at recorded customer rate', f'£{value / 100:,.2f}' if value is not None
           else 'Unknown until actual time and customer rate are recorded')],
         ['This valuation uses saved active labour. Reversed entries and unsaved timer time are excluded.',
@@ -78,5 +80,7 @@ def labour_breakdown(work_id):
          'This document is a labour valuation only. It is not a quotation, invoice, request for payment '
          'or evidence of customer acceptance.'],
         native=True, rate_form={'csrf': session['csrf'], 'revision': work['revision'], 'operation': uuid.uuid4().hex,
-                   'rate': f'{rate / 100:.2f}' if rate is not None else ''},
+                   'rate': f'{rate / 100:.2f}' if rate is not None else '',
+                   'is_job': work['kind'] == 'job' and not work['is_archived'] and work['status'] != 'cancelled',
+                   'trade_default': work['sale_rate_source'] == 'trade_default'},
     )
