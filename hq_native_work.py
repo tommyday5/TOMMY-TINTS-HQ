@@ -367,6 +367,8 @@ def update_native_work(work_id, payload, expected_revision):
         if row["status"] not in ("draft", "ready_for_review"):
             raise ValueError("Approved or closed work cannot be edited here")
         changed = [key for key, value in fields.items() if value != row[key]]
+        if "service" in changed and db.execute("SELECT 1 FROM hq_native_workshop_stage_plans WHERE work_id=?", (work_id,)).fetchone():
+            raise ValueError("Review and explicitly replace the detailed bodywork plan before changing service")
         if not changed:
             return row["revision"]
         if row["revision"] != expected_revision:
