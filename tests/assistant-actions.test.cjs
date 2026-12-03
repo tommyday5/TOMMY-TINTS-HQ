@@ -182,3 +182,20 @@ test('private vehicle action requires confirmation and opens its returned custom
   assert.equal(writes, 1);
   assert.equal(card.children[3].href, '/hq/customers/' + customerId);
 });
+
+test('allocated expense requires confirmation and links to exact job expense ledger', async () => {
+  const {doc} = setup();
+  const workId = 'a'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'actual_job_expense', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Allocated expense saved', action:'actual_job_expense', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and record allocated job expense');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/expenses');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Allocated expense saved');
+});
