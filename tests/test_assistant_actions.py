@@ -591,6 +591,48 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(native_work_record(ident), before)
         self.assertEqual(history(), saved_history)
 
+
+    def test_saved_negotiation_prepares_only_explicit_safe_private_draft_offer(self):
+        from hq_core_records import set_draft_financials
+        ident = self.make_work("quote")
+        initial = native_work_record(ident)
+        set_draft_financials(ident, 40000, 5000, initial["revision"])
+        plan = f"Set draft estimate HQ-{ident}: 330 min | £54 materials | £70/h"
+        self.assertEqual(self.confirm_review(self.proposal(plan)["action"]["token"]).status_code, 200)
+        before = native_work_record(ident)
+        command = (f"Review price HQ-{ident}: plan=saved | other=0 | monthly=6100 | "
+                   "growth=0 | debt=0 | drawings=0 | capacity=100 | offer=450 | reviewed")
+        suffix = " | prepare draft offer"
+        saved_history = history()
+        self.assertNotIn("action", self.proposal(command))
+        below = self.proposal(command.replace("offer=450", "offer=420") + suffix)
+        self.assertNotIn("action", below)
+        self.assertIn("Below the reviewed planning floor", below["reply"])
+        self.assertNotIn("action", self.proposal(command.replace("offer=450", "offer=450.001") + suffix))
+        self.assertNotIn("action", self.proposal(self.price_command(ident) + suffix))
+        review = self.proposal(command + suffix)
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("planning floor: £439.00", review["reply"])
+        self.assertIn("£50.00", review["reply"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(native_work_record(ident), before)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["price_pence"], 45000)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("deposit_pence", "status", "notes", "customer_id", "vehicle_id"):
+            self.assertEqual(after[key], before[key])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
+        next_review = self.proposal(command.replace("offer=450", "offer=460") + suffix)
+        next_token = next_review["action"]["token"]
+        set_draft_financials(ident, 45500, 5000, after["revision"])
+        self.assertEqual(self.confirm_review(next_token).status_code, 409)
+        self.assertEqual(native_work_record(ident)["price_pence"], 45500)
+
     def test_price_scenario_rejects_missing_ambiguous_and_understated_costs(self):
         ident = self.material_job()
         token = self.proposal(self.material_command(ident))["action"]["token"]
