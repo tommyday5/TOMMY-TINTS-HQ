@@ -151,6 +151,47 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
         with app.app_context():
             self.assertEqual(read_work_record(self.work_id)["price_pence"], 3500)
 
+    def test_extra_price_dispute_is_private_revisioned_and_not_an_invoice_or_payment(self):
+        self.login()
+        job = "/hq/work/" + self.work_id
+        route = job + "/price-resolution"
+        form = dict(csrf="overview-csrf", intent="extra", operation=uuid.uuid4().hex,
+                    extra_revision="0", work_revision="3", extra_state="disputed",
+                    extra_amount="17.14", paid_amount="35.00",
+                    extra_basis="Private evidence: owner discussed optional additional scope.",
+                    confirm_extra="yes")
+        self.assertEqual(self.client.post(route, data=form).status_code, 409)
+        set_draft_financials(self.work_id, 3500, 0, expected_revision=0)
+        change_work_status(self.work_id, "ready_for_review", expected_revision=1)
+        change_work_status(self.work_id, "approved", expected_revision=2)
+        self.assertEqual(app.test_client().post(route, data=form).status_code, 302)
+        self.assertEqual(self.client.post(route, data=dict(form, csrf="bad")).status_code, 403)
+        self.assertEqual(self.client.post(route, data=dict(form, confirm_extra="")).status_code, 409)
+        self.assertEqual(self.client.post(route, data=dict(form, extra_amount="0")).status_code, 409)
+        self.assertEqual(self.client.post(route, data=form).status_code, 303)
+        self.assertEqual(self.client.post(route, data=form).status_code, 303)
+        self.assertEqual(self.client.post(route, data=dict(form, operation=uuid.uuid4().hex)).status_code, 409)
+        summary = self.client.get(self.url).get_data(as_text=True)
+        self.assertIn("Extra charge disputed: £17.14", summary)
+        self.assertIn("This note does not change the approved price.", summary)
+        self.assertNotIn("owner discussed optional", summary)
+        private = self.client.get(route)
+        for label in (b"Recorded approved price at review", b"Extra amount requested",
+                      b"Payment you reported", b"owner discussed optional"):
+            self.assertIn(label, private.data)
+        self.assertNotIn(b"17.14", self.client.get(job + "/labour-breakdown").data)
+        self.assertNotIn(b"owner discussed optional", self.client.get(job + "/labour-breakdown").data)
+        with app.app_context(), connect() as db:
+            self.assertEqual(read_work_record(self.work_id)["price_pence"], 3500)
+            self.assertEqual(read_work_record(self.work_id)["revision"], 3)
+            row = db.execute("SELECT COUNT(*), agreed_pence, extra_pence, paid_reported_pence FROM hq_job_extra_reviews").fetchone()
+            self.assertEqual(tuple(row), (1, 3500, 1714, 3500))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='hq_receivable_allocations'").fetchone())
+        close = dict(form, extra_state="closed", extra_revision="1", operation=uuid.uuid4().hex)
+        self.assertEqual(self.client.post(route, data=close).status_code, 303)
+        self.assertNotIn(b"Extra charge disputed:", self.client.get(self.url).data)
+        self.assertIn(b"Earlier extra charge notes", self.client.get(route).data)
+
     def test_known_totals_missing_rate_reversal_and_single_source_revision(self):
         self.approve()
         self.time(3, "", "60")

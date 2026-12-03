@@ -40,6 +40,12 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 {% macro money(pence) -%}£{{ '%.2f'|format(pence/100) }}{%- endmacro %}
 <section class="panel cost-summary">
 <h2>Time and revised costs</h2>
+{% if price_extra and price_extra.state != 'closed' %}
+<p class="notice no-print"><strong>{{ extra_states[price_extra.state] }}: {{ money(price_extra.extra_pence) }}</strong> · This note does not change the approved price.{% if price_extra.work_revision != work.revision %} Job updated since review.{% endif %}
+<a href="/hq/work/{{ work.id }}/price-resolution#extra-charge">Open private extra charge note</a></p>
+{% elif work.kind == 'job' and work.status in ('approved','in_progress','completed') and not work.is_archived and actual.approved_price_pence is not none %}
+<p class="no-print"><a href="/hq/work/{{ work.id }}/price-resolution#extra-charge">Record or review an extra charge</a></p>
+{% endif %}
 <dl class="cost-metrics">
   <div><dt>{{ actual.expected_source or 'Expected time' }}</dt><dd>{{ duration(actual.expected_minutes) if actual.expected_minutes is not none else 'No estimate saved' }}</dd></div>
   <div><dt>Saved working time</dt><dd>{{ duration(actual.saved_minutes) if actual.saved_minutes is not none else 'No saved time' }}</dd></div>
