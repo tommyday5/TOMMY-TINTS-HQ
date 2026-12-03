@@ -345,9 +345,9 @@ def _propose_create(message, sid):
         return _preview_reply(str(exc) + " Nothing changed.")
     return _preview_reply(
         f'New private {form["kind"]} draft for {identity["customer_name"]} · '
-        f'{identity["make"]} {identity["model"]} {identity["registration"]}\\n'
-        f'Existing vehicle: {identity["vehicle_id"]}\\nService: {form["service"]}\\n'
-        f'Tier: {form["customer_tier"]}\\nDescription: {form["notes"]}\\n'
+        f'{identity["make"]} {identity["model"]} {identity["registration"]}\n'
+        f'Existing vehicle: {identity["vehicle_id"]}\nService: {form["service"]}\n'
+        f'Tier: {form["customer_tier"]}\nDescription: {form["notes"]}\n'
         'Confirm to create one unpriced draft using this existing customer and vehicle. '
         'No new contact, booking, price, customer notification or payment.',
         dict(kind=_CREATE_KIND, token=token))
