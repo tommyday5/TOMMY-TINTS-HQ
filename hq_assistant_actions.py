@@ -61,7 +61,7 @@ _CREATE_PATTERN = re.compile(r"(?:please\s+)?create\s+draft\s+(job|quote)\s+for\
 _STAGE_COMMAND = re.compile(r"(?:please\s+)?record\s+work\s+stage\b", re.I)
 _STAGE_PATTERN = re.compile(r"(?:please\s+)?record\s+work\s+stage\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _TIMER_COMMAND = re.compile(r"(?:please\s+)?review\s+finished\s+timer\b", re.I)
-_TIMER_PATTERN = re.compile(r"(?:please\s+)?review\s+finished\s+timer\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
+_TIMER_PATTERN = re.compile(r"(?:please\s+)?review\s+finished\s+timer\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})(?:\s*\|\s*£([0-9]{1,5}(?:\.[0-9]{1,2})?)/h\s+internal\s+cost)?", re.I)
 _MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
 _MATERIAL_PATTERN = re.compile(
     r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
@@ -380,19 +380,25 @@ def _propose_timer(message, sid):
         return None
     parsed = _TIMER_PATTERN.fullmatch(message)
     if not parsed:
-        return _preview_reply("Use: Review finished timer HQ-WORK-ID: repair. Activities: " + ", ".join(WORK_STAGES) + ". Nothing changed.")
+        return _preview_reply("Use: Review finished timer HQ-WORK-ID: repair. Optionally append | £25/h internal cost (not selling rate). Activities: " + ", ".join(WORK_STAGES) + ". Nothing changed.")
     if not storage_ready():
         return _preview_reply("Persistent HQ time storage is unavailable. Nothing changed.")
     try:
-        target, stage = parsed.groups()
+        target, stage, rate = parsed.groups()
         ident = target.lower().removeprefix("hq-")
         record = _material_record(ident)
         timer = timer_snapshot(ident)
         if not timer or timer["state"] != "review":
             raise ValueError("No finished timer awaiting review. Finish the timer in the job card first.")
         minutes = timer["active_seconds"] // 60
-        form = dict(operation_id=timer["id"], minutes=str(minutes), stage=stage.lower(), note="", hourly_cost_pounds="")
-        validate_time_payload(form)
+        form = dict(operation_id=timer["id"], minutes=str(minutes), stage=stage.lower(), note="", hourly_cost_pounds=rate or "")
+        fields = validate_time_payload(form)
+        cost_rate = fields["hourly_cost_pence"]
+        rate_summary = ("Internal hourly cost remains unknown, not zero. Review or correct the rate in the job time ledger. "
+                        if cost_rate is None else
+                        f"Owner-entered internal hourly cost: {_format(Decimal(cost_rate)/100)}/h; "
+                        f"allocated labour cost: {_format(Decimal((minutes * cost_rate + 30)//60)/100)}. "
+                        "Confirm this is the actual internal cost, not the customer selling rate. ")
         token = _signer().dumps(dict(kind=_TIMER_KIND, audience=_audience(sid),
             work_id=ident, revision=record["revision"], form=form))
     except (ValueError, LookupError) as exc:
@@ -400,8 +406,8 @@ def _propose_timer(message, sid):
     return _preview_reply(
         f'Job · {record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}\n'
         f'HQ-{ident}\nFinished timer: {timer["active_seconds"]} active seconds; {timer["break_seconds"]} break seconds.\n'
-        f'Save {minutes} whole minutes to {WORK_STAGES[form["stage"]]} (breaks excluded).\n'
-        'Internal hourly cost remains unknown, not zero. Review or correct the rate in the job time ledger. '
+        f'Save {minutes} whole minutes to {WORK_STAGES[form["stage"]]} (breaks excluded).\n' +
+        rate_summary +
         'Confirm only if this is the actual work. No price, booking or payment will change.',
         dict(kind=_TIMER_KIND, token=token, work_id=ident))
 
@@ -412,7 +418,10 @@ def _apply_timer(review, actor):
     # Native time ledger atomically verifies the reviewed timer session and exact
     # measured minutes, job revision, active state and operation replay. No new timer.
     append_work_time(ident, review["form"], review["revision"], actor)
-    return dict(reply="Finished timer saved to actual job time. Internal hourly cost remains unknown; no price, booking or payment changed.",
+    rate = validate_time_payload(review["form"])["hourly_cost_pence"]
+    summary = ("Internal hourly cost remains unknown" if rate is None else
+               f"Owner-entered internal hourly cost {_format(Decimal(rate)/100)}/h recorded")
+    return dict(reply=f"Finished timer saved to actual job time. {summary}; no price, booking or payment changed.",
                 actions_executed=1, action=_TIMER_KIND)
 
 
