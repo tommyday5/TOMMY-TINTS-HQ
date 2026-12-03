@@ -2,7 +2,8 @@
   'use strict';
 
   function show(doc, action, call, onSaved) {
-    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'internal_work_stage', 'create_native_draft', 'draft_workshop_estimate'].includes(action?.kind) || typeof action.token !== 'string') return;
+    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'internal_work_stage', 'create_native_draft', 'draft_workshop_estimate', 'create_native_contact'].includes(action?.kind) || typeof action.token !== 'string') return;
+    const contact = action.kind === 'create_native_contact';
     const create = action.kind === 'create_native_draft';
     const plan = action.kind === 'draft_workshop_estimate';
     const work = action.kind === 'draft_work_scope_append';
@@ -17,13 +18,13 @@
     const status = doc.createElement('p');
     status.setAttribute('role', 'status');
     for (const button of [approve, dismiss]) button.type = 'button';
-    approve.textContent = plan ? 'Confirm and save draft estimate' : create ? 'Confirm and create private draft' : stage ? 'Confirm and record work stage' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
+    approve.textContent = contact ? 'Confirm and create private customer' : plan ? 'Confirm and save draft estimate' : create ? 'Confirm and create private draft' : stage ? 'Confirm and record work stage' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
     dismiss.textContent = 'Dismiss';
     dismiss.addEventListener('click', () => card.remove());
     approve.addEventListener('click', async () => {
       if (approve.disabled) return;
       approve.disabled = dismiss.disabled = true;
-      status.textContent = plan ? 'Saving draft estimate…' : create ? 'Creating private draft…' : stage ? 'Recording internal work stage…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
+      status.textContent = contact ? 'Creating private customer…' : plan ? 'Saving draft estimate…' : create ? 'Creating private draft…' : stage ? 'Recording internal work stage…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
       let saved;
       try {
         saved = await call('/api/hq/assistant/actions/confirm', 'POST',
@@ -35,6 +36,12 @@
         return;
       }
       status.textContent = saved.reply;
+      if (contact && /^[0-9a-f]{32}$/.test(saved.customer_id || '')) {
+        const link = doc.createElement('a');
+        link.href = '/hq/customers/' + saved.customer_id;
+        link.textContent = 'Open created customer';
+        card.append(link);
+      }
       if (create && /^[0-9a-f]{32}$/.test(saved.work_id || '')) {
         const link = doc.createElement('a');
         link.href = '/hq/work/' + saved.work_id + '/edit';

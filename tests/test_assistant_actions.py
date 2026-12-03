@@ -182,6 +182,51 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
 
+    def test_private_contact_review_and_confirm_use_canonical_directory(self):
+        from hq_core_records import _schema
+        with connect() as db:
+            _schema(db)
+            before = db.execute("SELECT count(*) FROM hq_customers").fetchone()[0]
+        old_history = history()
+        command = "Create customer: Synthetic Contact | synthetic@example.invalid | 07000 123456"
+        review = self.proposal(command)
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("synthetic@example.invalid", review["reply"])
+        self.assertEqual(history(), old_history)
+        token = review["action"]["token"]
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_customers").fetchone()[0], before)
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        saved = self.confirm_review(token)
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        ident = saved.json["customer_id"]
+        self.assertEqual(self.confirm_review(token).json["customer_id"], ident)
+        self.assertEqual(self.client.get("/hq/customers/" + ident).status_code, 200)
+        with connect() as db:
+            row = db.execute("SELECT * FROM hq_customers WHERE id=?", (ident,)).fetchone()
+            self.assertEqual(row["email"], "synthetic@example.invalid")
+            self.assertIsNone(row["source_request_id"])
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_customers").fetchone()[0], before + 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_standalone_customer_events WHERE customer_id=?", (ident,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_vehicles WHERE customer_id=?", (ident,)).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_records WHERE customer_id=?", (ident,)).fetchone()[0], 0)
+        self.assertNotIn("action", self.proposal(command))
+        self.assertEqual(history(), old_history)
+
+    def test_contact_review_rejects_invalid_and_concurrent_duplicate(self):
+        for bad in ("Create customer: Synthetic | invalid email | ",
+                    "Create customer: Synthetic | |",
+                    "Add new customer Synthetic without contact details"):
+            result = self.proposal(bad)
+            self.assertTrue(result["private_contact_review"])
+            self.assertNotIn("action", result)
+        first = self.proposal("Create customer: First Synthetic | first@example.invalid | 07000 123456")
+        second = self.proposal("Create customer: Second Synthetic | second@example.invalid | 07000123456")
+        self.assertEqual(self.confirm_review(first["action"]["token"]).status_code, 200)
+        self.assertEqual(self.confirm_review(second["action"]["token"]).status_code, 400)
+        self.assertNotIn("action", self.proposal("Create customer: Second Synthetic | second@example.invalid | 07000123456"))
+
     def test_workshop_estimate_review_saves_only_native_plan_and_replays(self):
         ident = self.make_work("quote")
         before = native_work_record(ident)
