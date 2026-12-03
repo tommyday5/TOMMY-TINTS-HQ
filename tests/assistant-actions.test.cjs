@@ -45,3 +45,20 @@ test('failed confirmation renders the error, not a claimed save', async () => {
   assert.equal(card.children[2].textContent, 'Ask for a fresh review.');
   assert.equal(card.children[0].disabled, false);
 });
+
+test('draft work shows a distinct confirm action and links only to the exact native draft', async () => {
+  const {doc} = setup();
+  const workId = 'a'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'draft_work_scope_append', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Draft description saved', action:'draft_work_scope_append', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and save draft description');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/edit');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Draft description saved');
+});
