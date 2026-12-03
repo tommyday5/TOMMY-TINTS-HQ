@@ -1,5 +1,6 @@
 """Typed, owner-confirmed actions. Chat text can propose, never execute."""
 import hashlib
+import json
 import re
 import secrets
 import uuid
@@ -10,7 +11,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
-    review_assistant_draft, workshop_plan_fields, save_workshop_plan)
+    review_assistant_draft, workshop_plan_for_record, save_workshop_plan, PLAN_STAGES)
 from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
     CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
@@ -49,6 +50,11 @@ _PLAN_PATTERN = re.compile(
     r"(?:please\s+)?set\s+draft\s+estimate\s+((?:HQ-)?[0-9a-f]{32}):\s*"
     r"([0-9]{1,5})\s*min(?:utes)?\s*\|\s*£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*materials\s*\|\s*"
     r"£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*/\s*h", re.I)
+_PLAN_STAGE_PATTERN = re.compile(
+    r"(?:please\s+)?set\s+draft\s+estimate\s+((?:HQ-)?[0-9a-f]{32}):\s*"
+    + r"\s*\|\s*".join(key + r"=([0-9]{1,5})" for key in PLAN_STAGES)
+    + r"\s*\|\s*£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*materials\s*\|\s*"
+      r"£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*/\s*h\s*\|\s*nonoverlap", re.I)
 _CREATE_KIND = "create_native_draft"
 _CREATE_COMMAND = re.compile(r"(?:please\s+)?create\s+draft\s+(?:job|quote)\b", re.I)
 _CREATE_PATTERN = re.compile(r"(?:please\s+)?create\s+draft\s+(job|quote)\s+for\s+([^:\n]{1,40}):\s*([^|\n]{1,80})\|\s*(retail|trade|maintenance)\s*\|\s*([^\n]+)", re.I)
@@ -510,7 +516,9 @@ def _plan_display(fields):
         value = fields[key]
         return "Not set" if value is None else _format(Decimal(value) / 100)
     minutes = fields["planned_minutes"]
-    return ("Labour: " + ("Not set" if minutes is None else f"{minutes} minutes")
+    stages = json.loads(fields["planned_stage_json"]) if fields["planned_stage_json"] else {}
+    detail = (" (" + ", ".join(f"{label}: {stages[key]} min" for key, label in PLAN_STAGES.items()) + ")") if stages else ""
+    return ("Labour: " + ("Not set" if minutes is None else f"{minutes} minutes") + detail
             + "; estimated materials: " + money("planned_material_pence")
             + "; labour selling rate/hour: " + money("planned_sale_rate_pence"))
 
@@ -519,16 +527,25 @@ def _propose_plan(message, sid):
     if not _PLAN_COMMAND.match(message):
         return None
     parsed = _PLAN_PATTERN.fullmatch(message)
-    if not parsed:
-        return _preview_reply("Use: Set draft estimate HQ-WORK-ID: 390 min | £54 materials | £70/h. Enter all three owner-estimated values. Nothing changed.")
+    detailed = _PLAN_STAGE_PATTERN.fullmatch(message)
+    if not parsed and not detailed:
+        return _preview_reply("Use: Set draft estimate HQ-WORK-ID: 390 min | £54 materials | £70/h. "
+            "For detailed whole-minute estimates: Set draft estimate HQ-WORK-ID: prep=60 | repair=120 | colour=30 | "
+            "priming=30 | paint=45 | finishing=30 | reassembly=15 | blending=0 | £54 materials | £70/h | nonoverlap. "
+            "Include all stages and only non-overlapping labour and combined materials. Nothing changed.")
     if not storage_ready():
         return _preview_reply("Persistent HQ work storage is unavailable. Nothing changed.")
     try:
-        target, minutes, materials, rate = parsed.groups()
+        if detailed:
+            target, *values, materials, rate = detailed.groups()
+            form = dict(stage_mode="detailed", nonoverlap="yes", planned_material=materials, planned_sale_rate=rate)
+            form.update({"stage_" + key: value for key, value in zip(PLAN_STAGES, values)})
+        else:
+            target, minutes, materials, rate = parsed.groups()
+            form = dict(planned_minutes=minutes, planned_material=materials, planned_sale_rate=rate)
         ident = target.lower().removeprefix("hq-")
         record = _plan_record(ident)
-        form = dict(planned_minutes=minutes, planned_material=materials, planned_sale_rate=rate)
-        fields = workshop_plan_fields(form)
+        fields = workshop_plan_for_record(form, record)
         old = {key: record[key] for key in fields}
         if old == fields:
             return _preview_reply("That estimate is already saved. Nothing changed.")
