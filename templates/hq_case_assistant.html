@@ -38,12 +38,14 @@
 {% if record %}
 <section class="card"><h2>2. Find matching correspondence</h2>
 <p>Looks for the recorded reference in subjects in the connected Tommy Tints business Gmail. It shows a few matching snippets and lets you open one message as plain text. It does not import them or verify the sender. Review the original emails in Gmail. <a href="/hq/gmail-setup">Gmail connection</a></p>
-<form method="post">{{ hidden() }}<button name="action" value="email">Find emails for this reference</button></form>
+{% macro mail_reference() %}<input type="hidden" name="expected_reference" value="{{ record.invoice_ref if kind == 'invoice' else record.reference }}">{% endmacro %}
+<p>Shared or changed references are blocked rather than guessed. Personal and unclassified creditor cases cannot be searched in the business mailbox.</p>
+<form method="post">{{ hidden() }}{{ mail_reference() }}<button name="action" value="email">Find emails for this reference</button></form>
 {% if mails is not none %}
 {% if not mails %}<p>No exact matches in the messages checked. Check Gmail directly before assuming there is no correspondence.</p>{% endif %}
 {% for mail in mails %}<article><h3><a href="{{ mail.url }}" target="_blank" rel="noopener noreferrer">{{ mail.subject }}</a></h3>
 <p>Sender shown: {{ mail.from }} · {{ mail.date }}</p><p>{{ mail.snippet }}</p>
-<form method="post">{{ hidden() }}<input type="hidden" name="message" value="{{ mail.id }}">
+<form method="post">{{ hidden() }}{{ mail_reference() }}<input type="hidden" name="message" value="{{ mail.id }}">
 <button name="action" value="read_email">Review this email in HQ</button></form></article>{% endfor %}
 {% if mail_limited %}<p>Results are limited to five candidate messages. Check for later replies in Gmail.</p>{% endif %}
 {% endif %}
