@@ -296,6 +296,48 @@ class AssistantActionsTests(unittest.TestCase):
             self.assertEqual(after[key], before[key])
         self.assertNotIn("action", self.proposal(command))
 
+    def test_detailed_workshop_plan_persists_and_protects_stage_breakdown(self):
+        ident = self.make_work("quote")
+        before = native_work_record(ident)
+        command = (f"Set draft estimate HQ-{ident}: prep=60 | repair=120 | colour=30 | priming=30 | "
+                   "paint=45 | finishing=30 | reassembly=15 | blending=0 | £54 materials | £70/h | nonoverlap")
+        for bad in (command.replace(" | blending=0", ""), command.replace(" | nonoverlap", ""),
+                    command.replace("paint=45", "paint=0.5")):
+            self.assertNotIn("action", self.proposal(bad))
+        review = self.proposal(command)
+        self.assertIn("330 minutes", review["reply"])
+        self.assertIn("Priming: 30 min", review["reply"])
+        self.assertEqual(native_work_record(ident)["planned_stages"], {})
+        token = review["action"]["token"]
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["planned_minutes"], 330)
+        self.assertEqual(after["planned_stages"]["paint"], 45)
+        self.assertEqual(after["planned_stages"]["blending"], 0)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("price_pence", "deposit_pence", "status", "notes"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotIn("action", self.proposal(command))
+        self.assertNotIn("action", self.proposal(f"Set draft estimate {ident}: 331 min | £54 materials | £70/h"))
+        route = f"/hq/work/{ident}/review"
+        page = self.client.get(route)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Saved detailed labour estimates", page.get_data(as_text=True))
+        # Ordinary aggregate material edits preserve the detailed stage estimates.
+        self.assertEqual(self.client.post(route, data=dict(csrf="csrf", revision=after["revision"],
+            action="plan", planned_minutes="330", planned_material="55", planned_sale_rate="70")).status_code, 303)
+        self.assertEqual(native_work_record(ident)["planned_stages"], after["planned_stages"])
+        # An old confirmation cannot silently replace a newer plan.
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        current = native_work_record(ident)
+        fields = dict(csrf="csrf", revision=current["revision"], action="plan",
+                      planned_minutes="300", planned_material="55", planned_sale_rate="70")
+        self.assertEqual(self.client.post(route, data=fields).status_code, 400)
+        self.assertEqual(self.client.post(route, data=dict(fields, clear_stages="yes")).status_code, 303)
+        self.assertEqual(native_work_record(ident)["planned_stages"], {})
+        self.assertEqual(native_work_record(ident)["planned_minutes"], 300)
+
     def test_workshop_estimate_rejects_stale_approved_and_invalid_inputs(self):
         ident = self.make_work("quote")
         command = f"Set draft estimate {ident}: 390 min | £54 materials | £70/h"

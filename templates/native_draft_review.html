@@ -24,13 +24,25 @@
 <p>Estimated labour: {% if record.planned_minutes is none %}Unknown{% else %}{{ record.planned_minutes // 60 }}h {{ record.planned_minutes % 60 }}m{% endif %}.</p>
 <p>Estimated materials: {% if record.planned_material_pence is none %}Unknown{% else %}£{{ '%d.%02d'|format(record.planned_material_pence//100,record.planned_material_pence%100) }}{% endif %}.</p>
 <p>Planned hourly sale rate: {% if record.planned_sale_rate_pence is none %}Unknown{% else %}£{{ '%d.%02d'|format(record.planned_sale_rate_pence//100,record.planned_sale_rate_pence%100) }}{% endif %} per hour.</p>
+{% if record.planned_stages %}<h3>Saved detailed labour estimates</h3><dl>{% for key,label in plan_stages.items() %}<dt>{{ label }}</dt><dd>{{ record.planned_stages[key] }} min</dd>{% endfor %}</dl>{% endif %}
 {% if not record.is_archived and record.status in ('draft','ready_for_review') and not record.historical_job_ref %}
 <form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ record.revision }}"><input type="hidden" name="action" value="plan">
 <label for="planned_minutes">Estimated total job minutes (e.g. 390 for 6h 30m)</label><input id="planned_minutes" name="planned_minutes" inputmode="numeric" type="number" min="1" max="30000" step="1" value="{{ record.planned_minutes if record.planned_minutes is not none else '' }}">
 <label for="planned_material">Estimated materials (£)</label><input id="planned_material" name="planned_material" inputmode="decimal" maxlength="10" value="{% if record.planned_material_pence is not none %}{{ '%d.%02d'|format(record.planned_material_pence//100,record.planned_material_pence%100) }}{% endif %}">
 <label for="planned_sale_rate">Planned hourly sale rate (£/h)</label><input id="planned_sale_rate" name="planned_sale_rate" inputmode="decimal" maxlength="10" value="{% if record.planned_sale_rate_pence is not none %}{{ '%d.%02d'|format(record.planned_sale_rate_pence//100,record.planned_sale_rate_pence%100) }}{% endif %}">
+{% if record.planned_stages %}<label><input type="checkbox" name="clear_stages" value="yes"> Replace detailed estimates with a total-only plan (previous stages remain in audit history).</label>{% endif %}
 <button>Save workshop plan</button></form>
+{% if record.service == 'Bodywork & Paint' %}
+<details{% if record.planned_stages %} open{% endif %}><summary>Detailed bodywork stage estimates</summary>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ record.revision }}"><input type="hidden" name="action" value="plan"><input type="hidden" name="stage_mode" value="detailed">
+<p>Enter every stage in whole minutes, including 0 if genuinely unnecessary. Total labour is calculated on save.</p>
+{% for key,label in plan_stages.items() %}<label for="stage_{{ key }}">{{ label }} (minutes)</label><input id="stage_{{ key }}" name="stage_{{ key }}" type="number" inputmode="numeric" min="0" max="30000" step="1" required value="{{ record.planned_stages.get(key,'') }}">{% endfor %}
+<label for="stage_material">Total estimated materials including any blend (£)</label><input id="stage_material" name="planned_material" inputmode="decimal" maxlength="10" value="{% if record.planned_material_pence is not none %}{{ '%d.%02d'|format(record.planned_material_pence//100,record.planned_material_pence%100) }}{% endif %}">
+<label for="stage_rate">Planned hourly sale rate (£/h)</label><input id="stage_rate" name="planned_sale_rate" inputmode="decimal" maxlength="10" value="{% if record.planned_sale_rate_pence is not none %}{{ '%d.%02d'|format(record.planned_sale_rate_pence//100,record.planned_sale_rate_pence%100) }}{% endif %}">
+<label><input type="checkbox" name="nonoverlap" value="yes" required> I reviewed these estimates and confirm the stages do not overlap.</label>
+<button>Save detailed workshop plan</button></form></details>{% endif %}
 <p class="notice">Blank means unknown; 0 is an explicit zero amount. The planned minutes are suggested when starting the first timer, not recorded time. This does not change the proposed customer price, internal labour cost, actual materials, invoice or payment.</p>
 {% endif %}</section>
 {% if not record.is_archived and record.status in ('draft','ready_for_review') %}
