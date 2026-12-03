@@ -226,6 +226,31 @@ def _customer_creation_tables(db):
         occurred_at TEXT NOT NULL)""")
 
 
+def _check_customer_collision(db, fields):
+    """Shared contact collision checks; never silently merge existing records."""
+    if fields["email"] and db.execute("""SELECT 1 FROM hq_customers
+        WHERE lower(trim(email))=? LIMIT 1""", (fields["email"],)).fetchone():
+        raise ValueError("Email already exists in HQ. Select the existing customer.")
+    if fields["phone"]:
+        digits = re.sub(r"\D", "", fields["phone"])
+        if any(re.sub(r"\D", "", row[0] or "") == digits for row in db.execute(
+                "SELECT phone FROM hq_customers WHERE phone <> ''")):
+            raise ValueError("Telephone number already exists in HQ. Select the existing customer.")
+    if not fields["email"] and not fields["phone"] and db.execute(
+            "SELECT 1 FROM hq_customers WHERE lower(trim(name))=lower(trim(?))",
+            (fields["name"],)).fetchone():
+        raise ValueError("That name already exists in HQ. Review the existing customer before creating an unidentified duplicate.")
+
+
+def review_standalone_customer(payload):
+    """Validate an owner-entered contact and check duplicates without creating it."""
+    fields, operation_id = _new_customer_fields(payload)
+    with connect() as db:
+        _schema(db)
+        _check_customer_collision(db, fields)
+    return dict(fields, operation_id=operation_id)
+
+
 def create_standalone_customer(payload, owner_identity):
     """Idempotent native contact CREATE. Never creates a job, Sheets link or account."""
     with connect() as db:
@@ -254,18 +279,7 @@ def insert_customer(db, payload, owner_identity):
             raise CustomerCreationConflict(
                 "This form was already used with different details. Open a new form.")
         return prior["customer_id"]
-    if fields["email"] and db.execute("""SELECT 1 FROM hq_customers
-        WHERE lower(trim(email))=? LIMIT 1""", (fields["email"],)).fetchone():
-        raise ValueError("Email already exists in HQ. Select the existing customer.")
-    if fields["phone"]:
-        digits = re.sub(r"\D", "", fields["phone"])
-        if any(re.sub(r"\D", "", row[0] or "") == digits for row in db.execute(
-                "SELECT phone FROM hq_customers WHERE phone <> ''")):
-            raise ValueError("Telephone number already exists in HQ. Select the existing customer.")
-    if not fields["email"] and not fields["phone"] and db.execute(
-            "SELECT 1 FROM hq_customers WHERE lower(trim(name))=lower(trim(?))",
-            (fields["name"],)).fetchone():
-        raise ValueError("That name already exists in HQ. Review the existing customer before creating an unidentified duplicate.")
+    _check_customer_collision(db, fields)
     customer_id = uuid.uuid4().hex
     now = datetime.now(timezone.utc).isoformat()
     db.execute("""INSERT INTO hq_customers
