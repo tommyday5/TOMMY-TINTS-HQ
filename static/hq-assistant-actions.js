@@ -2,7 +2,8 @@
   'use strict';
 
   function show(doc, action, call, onSaved) {
-    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'internal_work_stage'].includes(action?.kind) || typeof action.token !== 'string') return;
+    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'internal_work_stage', 'create_native_draft'].includes(action?.kind) || typeof action.token !== 'string') return;
+    const create = action.kind === 'create_native_draft';
     const work = action.kind === 'draft_work_scope_append';
     const material = action.kind === 'measured_material_usage';
     const timer = action.kind === 'finished_timer_review';
@@ -15,13 +16,13 @@
     const status = doc.createElement('p');
     status.setAttribute('role', 'status');
     for (const button of [approve, dismiss]) button.type = 'button';
-    approve.textContent = stage ? 'Confirm and record work stage' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
+    approve.textContent = create ? 'Confirm and create private draft' : stage ? 'Confirm and record work stage' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
     dismiss.textContent = 'Dismiss';
     dismiss.addEventListener('click', () => card.remove());
     approve.addEventListener('click', async () => {
       if (approve.disabled) return;
       approve.disabled = dismiss.disabled = true;
-      status.textContent = stage ? 'Recording internal work stage…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
+      status.textContent = create ? 'Creating private draft…' : stage ? 'Recording internal work stage…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
       let saved;
       try {
         saved = await call('/api/hq/assistant/actions/confirm', 'POST',
@@ -33,6 +34,12 @@
         return;
       }
       status.textContent = saved.reply;
+      if (create && /^[0-9a-f]{32}$/.test(saved.work_id || '')) {
+        const link = doc.createElement('a');
+        link.href = '/hq/work/' + saved.work_id + '/edit';
+        link.textContent = 'Open created draft';
+        card.append(link);
+      }
       approve.remove();
       dismiss.remove();
       onSaved();

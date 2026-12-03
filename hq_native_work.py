@@ -157,7 +157,52 @@ def _fingerprint(values):
     return hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
 
 
-def create_native_work(payload):
+def _assistant_vehicle_identity(db, vehicle_id):
+    row = db.execute("""SELECT v.id AS vehicle_id,v.customer_id,v.make,v.model,
+        v.model_year,v.registration,c.name AS customer_name
+        FROM hq_vehicles v JOIN hq_customers c ON c.id=v.customer_id
+        WHERE v.id=?""", (vehicle_id,)).fetchone()
+    if row is None:
+        raise ValueError("The existing vehicle could not be found.")
+    return dict(row)
+
+
+def _assistant_duplicate_draft(db, fields):
+    return db.execute("""SELECT 1 FROM hq_work_records w
+        JOIN hq_native_work_details d ON d.work_id=w.id
+        LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+        WHERE w.customer_id=? AND w.vehicle_id=? AND w.kind=? AND w.service=?
+        AND d.customer_tier=? AND lower(trim(w.notes))=lower(trim(?))
+        AND w.status IN ('draft','ready_for_review')
+        AND COALESCE(a.is_archived,0)=0 LIMIT 1""",
+        tuple(fields[k] for k in ("customer_id","vehicle_id","kind","service","customer_tier","notes"))).fetchone()
+
+
+def review_assistant_draft(target, payload):
+    """Resolve a unique existing vehicle and prepare a bounded native draft."""
+    with connect() as db:
+        _schema(db)
+        _tables(db)
+        reg = None
+        if HEX_ID.fullmatch(target.lower()):
+            vehicle_id = target.lower()
+        else:
+            reg = target.upper().replace(" ", "")
+            if not re.fullmatch(r"[A-Z0-9]{2,20}", reg):
+                raise ValueError("Use the exact vehicle ID or registration.")
+            matches = db.execute("""SELECT id FROM hq_vehicles
+                WHERE upper(replace(registration,' ',''))=? LIMIT 2""", (reg,)).fetchall()
+            if len(matches) != 1:
+                raise ValueError("No unique existing vehicle matches. Use its exact vehicle ID.")
+            vehicle_id = matches[0]["id"]
+        identity = _assistant_vehicle_identity(db, vehicle_id)
+        fields = _create_fields(dict(payload, customer_id=identity["customer_id"], vehicle_id=vehicle_id))
+        if _assistant_duplicate_draft(db, fields):
+            raise ValueError("A matching active draft already exists. Open Jobs to review it.")
+        return fields, identity, dict(fingerprint=_fingerprint(identity), registration=reg)
+
+
+def create_native_work(payload, *, assistant_vehicle_review=None):
     """Atomic owner-requested CREATE: new/existing customer, vehicle, quote/job.
 
     Same operation and payload returns one ID, conflicting replay fails closed.
@@ -179,6 +224,23 @@ def create_native_work(payload):
             return prior["work_id"]
         customer_id = fields["customer_id"]
         vehicle_id = fields["vehicle_id"]
+        if assistant_vehicle_review is not None:
+            # Recheck the reviewed identity and duplicate guard under the same
+            # write lock as creation; never create a customer or vehicle here.
+            if not customer_id or not vehicle_id:
+                raise ValueError("Assistant draft requires an existing customer and vehicle.")
+            identity = _assistant_vehicle_identity(db, vehicle_id)
+            if (identity["customer_id"] != customer_id or
+                    not hmac.compare_digest(_fingerprint(identity), assistant_vehicle_review["fingerprint"])):
+                raise StaleWorkRecordError("Vehicle or customer changed since review.")
+            reg = assistant_vehicle_review["registration"]
+            if reg is not None:
+                matches = db.execute("""SELECT id FROM hq_vehicles
+                    WHERE upper(replace(registration,' ',''))=? LIMIT 2""", (reg,)).fetchall()
+                if len(matches) != 1 or matches[0]["id"] != vehicle_id:
+                    raise StaleWorkRecordError("Registration no longer identifies one vehicle.")
+            if _assistant_duplicate_draft(db, fields):
+                raise StaleWorkRecordError("A matching active draft now exists.")
         now = _now()
         if customer_id:
             if db.execute("SELECT 1 FROM hq_customers WHERE id=?", (customer_id,)).fetchone() is None:

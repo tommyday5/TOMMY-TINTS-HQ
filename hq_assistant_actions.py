@@ -9,7 +9,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from contextlib import closing
 from customer_request_store import connect, storage_ready
-from hq_native_work import native_work_record, update_native_work, _tables
+from hq_native_work import native_work_record, update_native_work, _tables, create_native_work, review_assistant_draft
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
@@ -22,6 +22,9 @@ _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
+_CREATE_KIND = "create_native_draft"
+_CREATE_COMMAND = re.compile(r"(?:please\s+)?create\s+draft\s+(?:job|quote)\b", re.I)
+_CREATE_PATTERN = re.compile(r"(?:please\s+)?create\s+draft\s+(job|quote)\s+for\s+([^:\n]{1,40}):\s*([^|\n]{1,80})\|\s*(retail|trade|maintenance)\s*\|\s*([^\n]+)", re.I)
 _STAGE_COMMAND = re.compile(r"(?:please\s+)?record\s+work\s+stage\b", re.I)
 _STAGE_PATTERN = re.compile(r"(?:please\s+)?record\s+work\s+stage\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _TIMER_COMMAND = re.compile(r"(?:please\s+)?review\s+finished\s+timer\b", re.I)
@@ -318,11 +321,59 @@ def _apply_stage(review, actor):
                 actions_executed=1, action=_STAGE_KIND)
 
 
+def _propose_create(message, sid):
+    if not _CREATE_COMMAND.match(message):
+        return None
+    parsed = _CREATE_PATTERN.fullmatch(message)
+    if not parsed or len(message) > 350:
+        return _preview_reply("Use: Create draft job for REGISTRATION: EXACT SERVICE | trade | work description. Nothing changed.")
+    if not storage_ready():
+        return _preview_reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        kind, target, service, tier, notes = parsed.groups()
+        notes = notes.strip()
+        if not notes or any(ord(c) < 32 for c in notes):
+            raise ValueError("Enter a non-empty work description.")
+        form, identity, reviewed = review_assistant_draft(target.strip(), dict(
+            operation_id=uuid.uuid4().hex, kind=kind.lower(), service=service.strip(),
+            customer_tier=tier.lower(), notes=notes))
+        token = _signer().dumps(dict(kind=_CREATE_KIND, audience=_audience(sid),
+            form=form, reviewed=reviewed))
+        if len(token) > 3800:
+            raise ValueError("This review is too large. Use the native new-work form.")
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc) + " Nothing changed.")
+    return _preview_reply(
+        f'New private {form["kind"]} draft for {identity["customer_name"]} · '
+        f'{identity["make"]} {identity["model"]} {identity["registration"]}\n'
+        f'Existing vehicle: {identity["vehicle_id"]}\nService: {form["service"]}\n'
+        f'Tier: {form["customer_tier"]}\nDescription: {form["notes"]}\n'
+        'Confirm to create one unpriced draft using this existing customer and vehicle. '
+        'No new contact, booking, price, customer notification or payment.',
+        dict(kind=_CREATE_KIND, token=token))
+
+
+def _apply_create(review):
+    form = review["form"]
+    ident = create_native_work(form, assistant_vehicle_review=review["reviewed"])
+    record = native_work_record(ident)
+    if (record["status"] != "draft" or record["is_archived"] or record.get("historical_job_ref")
+            or record["price_pence"] is not None
+            or any(record[key] != form[key] for key in (
+                "kind", "customer_id", "vehicle_id", "service", "customer_tier", "notes"))):
+        raise StaleWorkRecordError("The created draft has changed. Open Jobs to review it.")
+    return dict(reply=f'Private {form["kind"]} draft HQ-{ident} saved. No price, booking or payment.',
+                actions_executed=1, action=_CREATE_KIND, work_id=ident)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    create = _propose_create(raw, sid)
+    if create is not None:
+        return create
     work = _propose_work(raw, sid)
     if work is not None:
         return work
@@ -393,9 +444,11 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
+    if review["kind"] == _CREATE_KIND:
+        return _apply_create(review)
     if review["kind"] == _WORK_KIND:
         return _apply_work(review)
     if review["kind"] == _MATERIAL_KIND:
