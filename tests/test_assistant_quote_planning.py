@@ -40,6 +40,29 @@ class AssistantQuotePlanningTests(unittest.TestCase):
                         "refinish: 0\nmaterials: 0\nconsumables: 0")
         self.assertIn("£85.00", result["reply"])
 
+    def test_detailed_stages_match_aggregate_and_preserve_optional_blending(self):
+        detailed = BRIEF.replace("refinish: 2 h", "priming: 0.5 h; paint: 0.75 h; finishing: 0.5 h; reassembly: 0.25 h")
+        reply = answer(detailed + "; offer: £350; blending: 1.5 h; blend materials: £12; blend consumables: £3")
+        for expected in ("5.5 h", "£420.00", "£70.00 below", "£540.00", "£120.00 extra",
+                         "Priming and primer preparation 0.5 h", "Reassembly and final checks 0.25 h",
+                         "Nothing saved"):
+            self.assertIn(expected, reply["reply"])
+        self.assertEqual(reply["actions_executed"], 0)
+        self.assertTrue(reply["approval_required"])
+
+    def test_detailed_stages_require_complete_explicit_non_overlapping_inputs(self):
+        partial = BRIEF.replace("refinish: 2 h", "priming: 0.5 h")
+        reply = answer(partial)["reply"]
+        self.assertIn("paint application, finishing, reassembly", reply)
+        self.assertNotIn("cost-based target £", reply)
+        for suffix in ("; paint: 1", "; priming: 0", "; reassembly: 0"):
+            reply = answer(BRIEF + suffix)["reply"]
+            self.assertIn("Do not combine aggregate refinish", reply)
+            self.assertNotIn("cost-based target £", reply)
+        detailed = BRIEF.replace("refinish: 2 h", "priming: 0; paint: 2; finishing: 0; reassembly: 0")
+        self.assertIn("£420.00", answer(detailed)["reply"])
+        self.assertNotIn("cost-based target £", answer(detailed + "; polishing: 1")["reply"])
+
     def test_open_ended_quote_discussion_preserves_model_path(self):
         self.assertIsNone(answer("Can you help me price a replacement door and explain where to start?"))
 

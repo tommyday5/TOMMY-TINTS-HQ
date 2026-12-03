@@ -8,18 +8,28 @@ from quote_engine import calculate_quote
 
 _COMMAND = re.compile(r"^\s*(?:hq\s+)?(?:(?:compare|plan|review)\s+(?:a\s+|this\s+|my\s+)?(?:bodywork\s+)?quote|quote\s+(?:brief|comparison))(?=\s*[:;\n]|\s*$)\s*[:;]?", re.I)
 _CONTINUE = re.compile(r"^\s*(?:hq\s+)?continue\s+(?:this\s+|my\s+)?quote(?=\s*[:;\n]|\s*$)\s*[:;]?", re.I)
-_LABELS = {
+_COMMON_LABELS = {
     "prep": "Prep and strip-down",
     "body-line repair": "Body-line repair",
     "colour matching": "Colour matching and spray-out",
-    "refinish": "Panel refinishing and finishing",
-    "blending": "Adjacent-panel blending",
 }
+_DETAIL_LABELS = {
+    "priming": "Priming and primer preparation",
+    "paint application": "Paint and clearcoat application",
+    "finishing": "Refinishing and polishing",
+    "reassembly": "Reassembly and final checks",
+}
+_LABELS = {**_COMMON_LABELS, "refinish": "Panel refinishing and finishing",
+           **_DETAIL_LABELS, "blending": "Adjacent-panel blending"}
 _ALIASES = {
     "prep": "prep", "preparation": "prep",
     "body line repair": "body-line repair", "body-line repair": "body-line repair", "repair": "body-line repair",
     "colour matching": "colour matching", "color matching": "colour matching", "spray-out": "colour matching",
     "repaint": "refinish", "refinish": "refinish", "panel refinishing": "refinish",
+    "prime": "priming", "priming": "priming",
+    "paint": "paint application", "paint application": "paint application",
+    "finish": "finishing", "finishing": "finishing", "polishing": "finishing",
+    "reassembly": "reassembly", "reassemble": "reassembly",
     "blend": "blending", "blending": "blending", "adjacent-panel blending": "blending",
     "materials": "materials", "consumables": "consumables",
     "blend materials": "blend materials", "blend consumables": "blend consumables",
@@ -128,8 +138,13 @@ def quote_reply(message, read_history=None):
                 continue
         fields[key] = value
 
-    missing = [key for key in ("tier", "prep", "body-line repair", "colour matching", "refinish",
-                              "materials", "consumables") if key not in fields]
+    detailed = any(key in fields for key in _DETAIL_LABELS)
+    if detailed and "refinish" in fields:
+        return _reply("Do not combine aggregate refinish time with detailed stages; this could double-count labour. "
+                      "Start a fresh Plan quote: with either refinish or all four detailed stages "
+                      "(priming, paint application, finishing, reassembly). Nothing saved or sent.")
+    base_keys = [*_COMMON_LABELS, *(_DETAIL_LABELS if detailed else ("refinish",))]
+    missing = [key for key in ("tier", *base_keys, "materials", "consumables") if key not in fields]
     if fields.get("blending", 0) > 0:
         missing += [key for key in ("blend materials", "blend consumables") if key not in fields]
     elif any(fields.get(key, 0) > 0 for key in ("blend materials", "blend consumables")):
@@ -142,12 +157,15 @@ def quote_reply(message, read_history=None):
             lines.append("Still needed: " + ", ".join(missing) + ".")
         lines.append("Use one labelled item per line or semicolons. Enter 0 only if that cost or stage is genuinely not needed. "
                      "Example format: Plan quote: trade; prep: … h; repair: … h; colour matching: … h; refinish: … h; materials: £…; consumables: £…")
+        if detailed:
+            lines.append("Detailed stages replace aggregate refinish: priming, paint application, finishing and reassembly. "
+                         "Enter each separately, without overlapping prep, repair or colour matching.")
         if fields.get("blending", 0) > 0 or "blending" in message.casefold():
             lines.append("For a blend option add: blending: … h; blend materials: £…; blend consumables: £…")
         lines.append("Reply “Continue quote:” with just the missing or corrected fields. Nothing saved, approved or sent.")
         return _reply("\n".join(lines))
 
-    base_hours = sum(fields[key] for key in _LABELS if key != "blending")
+    base_hours = sum(fields[key] for key in base_keys)
     if base_hours <= 0:
         return _reply("Enter positive time for at least one panel repair or refinishing stage. Nothing saved or sent.")
     base = calculate_quote({"tier": fields["tier"], "hours": base_hours, "materials": fields["materials"],
@@ -159,9 +177,11 @@ def quote_reply(message, read_history=None):
     lines = ["Draft pricing comparison • owner-entered job inputs only",
              f"Scope: {fields['scope']}." if fields.get("scope") else "Confirm the panel and repair extent before pricing.",
              f"Using the HQ {fields['tier']} guideline of {money(base['labour_rate'])}/hour. Check your current Cost Library rate.",
-             "Panel only: " + ", ".join(f"{_LABELS[key]} {hours(fields[key])}" for key in _LABELS if key != "blending") + ".",
+             "Panel only: " + ", ".join(f"{_LABELS[key]} {hours(fields[key])}" for key in base_keys) + ".",
              f"Panel-only labour {hours(base_hours)}; materials and consumables {money(fields['materials'] + fields['consumables'])}; "
              f"internal cost-based target {money(base['cost_based_target'])}."]
+    if detailed:
+        lines.append("Detailed stages replace aggregate refinish; confirm all stage times are non-overlapping estimates, not measured labour.")
     if fields.get("offer") is not None:
         difference = Decimal(base["difference_to_target"])
         relation = "matches" if not difference else f"is {money(abs(difference))} {'below' if difference < 0 else 'above'}"
