@@ -9,6 +9,7 @@ from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 
 from app import app
 from hq_assistant_actions import _signer
+from hq_native_work import create_native_work, native_work_record, update_native_work
 from assistant_memory import history
 from customer_request_store import connect
 from hq_auth import issue_session
@@ -118,6 +119,64 @@ class AssistantActionsTests(unittest.TestCase):
             expired = old.dumps(current.loads(token))
         self.assertEqual(self.confirm_review(expired).status_code, 400)
         self.assertEqual(self.price(), ("100.00", 1))
+
+    def make_work(self, kind="job", **overrides):
+        values = dict(kind=kind, operation_id=uuid.uuid4().hex, service="Bodywork & Paint",
+                      customer_tier="trade", customer_name="Synthetic garage",
+                      email="draft-" + uuid.uuid4().hex + "@example.invalid", phone="",
+                      make="Kia", model="Synthetic", registration="ZZ00ZZZ", notes="Repair bumper")
+        values.update(overrides)
+        with app.app_context():
+            return create_native_work(values)
+
+    def test_review_exact_draft_description_confirm_and_replay(self):
+        ident = self.make_work()
+        before = native_work_record(ident)
+        review = self.proposal("Add to draft job ZZ00 ZZZ: Repair rear quarter")
+        self.assertEqual(review["action"]["work_id"], ident)
+        self.assertIn("Synthetic garage", review["reply"])
+        self.assertIn("Repair bumper\nRepair rear quarter", review["reply"])
+        self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = review["action"]["token"]
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["notes"], "Repair bumper\nRepair rear quarter")
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("price_pence", "status", "customer_id", "vehicle_id", "service", "preferred_date", "preferred_time"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotIn("action", self.proposal("Add to draft job ZZ00ZZZ: Repair rear quarter"))
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_native_work_events WHERE work_id=? AND action='details_edited'", (ident,)).fetchone()[0], 1)
+
+    def test_ambiguous_registration_exact_id_and_stale_draft_review(self):
+        first = self.make_work()
+        second = self.make_work()
+        ambiguous = self.proposal("Add to draft job ZZ00ZZZ: Blend wing")
+        self.assertNotIn("action", ambiguous)
+        self.assertIn("No unique", ambiguous["reply"])
+        review = self.proposal(f"Add to draft job HQ-{first}: Blend wing")
+        token = review["action"]["token"]
+        current = native_work_record(first)
+        fields = {key: current[key] for key in ("service", "customer_tier", "preferred_date", "preferred_time")}
+        update_native_work(first, dict(fields, notes="Different scope"), current["revision"])
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(native_work_record(first)["notes"], "Different scope")
+        self.assertEqual(native_work_record(second)["notes"], "Repair bumper")
+        self.assertNotIn("action", self.proposal(f"Add to draft quote HQ-{first}: Wrong kind"))
+        self.assertNotIn("action", self.proposal("Add to draft job " + "0" * 32 + ": Not found"))
+
+    def test_quote_review_cannot_cross_session_or_edit_approved_record(self):
+        ident = self.make_work("quote")
+        review = self.proposal(f"Add to draft quote {ident}: Check blend")
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='approved',revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
 
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")

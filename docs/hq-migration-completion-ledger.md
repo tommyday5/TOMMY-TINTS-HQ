@@ -3727,3 +3727,8 @@ New independent slice addresses exact-reference lookup ambiguity: a selected cre
 ### 3 December 2026 — verified assistant action release
 
 #477 exact head 5c22a8a28b51a44d5b3b752e3d522fa4ee01dc80 passed full [CI 46993610734](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/46993610734), including integration and browser checks; merged b21b0c78ef31cc237a7b74554764d48920a20745 and Railway c1c432ab-dbbb-4cf0-9173-b47234f29262 SUCCESS 2 December 23:21:34 UTC. Existing /data 1024 MB volume retained, 48 workbook tabs read-only metadata verified. Owner can review a uniquely matched saved kit price and confirm in assistant; no historical cost changes. Device acceptance unverified. #476 prior exact-head CI 46991346727 passed; refresh against main before merge. No data changes, no import or cutover authorised.
+
+
+### 3 December 2026 — assistant draft action checkpoint
+
+#476 refreshed head ffb642d16bccd1dfbff7132862db8c1dd2fd139a passed [CI 47000408519](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47000408519) including integration and browser checks; merged 6e7faf1bed73ffcc552bcf5ff3b5acbb27d8093c. Railway 6576c326-861d-42b0-bad8-4bee5024a294 initially BUILDING; independently verify deploy. New assistant action is deliberately bounded to appending scope on an exact matched native job/quote draft with explicit review and existing native revision/audit controls. Synthetic owner HTTP/browser regressions added; exact-head CI and deployment pending. No real job, quote, mail, workbook or financial writes. Device and customer Bookings acceptance, historical migration and reconciliation, independent recovery and remaining finance/residential gaps unchanged.
