@@ -52,7 +52,24 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
   {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the saved customer rate of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
 {% endif %}
 {% if actual.recorded_contribution_pence is not none %}<p>Approved price less recorded labour, materials and expenses <strong>{{ money(actual.recorded_contribution_pence) }}{% if actual.recorded_margin_percent is not none %} ({{ actual.recorded_margin_percent }}% of price){% endif %}</strong>. This comparison covers entered costs only.</p>
+{% elif actual.known_cost_shortfall_pence is not none %}<p class="notice">Recorded costs already exceed the approved price by <strong>{{ money(actual.known_cost_shortfall_pence) }}</strong>. Some costs are still unconfirmed. This is not a final loss or a new customer price.</p>
 {% elif work.labour_entry_count or work.material_entry_count or work.expense_entry_count %}<p>The price comparison needs an approved price and costed entries for labour, materials and expenses, with any historical baseline reviewed separately.</p>{% endif %}
+{% if work.kind == 'job' and (actual.expected_minutes is none or actual.sale_rate_pence is none or not work.expense_entry_count or work.expense_unknown_count) %}
+<div class="no-print">
+<h3>What still needs checking</h3>
+<ul>
+{% if actual.expected_minutes is none %}
+<li>No expected time saved. Saved actual time is still counted. {% if work.status in ('draft','ready_for_review') and not work.is_archived %}<a href="/hq/work/{{ work.id }}/review">Review workshop estimate</a>{% elif actual.can_edit_time %}<a href="/hq/work/{{ work.id }}/time#serverTimer">Open job timer</a>{% endif %}</li>
+{% endif %}
+{% if actual.sale_rate_pence is none %}
+<li>No customer hourly rate saved. This is separate from internal labour cost. <a href="/hq/work/{{ work.id }}/labour-breakdown">{{ 'Review customer hourly rate' if work.status in ('draft','ready_for_review','approved','in_progress') and not work.is_archived else 'View labour breakdown' }}</a></li>
+{% endif %}
+{% if not work.expense_entry_count or work.expense_unknown_count %}
+<li>{{ 'Additional expenses not recorded; not assumed to be £0.' if not work.expense_entry_count else 'Some recorded expenses still need an amount.' }} <a href="{{ url_for('.edit_work_expenses', work_id=work.id) }}">{{ 'Review expenses' if not work.is_archived and work.status in ('approved','in_progress') else 'View expenses' }}</a></li>
+{% endif %}
+</ul>
+</div>
+{% endif %}
 </section>
 <section class="panel"><h2>Job details</h2>
 <p>{{ work.kind|capitalize }} · {{ work.status.replace('_',' ') }} · HQ revision {{ work.revision }}<br>HQ work reference <code>{{ work.id }}</code></p>
@@ -85,7 +102,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <dt>Recorded customer price ({{ 'approved' if work.approved_sale_price is not none else 'not approved' }})</dt><dd>{{ amount(x.recorded_price_pence) }}</dd>
 <dt>Calculated value minus recorded price</dt><dd>{{ amount(x.difference_pence) }}</dd>
 <dt>Recorded price less recorded direct materials</dt><dd>{{ amount(x.contribution_pence) }}</dd>
-<dt>Effective hourly contribution on those recorded inputs</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
+<dt>Approved or proposed price less materials, per saved hour (before labour and expenses)</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
 </dl>
 <p class="notice">Not final profit, cash received or an invoice. Direct usage entries are not proof of full material or consumable coverage; internal labour, VAT, overhead and other expenses are excluded. Historical baselines and unsaved timer time are excluded. Unknown amounts remain unknown. Review before any separate customer disclosure.</p>
 <p class="no-print"><a href="/hq/work/{{ work.id }}/labour-breakdown">Review or save customer hourly rate</a> · <a href="/hq/work/{{ work.id }}/time">Correct actual labour</a> · <a href="/hq/work/{{ work.id }}/materials">Correct actual materials</a></p>
