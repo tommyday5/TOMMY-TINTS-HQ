@@ -453,7 +453,7 @@ def create_standalone_vehicle(customer_id, payload, owner_identity, *, assistant
             (id,customer_id,make,model,model_year,registration,created_at)
             VALUES (?,?,?,?,?,?,?)""",
             (vehicle_id, customer_id, fields["make"], fields["model"],
-             fields["model_year"], registration, now))
+             fields["model_year"], fields["registration"], now))
         db.execute("""INSERT INTO hq_standalone_vehicle_creations
             (operation_id,vehicle_id,customer_id,payload_fingerprint,actor_fingerprint,created_at)
             VALUES (?,?,?,?,?,?)""",
