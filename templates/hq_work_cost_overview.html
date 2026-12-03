@@ -55,7 +55,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 {% if actual.missing_rate_count %}<p>{{ actual.missing_rate_count }} saved {{ 'entry needs' if actual.missing_rate_count == 1 else 'entries need' }} an internal hourly rate.{% if actual.known_labour_cost_pence is not none %} Entries with rates total {{ money(actual.known_labour_cost_pence) }}.{% endif %} <a class="no-print" href="/hq/work/{{ work.id }}/time?rates=missing#saved-time-entries">{{ 'Add missing rates' if actual.can_edit_time else 'View saved time entries' }}</a></p>{% endif %}
 {% if actual.variance_minutes and actual.variance_minutes > 0 %}
   {% if actual.overrun_labour_cost_pence is not none %}<p>Extra time at the recorded internal rate of {{ money(actual.internal_rate_pence) }}/h is valued at <strong>{{ money(actual.overrun_labour_cost_pence) }}</strong>.</p>{% endif %}
-  {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the saved customer rate of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
+  {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the {{ 'standard Trade rate' if actual.sale_rate_source == 'trade_default' else 'saved customer rate' }} of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
 {% endif %}
 {% if actual.recorded_contribution_pence is not none %}<p>Approved price less recorded labour, materials and expenses <strong>{{ money(actual.recorded_contribution_pence) }}{% if actual.recorded_margin_percent is not none %} ({{ actual.recorded_margin_percent }}% of price){% endif %}</strong>. This comparison covers entered costs only.</p>
 {% elif actual.known_cost_shortfall_pence is not none %}<p class="notice">Recorded costs already exceed the approved price by <strong>{{ money(actual.known_cost_shortfall_pence) }}</strong>. Some costs are still unconfirmed. This is not a final loss or a new customer price.</p>
@@ -101,7 +101,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <p>Native equivalent of the workbook calculation, using saved active labour and recorded material / consumable usage only. The customer rate is separate from your internal labour rate.</p>
 <dl>
 <dt>Saved active labour</dt><dd>{{ x.minutes if x.minutes is not none else 'Not recorded' }}{% if x.minutes is not none %} minutes{% endif %}</dd>
-<dt>Saved customer rate per hour</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
+<dt>{{ 'Standard Trade rate per hour' if x.sale_rate_source == 'trade_default' else 'Saved customer rate per hour' }}</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
 <dt>Labour charge-out value</dt><dd>{{ amount(x.labour_value_pence) }}</dd>
 <dt>Recorded materials / consumables combined</dt><dd>{{ amount(x.recorded_direct_pence) }}</dd>
 <dt>Calculated recorded work value</dt><dd><strong>{{ amount(x.calculated_value_pence) }}</strong></dd>
@@ -110,6 +110,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <dt>Recorded price less recorded direct materials</dt><dd>{{ amount(x.contribution_pence) }}</dd>
 <dt>Approved or proposed price less materials, per saved hour (before labour and expenses)</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
 </dl>
+{% if x.sale_rate_source == 'trade_default' %}<p class="hint">This job is booked as Trade, so HQ uses the standard Trade rate for this valuation. It is not a saved job-specific rate or a change to the agreed price.</p>{% endif %}
 <p class="notice">Not final profit, cash received or an invoice. Direct usage entries are not proof of full material or consumable coverage; internal labour, VAT, overhead and other expenses are excluded. Historical baselines and unsaved timer time are excluded. Unknown amounts remain unknown. Review before any separate customer disclosure.</p>
 <p class="no-print"><a href="/hq/work/{{ work.id }}/labour-breakdown">Review or save customer hourly rate</a> · <a href="/hq/work/{{ work.id }}/time">Correct actual labour</a> · <a href="/hq/work/{{ work.id }}/materials">Correct actual materials</a></p>
 </section>{% endif %}

@@ -80,14 +80,18 @@ def render(work):
                        _money(actual["known_cost_shortfall_pence"]) + ". This is not a final loss calculation.", "body"))
     if work["kind"] == "job":
         customer = work["customer_cost_explanation"]
+        trade_default = customer.get("sale_rate_source") == "trade_default"
+        rate_label = "Standard Trade rate per hour" if trade_default else "Saved customer hourly rate"
         story.extend([Spacer(1, 9), p("Charge-out comparison · private review", "subheading"),
                       amounts([
-                          ("Saved customer hourly rate", _money(customer["sale_rate_pence"])),
+                          (rate_label, _money(customer["sale_rate_pence"])),
                           ("Labour charge-out value", _money(customer["labour_value_pence"])),
                           ("Calculated recorded work value", _money(customer["calculated_value_pence"])),
                           ("Calculated value minus recorded price", _money(customer["difference_pence"])),
                       ]),
                       p("The customer sale rate is separate from internal labour cost. This calculation is not a customer quote.", "muted")])
+        if trade_default:
+            story.append(p("Standard Trade valuation only. No job-specific rate or agreed price was changed.", "muted"))
     if work.get("historical_cost_baseline"):
         story.append(p("Separate historical aggregate evidence is available on the HQ review. It is not added to this PDF's detailed allocations.", "muted"))
     return build_pdf("Private cost review", story)

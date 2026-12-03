@@ -13,6 +13,7 @@ from hq_core_records import _schema
 from hq_work_time import _tables as _time_tables, can_edit_time
 from hq_work_materials import _tables as _material_tables
 from hq_work_expenses import _tables as _expense_tables
+from quote_engine import RATES
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _APPROVED = frozenset(("approved", "in_progress", "completed"))
@@ -96,12 +97,30 @@ def _actual_time_costs(db, work):
         "overrun_labour_cost_pence": (over * rate + 30) // 60 if over is not None and rate is not None else None,
         "overrun_sale_value_pence": (over * sale_rate + 30) // 60 if over is not None and sale_rate is not None else None,
         "labour_sale_value_pence": value["labour_value_pence"], "sale_rate_pence": sale_rate,
+        "sale_rate_source": value["sale_rate_source"],
         "recorded_cost_pence": recorded, "known_cost_pence": known_cost,
         "known_cost_shortfall_pence": known_cost_shortfall,
         "approved_price_pence": price, "recorded_contribution_pence": difference,
         "recorded_margin_percent": margin,
         "open_timer_state": timer["state"] if timer and timer["state"] != "saved" else None,
     }
+
+
+def _customer_sale_rate(db, work, plan):
+    """Use an explicit job rate first, otherwise a trade-only valuation default."""
+    saved = plan["planned_sale_rate_pence"] if plan is not None else None
+    if saved is not None:  # An intentionally free hourly charge is an override.
+        return saved, "saved_job"
+    if work["kind"] == "job" and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_native_work_details'").fetchone():
+        tier = db.execute("SELECT customer_tier FROM hq_native_work_details WHERE work_id=?",
+                          (work["id"],)).fetchone()
+        # Use the booked work record, not a customer's name, current account
+        # type, a default Retail view, or unaudited legacy booking notes.
+        if tier is not None and tier["customer_tier"] == "trade":
+            rate = (RATES["trade"] * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            return int(rate), "trade_default"
+    return None, None
 
 
 def cost_overview_in_snapshot(db, work_id):
@@ -229,7 +248,7 @@ def cost_overview_in_snapshot(db, work_id):
     # Customer Cost Explanation B13, B16 and B18:B20: the charge-out
     # value is not an internal cost. Use native active ledgers only and
     # never silently combine a historical baseline or expense allocation.
-    rate = plan["planned_sale_rate_pence"] if plan is not None else None
+    rate, rate_source = _customer_sale_rate(db, work, plan)
     minutes = time["minutes"] if labour_count else None
     direct = work_data["material_recorded_total_pence"]
     price = work["price_pence"]
@@ -244,7 +263,7 @@ def cost_overview_in_snapshot(db, work_id):
     contribution = price - direct if price is not None and direct is not None else None
     hourly = rounded_ratio(contribution * 60, minutes) if contribution is not None and minutes else None
     work_data["customer_cost_explanation"] = dict(
-        minutes=minutes, sale_rate_pence=rate, labour_value_pence=labour_value,
+        minutes=minutes, sale_rate_pence=rate, sale_rate_source=rate_source, labour_value_pence=labour_value,
         recorded_direct_pence=direct, calculated_value_pence=value,
         difference_pence=difference, recorded_price_pence=price,
         contribution_pence=contribution, hourly_contribution_pence=hourly,
