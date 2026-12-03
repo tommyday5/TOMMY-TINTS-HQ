@@ -1,7 +1,7 @@
 import os,tempfile,unittest,uuid
 from unittest.mock import patch
 from app import app
-from hq_job_price_room import calculate
+from hq_job_price_room import calculate, calculate_for_work
 from hq_core_records import create_test_job
 from hq_auth import issue_session
 from hq_auth_store import auth_db
@@ -13,6 +13,14 @@ class PriceRoomTests(unittest.TestCase):
  def test_no_double_count_and_floor(self):
   r=calculate(self.data());self.assertEqual(r['floor'],509);self.assertEqual(r['room'],41)
   r=calculate(self.data(debt='1500',growth='1000'));self.assertEqual(r['floor'],613);self.assertEqual(r['shortfall'],63)
+ def test_known_job_costs_and_time_are_lower_bounds_not_profit_proof(self):
+  cost=dict(labour_minutes=390,material_known_pence=5400,expense_known_pence=1500,partial_known_three_ledger_pence=30000)
+  self.assertEqual(calculate_for_work(self.data(other='15'),cost)['floor'],524)
+  for changes in ({'hours':'6'},{'materials':'53.99'},{'other':'14.99'}):
+   with self.assertRaises(ValueError):calculate_for_work(self.data(**(dict(other='15') | changes)),cost)
+  with self.assertRaises(ValueError):calculate_for_work(self.data(other='15'),dict(cost,partial_known_three_ledger_pence=60000))
+  missing=dict(labour_minutes=0,material_known_pence=None,expense_known_pence=None,partial_known_three_ledger_pence=None)
+  self.assertEqual(calculate_for_work(self.data(),missing)['floor'],509)
  def test_invalid_missing_and_capacity(self):
   for kw in ({'other':''},{'capacity':'0'},{'hours':'0'},{'offer':'NaN'},{'materials':'-1'}):
    with self.assertRaises(ValueError):calculate(self.data(**kw))
