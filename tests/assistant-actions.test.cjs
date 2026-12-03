@@ -148,3 +148,20 @@ test('workshop estimate requires confirmation and links to exact native price re
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Draft workshop estimate saved');
 });
+
+
+test('customer creation confirms once and links only the returned canonical customer', async () => {
+  const {doc} = setup();
+  const customerId = 'a'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'create_native_contact', token:'review'}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Private customer saved', action:'create_native_contact', actions_executed:1, customer_id:customerId};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and create private customer');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[3].href, '/hq/customers/' + customerId);
+});
