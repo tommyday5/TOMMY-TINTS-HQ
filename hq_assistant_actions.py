@@ -4,17 +4,24 @@ import re
 import secrets
 import uuid
 from decimal import Decimal
-from flask import current_app
+from flask import current_app, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import native_work_record, update_native_work, _tables
 from hq_core_records import _schema, StaleWorkRecordError
-from hq_material_usage_calculator import number, quote_kits, save_product
+from hq_material_usage_calculator import (number, quote_kits, save_product,
+    tables as material_tables, preview as preview_material, post_preview as post_material)
 
 _KIND = "clearcoat_kit_price"
 _WORK_KIND = "draft_work_scope_append"
+_MATERIAL_KIND = "measured_material_usage"
+_MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
+_MATERIAL_PATTERN = re.compile(
+    r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
+    r"([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*(ml|g|each|m|sqm)\s+of\s+([^\n:]{1,100})",
+    re.I)
 _WORK_COMMAND = re.compile(r"(?:please\s+)?add\s+to\s+draft\s+(job|quote)\b", re.I)
 _WORK_PATTERN = re.compile(r"(?:please\s+)?add\s+to\s+draft\s+(job|quote)\s+([^:\n]{1,40}):\s*(.+)", re.I | re.S)
 _AMOUNT = r"(?P<price>[0-9]{1,9}(?:\.[0-9]{1,2})?)"
@@ -137,6 +144,88 @@ def _apply_work(review):
                 actions_executed=1, action=_WORK_KIND)
 
 
+def _material_record(ident):
+    try:
+        record = native_work_record(ident)
+    except LookupError:
+        raise ValueError("No matching native job. Open Jobs and check its exact HQ work ID.") from None
+    if (record["kind"] != "job" or record["is_archived"] or record.get("historical_job_ref")
+            or record["status"] not in ("approved", "in_progress")):
+        raise ValueError("Use an active, non-historical native job that is approved or in progress.")
+    return record
+
+
+def _propose_material(message, sid):
+    if not _MATERIAL_COMMAND.match(message):
+        return None
+    parsed = _MATERIAL_PATTERN.fullmatch(message)
+    if not parsed or len(message) > 350:
+        return _preview_reply("Use: Record measured material HQ-WORK-ID: 150 ml of EXACT SAVED PRODUCT NAME. Nothing changed.")
+    if not storage_ready():
+        return _preview_reply("Persistent HQ material storage is unavailable. Nothing changed.")
+    try:
+        target, used, unit, name = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        record = _material_record(ident)
+        used = number(used, 3, 1000000, True)
+        unit = unit.lower()
+        if unit == "each" and Decimal(used) != Decimal(used).to_integral_value():
+            raise ValueError("Item counts must be whole numbers.")
+        # Exact saved catalogue name; no model, estimates, unit conversion or new product.
+        with closing(connect()) as db, db:
+            material_tables(db)
+            item = db.execute(
+                "SELECT id,name,unit,revision FROM hq_material_cost_products WHERE name_key=?",
+                (name.strip().casefold(),)).fetchone()
+        if item is None:
+            raise ValueError("Use the exact saved product name from the job material calculator.")
+        if unit != item["unit"]:
+            raise ValueError("The measurement unit does not match the saved product.")
+        actor = session.get("google_sub")
+        calculation = preview_material(ident, dict(product=item["id"], used=used), actor)
+        if (calculation["revision"] != record["revision"] or calculation["product_revision"] != item["revision"]
+                or calculation["unit"] != unit or calculation["name"] != item["name"]):
+            raise ValueError("The job or product changed. Ask again for a fresh review.")
+        # A new chat request repeating existing usage is not a retry of the original review.
+        # Fail closed for identical active quantity/name/unit; genuine repeated applications
+        # can be reviewed explicitly in the existing job material editor.
+        with closing(connect()) as db, db:
+            duplicate = db.execute("""SELECT 1 FROM hq_work_material_entries
+                WHERE work_id=? AND voided_at IS NULL AND lower(material_name)=lower(?)
+                AND unit=? AND quantity_milli=? LIMIT 1""",
+                (ident, calculation["name"], unit, int(Decimal(used) * 1000))).fetchone()
+        if duplicate:
+            raise ValueError("Matching measured usage is already recorded. Review the job ledger before adding another identical entry.")
+        token = _signer().dumps(dict(kind=_MATERIAL_KIND, audience=_audience(sid), calculation=calculation))
+        if len(token) > 3800:
+            raise ValueError("This review is too large. Use the job material calculator.")
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc) + " Nothing changed.")
+    return _preview_reply(
+        f'Job · {record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}\n'
+        f'HQ-{ident}\nMeasured usage: {calculation["used"]} {unit} of {calculation["name"]}\n'
+        f'Allocated material cost: {_format(Decimal(calculation["cost_pence"]) / 100)}\n'
+        'Confirm only if this quantity was actually used and is not already recorded. '
+        'This adds one job cost entry, not a stock deduction, cash payment or customer charge. '
+        'The actual usage date can be reviewed separately in Finance.',
+        dict(kind=_MATERIAL_KIND, token=token, work_id=ident))
+
+
+def _apply_material(review, actor):
+    calculation = review["calculation"]
+    ident = calculation["work_id"]
+    _material_record(ident)
+    entry = post_material(calculation, actor)
+    # A repeated confirmation of a reversed allocation must not imply it is still active.
+    with closing(connect()) as db, db:
+        active = db.execute("""SELECT 1 FROM hq_work_material_entries
+            WHERE work_id=? AND entry_id=? AND voided_at IS NULL""", (ident, entry)).fetchone()
+    if not active:
+        raise ValueError("That material entry is no longer active. Review the job material ledger.")
+    return dict(reply="Measured material usage saved to the job ledger. No stock, payment or customer charge changed.",
+                actions_executed=1, action=_MATERIAL_KIND)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
@@ -145,6 +234,9 @@ def propose(message, sid):
     work = _propose_work(raw, sid)
     if work is not None:
         return work
+    material = _propose_material(raw, sid)
+    if material is not None:
+        return material
     if len(message) > 350:
         return None
     parsed = next((m for pattern in _PATTERNS if (m := re.fullmatch(
@@ -203,11 +295,13 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _WORK_KIND:
         return _apply_work(review)
+    if review["kind"] == _MATERIAL_KIND:
+        return _apply_material(review, actor)
     form = review["form"]
     save_product(form, actor)
     return dict(reply=f'{form["name"]} kit price saved at {_format(form["price"])} for future costing.',

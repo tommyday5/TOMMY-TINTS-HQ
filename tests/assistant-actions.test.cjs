@@ -62,3 +62,20 @@ test('draft work shows a distinct confirm action and links only to the exact nat
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Draft description saved');
 });
+
+test('measured material uses explicit confirmation and exact job calculator link', async () => {
+  const {doc} = setup();
+  const workId = 'b'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'measured_material_usage', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Measured material usage saved', action:'measured_material_usage', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm measured usage and save cost');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/materials/calculate');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Measured material usage saved');
+});

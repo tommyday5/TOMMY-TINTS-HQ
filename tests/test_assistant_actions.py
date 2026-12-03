@@ -10,6 +10,7 @@ from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from app import app
 from hq_assistant_actions import _signer
 from hq_native_work import create_native_work, native_work_record, update_native_work
+from hq_work_materials import material_ledger_snapshot, void_work_material
 from assistant_memory import history
 from customer_request_store import connect
 from hq_auth import issue_session
@@ -177,6 +178,60 @@ class AssistantActionsTests(unittest.TestCase):
             db.execute("UPDATE hq_work_records SET status='approved',revision=revision+1 WHERE id=?", (ident,))
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
+
+    def material_job(self):
+        ident = self.make_work()
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='in_progress',price_pence=55000 WHERE id=?", (ident,))
+        return ident
+
+    def material_command(self, ident, quantity="150", unit="ml", name="MaxMeyer 8000 7.5 L kit"):
+        return f"Record measured material HQ-{ident}: {quantity} {unit} of {name}"
+
+    def test_measured_material_review_and_confirm_replay_reuses_cost_ledger(self):
+        ident = self.material_job()
+        before = material_ledger_snapshot(ident)
+        review = self.proposal(self.material_command(ident))
+        self.assertEqual(review["action"]["work_id"], ident)
+        self.assertIn("£2.00", review["reply"])
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = material_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["actual_material_cost_pence"], 200)
+        self.assertEqual(after["entries"][0]["quantity_milli"], 150000)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertEqual(after["status"], before["status"])
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        self.assertNotIn("action", self.proposal(self.material_command(ident)))
+        with app.app_context():
+            void_work_material(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+
+    def test_material_review_rejects_nonexact_or_invalid_and_stale_cost_basis(self):
+        ident = self.material_job()
+        for command in (
+            self.material_command(ident, unit="g"),
+            self.material_command(ident, quantity="0"),
+            self.material_command(ident, name="MaxMeyer"),
+            self.material_command(self.make_work()),
+            self.material_command("0" * 32),
+            "Record measured material ZZ00ZZZ: 150 ml of MaxMeyer 8000 7.5 L kit",
+        ):
+            self.assertNotIn("action", self.proposal(command))
+        token = self.proposal(self.material_command(ident))["action"]["token"]
+        self.create_kit("MaxMeyer 8000 7.5 L kit", product_id=self.kit, product_revision="1", price="120")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        token = self.proposal(self.material_command(ident))["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
 
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
