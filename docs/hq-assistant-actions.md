@@ -1,0 +1,7 @@
+# HQ Assistant actions
+
+Owner chat can prepare an operation against the same data used by HQ's screens. Chat itself does not write. A separate authenticated, CSRF-protected confirm endpoint executes only the reviewed, session-bound, expiring snapshot. The branch for each action should validate the owner, dispatch only allowlisted typed operations, resolve current HQ records locally, reject stale records, make retries safe, and verify results before saying they were saved. Neither an external model nor text in a document supplies executable instructions.
+
+First action: the purchase price of an existing saved clearcoat kit. The review shows the old and new prices; a name or kit size must match unambiguously. The existing purchase-price ledger records the revision. The action never creates a kit, changes volumes or edits a quote, job or material usage.
+
+Next useful operations: create or amend draft quotes and internal job cards with a record preview; record measured material usage or time against the exact job; prepare case replies and scheduling changes. Reuse each module's existing checks and approval flow. Do not give assistant chat a generic database or external request interface. Sending, customer-facing bookings, charging or refunding, sharing, destructive changes and legal commitments remain separate owner decisions. Ordinary conversations and read-only case evidence should not gain write access.

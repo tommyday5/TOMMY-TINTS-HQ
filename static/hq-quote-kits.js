@@ -77,6 +77,11 @@
         notice.textContent = error.message + ' Close and reopen this section to retry.';
       } finally {loading = false; buttons();}
     }
+    const view = doc.defaultView;
+    if (view) view.addEventListener('hq-kit-price-saved', () => {
+      loaded = false; clear(); buttons();
+      notice.textContent = 'A kit price changed. Close and reopen this section to refresh prices.';
+    });
     panel.addEventListener('toggle', () => {if (panel.open && !loaded) void load();});
     if (panel.open) void load();
     select.addEventListener('change', () => {clear(); buttons();});
