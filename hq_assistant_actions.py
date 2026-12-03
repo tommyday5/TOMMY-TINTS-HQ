@@ -11,7 +11,7 @@ from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
     review_assistant_draft, workshop_plan_fields, save_workshop_plan)
-from hq_core_records import _schema, StaleWorkRecordError
+from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
     CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
     VehicleCreationConflict)
@@ -21,6 +21,10 @@ from hq_work_expenses import EXPENSE_TYPES, _payload as validate_expense_payload
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
 from hq_material_usage_calculator import (number, quote_kits, save_product,
     tables as material_tables, preview as preview_material, post_preview as post_material)
+
+_QUOTE_PRICE_KIND = "private_draft_quote_price"
+_QUOTE_PRICE_COMMAND = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\b", re.I)
+_QUOTE_PRICE_PATTERN = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\s+((?:HQ-)?[0-9a-f]{32}):\s*£([0-9]{1,7}(?:\.[0-9]{1,2})?)", re.I)
 
 _EXPENSE_KIND = "actual_job_expense"
 _EXPENSE_COMMAND = re.compile(r"(?:please\s+)?record\s+job\s+expense\b", re.I)
@@ -130,6 +134,49 @@ def _draft_record(kind, target):
             record.get("historical_job_ref")):
         raise ValueError("Only an active, non-historical native draft of the requested type can be amended here.")
     return record
+
+
+def _propose_quote_price(message, sid):
+    if not _QUOTE_PRICE_COMMAND.match(message):
+        return None
+    def local(reply, action=None):
+        return dict(_preview_reply(reply, action), private_contact_review=True)
+    parsed = _QUOTE_PRICE_PATTERN.fullmatch(message)
+    if not parsed:
+        return local("Use: Set draft quote price HQ-WORK-ID: £550. Nothing changed.")
+    if not storage_ready():
+        return local("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        record = _draft_record("quote", parsed[1])
+        with closing(connect()) as db:
+            private_quote_price_guard(db, record["id"])
+        from hq_native_work import _draft_pence
+        price = _draft_pence(parsed[2])
+        deposit = record["deposit_pence"]
+        if not 0 <= deposit <= price <= 100000000 or price == 0:
+            raise ValueError("Enter a positive price within the native limit and not below the existing deposit.")
+        if record["price_pence"] == price:
+            return local("That proposed price is already saved. Nothing changed.")
+        token = _signer().dumps(dict(kind=_QUOTE_PRICE_KIND, audience=_audience(sid),
+            work_id=record["id"], revision=record["revision"], price_pence=price, deposit_pence=deposit))
+        previous = "Not set" if record["price_pence"] is None else _format(Decimal(record["price_pence"]) / 100)
+        return local(
+            f'Private draft quote HQ-{record["id"]} · {record["customer_name"]} · {record["registration"]}\n'
+            f'Current proposed price: {previous}\nNew proposed price: {_format(Decimal(price) / 100)}\n'
+            f'Existing proposed deposit (unchanged): {_format(Decimal(deposit) / 100)}\n'
+            'This is an owner-entered draft price, not a verified price floor, customer agreement, invoice or receipt. '
+            'Review costs in Price & negotiation before confirming. No approval, booking, payment or message will be made.',
+            dict(kind=_QUOTE_PRICE_KIND, token=token, work_id=record["id"]))
+    except ValueError as exc:
+        return local(str(exc) + " Nothing changed.")
+
+
+def _apply_quote_price(review):
+    _draft_record("quote", review["work_id"])
+    set_draft_financials(review["work_id"], review["price_pence"], review["deposit_pence"],
+                         review["revision"], assistant_price_review=True)
+    return dict(reply="Private draft quote price saved. Deposit, approval, booking and payment unchanged.",
+                actions_executed=1, action=_QUOTE_PRICE_KIND)
 
 
 def _propose_work(message, sid):
@@ -660,6 +707,9 @@ def propose(message, sid):
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    quote_price = _propose_quote_price(raw, sid)
+    if quote_price is not None:
+        return quote_price
     price = _propose_price(raw)
     if price is not None:
         return price
@@ -748,9 +798,11 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _QUOTE_PRICE_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
+    if review["kind"] == _QUOTE_PRICE_KIND:
+        return _apply_quote_price(review)
     if review["kind"] == _VEHICLE_KIND:
         return _apply_vehicle(review, actor)
     if review["kind"] == _CONTACT_KIND:

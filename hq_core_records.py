@@ -269,7 +269,17 @@ def _historical_job_reconciliation_required(db, record_id):
     return bool(row and json.loads(row["manifest"]).get("source_status") != "Quoted")
 
 
-def set_draft_financials(record_id, price_pence, deposit_pence, expected_revision=None):
+def private_quote_price_guard(db, record_id):
+    """Assistant prices are local-only: no linked, historical or customer-origin work."""
+    row = db.execute("SELECT kind,source_request_id FROM hq_work_records WHERE id=?", (record_id,)).fetchone()
+    if not row or row["kind"] != "quote" or row["source_request_id"] != "HQ-" + record_id:
+        raise ValueError("Only a private native quote can be priced here.")
+    for table in ("hq_historical_created_work", "hq_job_sheet_links"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            if db.execute(f"SELECT 1 FROM {table} WHERE work_id=?", (record_id,)).fetchone():
+                raise ValueError("Historical or workbook-linked quotes require the native review screen.")
+    
+def set_draft_financials(record_id, price_pence, deposit_pence, expected_revision=None, *, assistant_price_review=False):
     """Prevent older forms from overwriting updated draft financials.
 
     HTTP writes require a revision. The optional Python argument preserves
@@ -296,7 +306,21 @@ def set_draft_financials(record_id, price_pence, deposit_pence, expected_revisio
             raise ValueError("Restore this archived record before changing its price or deposit")
         if _historical_job_reconciliation_required(db, record_id):
             raise ValueError("Historical job prices require independent financial reconciliation before promotion.")
+        if assistant_price_review:
+            private_quote_price_guard(db, record_id)
+            if expected_revision is None:
+                raise ValueError("A reviewed draft revision is required.")
+            if row["deposit_pence"] != deposit_pence:
+                raise StaleWorkRecordError("The deposit changed since review.")
         unchanged = row["price_pence"] == price_pence and row["deposit_pence"] == deposit_pence
+        if assistant_price_review and row["revision"] != expected_revision:
+            # Accept only replay of the immediately preceding matching financial audit.
+            audit = db.execute("""SELECT after_value FROM hq_work_audit
+                WHERE work_id=? AND revision=? AND action='financials'""",
+                (record_id, expected_revision + 1)).fetchone()
+            if (not unchanged or row["revision"] != expected_revision + 1 or not audit
+                    or json.loads(audit["after_value"]) != {"price_pence": price_pence, "deposit_pence": deposit_pence}):
+                raise StaleWorkRecordError("The quote changed since review.")
         if expected_revision is not None and row["revision"] != expected_revision and not unchanged:
             raise StaleWorkRecordError("This work record changed. Refresh it before saving.")
         revision = row["revision"]
