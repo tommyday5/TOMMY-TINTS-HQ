@@ -9,7 +9,8 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from contextlib import closing
 from customer_request_store import connect, storage_ready
-from hq_native_work import native_work_record, update_native_work, _tables, create_native_work, review_assistant_draft
+from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
+    review_assistant_draft, workshop_plan_fields, save_workshop_plan)
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
@@ -22,6 +23,12 @@ _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
+_PLAN_KIND = "draft_workshop_estimate"
+_PLAN_COMMAND = re.compile(r"(?:please\s+)?set\s+draft\s+estimate\b", re.I)
+_PLAN_PATTERN = re.compile(
+    r"(?:please\s+)?set\s+draft\s+estimate\s+((?:HQ-)?[0-9a-f]{32}):\s*"
+    r"([0-9]{1,5})\s*min(?:utes)?\s*\|\s*£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*materials\s*\|\s*"
+    r"£([0-9]{1,7}(?:\.[0-9]{1,2})?)\s*/\s*h", re.I)
 _CREATE_KIND = "create_native_draft"
 _CREATE_COMMAND = re.compile(r"(?:please\s+)?create\s+draft\s+(?:job|quote)\b", re.I)
 _CREATE_PATTERN = re.compile(r"(?:please\s+)?create\s+draft\s+(job|quote)\s+for\s+([^:\n]{1,40}):\s*([^|\n]{1,80})\|\s*(retail|trade|maintenance)\s*\|\s*([^\n]+)", re.I)
@@ -366,11 +373,70 @@ def _apply_create(review):
                 actions_executed=1, action=_CREATE_KIND, work_id=ident)
 
 
+def _plan_record(ident):
+    record = native_work_record(ident)
+    if (record["status"] not in ("draft", "ready_for_review") or record["is_archived"]
+            or record.get("historical_job_ref")):
+        raise ValueError("Only active non-historical native drafts can have estimates changed.")
+    return record
+
+
+def _plan_display(fields):
+    def money(key):
+        value = fields[key]
+        return "Not set" if value is None else _format(Decimal(value) / 100)
+    minutes = fields["planned_minutes"]
+    return ("Labour: " + ("Not set" if minutes is None else f"{minutes} minutes")
+            + "; estimated materials: " + money("planned_material_pence")
+            + "; labour selling rate/hour: " + money("planned_sale_rate_pence"))
+
+
+def _propose_plan(message, sid):
+    if not _PLAN_COMMAND.match(message):
+        return None
+    parsed = _PLAN_PATTERN.fullmatch(message)
+    if not parsed:
+        return _preview_reply("Use: Set draft estimate HQ-WORK-ID: 390 min | £54 materials | £70/h. Enter all three owner-estimated values. Nothing changed.")
+    if not storage_ready():
+        return _preview_reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        target, minutes, materials, rate = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        record = _plan_record(ident)
+        form = dict(planned_minutes=minutes, planned_material=materials, planned_sale_rate=rate)
+        fields = workshop_plan_fields(form)
+        old = {key: record[key] for key in fields}
+        if old == fields:
+            return _preview_reply("That estimate is already saved. Nothing changed.")
+        token = _signer().dumps(dict(kind=_PLAN_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], form=form))
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc) + " Nothing changed.")
+    return _preview_reply(
+        f'Estimate for HQ-{ident} · {record["customer_name"]} · {record["registration"]}\n'
+        f'Current: {_plan_display(old)}\nProposed: {_plan_display(fields)}\n'
+        'These are owner-entered estimates, not measured time, actual costs or an agreed price. '
+        'The selling rate is not an internal labour cost or a verified safe floor. '
+        'Confirm to save the workshop plan only; review overhead and pricing in the native draft.',
+        dict(kind=_PLAN_KIND, token=token, work_id=ident))
+
+
+def _apply_plan(review):
+    ident = review["work_id"]
+    _plan_record(ident)
+    save_workshop_plan(ident, review["form"], review["revision"], assistant_review=True)
+    return dict(reply="Draft workshop estimate saved. Actual costs, proposed price, status and customer commitments unchanged.",
+                actions_executed=1, action=_PLAN_KIND, work_id=ident)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    plan = _propose_plan(raw, sid)
+    if plan is not None:
+        return plan
     create = _propose_create(raw, sid)
     if create is not None:
         return create
@@ -444,9 +510,11 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
+    if review["kind"] == _PLAN_KIND:
+        return _apply_plan(review)
     if review["kind"] == _CREATE_KIND:
         return _apply_create(review)
     if review["kind"] == _WORK_KIND:
