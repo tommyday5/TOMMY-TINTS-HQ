@@ -34,7 +34,7 @@ test("shows cost of extra saved time separately from the agreed price", () => {
   assert.match(result.text, /Internal labour cost.*£60.00.*Labour cost of extra time.*£12.00/);
   assert.match(result.text, /Agreed job price.*£350.00/);
   assert.equal(result.links["Full job costs"], "/hq/work/abc/costs#actual-time-costs");
-  assert.equal(result.links["Customer labour PDF"], "/hq/work/abc/labour-breakdown");
+  assert.equal(result.links["Labour-only PDF"], "/hq/work/abc/labour-breakdown");
 });
 
 test("links an unfinished review and unknown cost to the exact source entry", () => {

@@ -197,6 +197,13 @@ def grouped_pdf_preview(ticket):
     return _reviewed_pdf(payload, payload.get("customer_id"), attachment=request.args.get("download") == "1")
 
 
+def _review_token(rows, selected, materials, usage, customer_id):
+    date = datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
+    actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
+    return signer().dumps(dict(ids=selected, materials=materials, usage=usage, stamp=stamp(rows),
+                               actor=actor, date=date, customer_id=customer_id))
+
+
 @native_work.route('/hq/jobs/breakdown', methods=['GET', 'POST'])
 @required
 def grouped_job_breakdown():
@@ -227,6 +234,12 @@ def grouped_job_breakdown():
         customer_id = original['customer_id']
         selected = [initial_job]
         usage = request.args.get('include_usage') == '1'
+        if request.args.get('review') == '1':
+            try:
+                rows = grouped_snapshot(selected, False, customer_id, disclose_usage=usage)
+                token = _review_token(rows, selected, False, usage, customer_id)
+            except ValueError as exc:
+                error = str(exc)
     if request.method == 'POST':
         if request.content_length is None or request.content_length > 16384:
             abort(413)
@@ -240,7 +253,6 @@ def grouped_job_breakdown():
         selected = request.form.getlist('jobs')
         materials = request.form.get('materials') == 'yes'
         usage = request.form.get('usage') == 'yes'
-        actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
         try:
             if action == 'pdf':
                 payload = signer().loads(request.form.get('preview', ''), max_age=900)
@@ -253,9 +265,7 @@ def grouped_job_breakdown():
                 raise ValueError('Choose up to 20 jobs. Untick a job before continuing.')
             if action in ('preview', 'preview_file'):
                 rows = grouped_snapshot(selected, materials, customer_id, disclose_usage=usage)
-                date = datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
-                token = signer().dumps(dict(ids=selected, materials=materials, usage=usage, stamp=stamp(rows),
-                                            actor=actor, date=date, customer_id=customer_id))
+                token = _review_token(rows, selected, materials, usage, customer_id)
                 if action == 'preview_file':
                     return redirect(_file_url(token), 303)
             elif action == 'search':

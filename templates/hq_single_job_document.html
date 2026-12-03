@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <title>{{ title }} · Tommy Tints</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='hq-single-job-document.css') }}">
+<script defer src="/static/hq-document-print.js"></script>
 </head>
 <body>
 <main>
@@ -13,12 +14,12 @@
     <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
     <div class="file-actions">
       {% if rate_form and rate_form.is_job %}<a href="{{ url_for('native_work.grouped_job_breakdown', job_id=job_key, include_usage=1) }}">Customer PDF (labour + materials)</a>{% endif %}
-      <a class="download" href="?format=preview">Preview PDF</a>
-      <a class="print" href="?format=pdf">{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
-      {% if not rate_form %}<button type="button" class="print" onclick="window.print()">Print</button>{% endif %}
+      <a class="download" href="#document-preview">View document</a>
+      <a class="print" href="?format=pdf" download>{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
+      <button type="button" class="print" data-hq-print hidden>Print</button>
     </div>
   </nav>
-  <article>
+  <article id="document-preview">
     <header>
       <img src="{{ url_for('static', filename='company-logo-approved.webp') }}" alt="Tommy Tints" width="114" height="76">
       <div><p>Tommy Tints Ltd</p><h1>{{ title }}</h1></div>

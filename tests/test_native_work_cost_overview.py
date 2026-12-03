@@ -84,7 +84,7 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
         self.assertNotIn(b"Final profit: ", page.data)
         self.assertIn(b"/time", page.data)
         self.assertIn(b"/materials", page.data)
-        self.assertIn(b"Open private review PDF", page.data)
+        self.assertIn(b"Print private review", page.data)
         self.assertIn(b"Download private review PDF", page.data)
         self.assertEqual(self.client.post(self.url).status_code, 405)
 
