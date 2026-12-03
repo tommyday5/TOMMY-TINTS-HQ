@@ -160,6 +160,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <ul>{% for source in work.missing_sources %}<li>{{ source }}</li>{% endfor %}</ul>
 <p>The price comparison above covers recorded allocations. Final profit and cash receipts require reconciliation. This view excludes the existing manual profitability log to prevent double counting.</p>
 </section>
-<p class="no-print"><button type="button" onclick="window.print()">Print / save private review as PDF</button></p>
+<nav class="no-print cost-nav" aria-label="Private cost review PDF"><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id) }}">Open private review PDF</a><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id, download=1) }}">Download private review PDF</a></nav>
+<p class="no-print hint">On iPhone, open the PDF and use Share to save or print. The report contains internal costs; do not give it to a customer.</p>
 <p class="hint">Read-only report sourced from one consistent HQ SQLite snapshot. Corrections are made in the versioned time, material and expense editors. No Sheets, payments, bookings or notifications are changed.</p>
 </main>{% set hq_mobile_section="jobs" %}{% include "_hq_mobile_nav.html" %}</body></html>
