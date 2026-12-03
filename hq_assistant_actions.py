@@ -550,7 +550,7 @@ def _propose_price(message):
         target, raw = parsed.groups()
         ident = target.lower().removeprefix("hq-")
         parts = [part.strip() for part in raw.split("|")]
-        if parts[-1].lower() != "reviewed":
+        if parts[-1].lower().rstrip(".") != "reviewed":
             return reply(_PRICE_EXAMPLE)
         values = {}
         for part in parts[:-1]:
@@ -570,7 +570,7 @@ def _propose_price(message):
         return reply(str(exc) + " Nothing changed.")
     price = cost["price_pence"]
     recorded = "Not set" if price is None else _format(Decimal(price) / 100)
-    classification = "Agreed/approved price" if cost["status"] in ("approved", "in_progress") else "Saved draft price"
+    classification = "Recorded approved price" if cost["status"] in ("approved", "in_progress") else "Saved draft price"
     warning = (" An unsaved timer may contain further work." if cost["actual_time_costs"]["open_timer_state"] else "")
     return reply(
         f'Private scenario for HQ-{ident}, record revision {cost["revision"]}.\n'
@@ -582,7 +582,7 @@ def _propose_price(message):
         f'effective return after entered direct costs: {_format(result["effective"])}/hour.\n'
         'Based only on reviewed inputs and known recorded cost lower bounds. Unknown or unrecorded costs, '
         'taxes and remaining work can change this scenario; it is not verified profitability.' + warning +
-        ' No price, agreement, payment or job record was changed. Use Price & negotiation on the exact job to review again.')
+        ' The recorded price is not proof of a customer agreement or payment. No price, agreement, payment or job record was changed. Use Price & negotiation on the exact job to review again.')
 
 
 
