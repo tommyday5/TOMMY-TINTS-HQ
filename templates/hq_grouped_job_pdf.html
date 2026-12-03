@@ -6,20 +6,58 @@
 body,main{margin:0;padding:0}
 #choose-jobs,.hq-mobile-dock,.hq-mobile-nav,.no-print,#pdf-actions,#sharePdfStatus{display:none!important}
 .timer-brand{color:#15171a!important}
-#preview,.print-preview{background:#fff!important;color:#15171a!important;border:0;margin:0;padding:0}
-.print-preview{margin:0 0 16px}
-.print-preview h2,.print-preview h3{break-after:avoid}
-.print-preview dl,.print-preview li{break-inside:avoid}
+#preview{background:#fff!important;color:#15171a!important;border:0;margin:0;padding:0}
 }
-</style><link rel="stylesheet" href="/static/hq-mobile-nav.css"></head><body><main><header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1>Customer work breakdown</h1><div class="no-print">{% if rows and rows|length == 1 %}<p><a href="/?page=jobs&amp;job_id={{ rows[0].id }}">← Back to job card</a></p>{% endif %}{% if customer_id %}
+</style>
+<link rel="stylesheet" href="/static/hq-mobile-nav.css">
+<link rel="stylesheet" href="{{ url_for('static', filename='hq-customer-document-brand.css', v=1) }}">
+</head><body><main><header class="timer-brand no-print"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="no-print">Customer work breakdown</h1><div class="no-print">{% if rows and rows|length == 1 %}<p><a href="/?page=jobs&amp;job_id={{ rows[0].id }}">← Back to job card</a></p>{% endif %}{% if customer_id %}
 <a href="{{ url_for('.job_directory', group_by='customer', selected=customer_id) }}">Back to {{ customer_name }}’s jobs</a>
 <p>Select up to 20 jobs for {{ customer_name }} to include in one PDF.</p>
 {% else %}
 <a href="/hq/jobs">Back to jobs</a><p>Select up to 20 jobs for the same customer to include in one PDF.</p>
 {% endif %}</div>
 {% if error %}<p id="preview" class="error" role="alert">{{ error }}</p>{% endif %}
-{% if rows and token %}<section id="preview"><div class="no-print"><h2>Review before sharing</h2><p>This preview stays inside HQ. The customer copy excludes internal labour costs, overheads, profit and private notes.{% if materials %} You have chosen to disclose material cost totals. Estimates and actual records stay separate.{% else %} Material costs are excluded.{% endif %}</p></div><form method="post" id="pdfShareForm" class="no-print" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id) }}">
-<input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="offset" value="{{ page.offset }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="pdf"><input type="hidden" name="preview" value="{{ token }}"><div id="pdf-actions"><button type="button" data-hq-print hidden>Print</button><button type="button" id="sharePdf" hidden>Share PDF…</button><a class="file-button" href="{{ preview_file_url }}?download=1" download>Download PDF</a></div></form><p id="sharePdfStatus" role="status">If sharing is not supported here, download the customer PDF instead. HQ does not send it automatically.</p>{% for r in rows %}<article class="print-preview"><h2>{{ loop.index }}. {{ r.vehicle or r.service }}</h2><p>{{ r.reference }} · {{ r.customer }}</p><p>{{ r.service }}</p>{% if r.description %}<p>{{ r.description }}</p>{% endif %}<dl><dt>Saved working time</dt><dd>{{ '%dh %dm'|format(r.minutes//60,r.minutes%60) if r.has_time else 'Not recorded' }}</dd><dt>{{ 'Standard trade rate (reference)' if r.rate_source == 'trade_default' else 'Customer hourly rate' }}</dt><dd>{{ money(r.rate) }}{% if r.rate is not none %}/hour{% endif %}</dd><dt>Labour value</dt><dd>{{ money(r.labour) }}</dd>{% if materials %}<dt>Estimated materials</dt><dd>{{ money(r.estimated_materials) }}</dd><dt>Recorded actual materials</dt><dd>{{ 'Incomplete — costs unknown' if r.missing_materials else money(r.actual_materials) }}</dd>{% endif %}<dt>Recorded job price</dt><dd><strong>{{ money(r.price) }}</strong></dd></dl>{% if usage %}<h3>Recorded materials used</h3>{% if r.material_usage %}<ul>{% for line in r.material_usage %}<li>{{ line.name }} · {{ line.quantity }} {{ line.unit }}</li>{% endfor %}</ul>{% else %}<p>No active material usage recorded.</p>{% endif %}{% endif %}{% for stage in r.stages %}<p class="muted">{{ stage.label }} · {{ stage.minutes }} minutes</p>{% endfor %}<p class="muted">Saved labour excludes breaks and unsaved timer time. Labour and materials explain the work. They do not change the recorded price or establish a payment due.</p></article>{% endfor %}</section>{% endif %}
+{% if rows and token %}
+<section id="preview">
+  <div class="no-print">
+    <h2>Review before sharing</h2>
+    <p>This preview stays inside HQ. The customer copy excludes internal labour costs, overheads, profit and private notes.{% if materials %} You have chosen to disclose material cost totals. Estimates and actual records stay separate.{% else %} Material costs are excluded.{% endif %}</p>
+  </div>
+  <form method="post" id="pdfShareForm" class="no-print" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id) }}">
+    <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="offset" value="{{ page.offset }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="pdf"><input type="hidden" name="preview" value="{{ token }}">
+    <div id="pdf-actions"><button type="button" data-hq-print hidden>Print</button><button type="button" id="sharePdf" hidden>Share PDF…</button><a class="file-button" href="{{ preview_file_url }}?download=1" download>Download branded PDF</a></div>
+  </form>
+  <p id="sharePdfStatus" role="status">If sharing is not supported here, download the customer PDF instead. HQ does not send it automatically.</p>
+  <div class="customer-document-sheet" id="customer-document">
+    {% with doc_title="Customer work breakdown", doc_heading_tag="h2" %}{% include "_hq_customer_doc_masthead.html" %}{% endwith %}
+    {% for r in rows %}
+    <article class="print-preview">
+      <h3 class="doc-job-title">{{ loop.index }}. {{ r.vehicle or r.service }}</h3>
+      <p class="doc-record">{{ r.reference }} · {{ r.customer }}</p>
+      <p class="doc-scope">{{ r.service }}</p>
+      {% if r.description %}<p class="doc-scope">{{ r.description }}</p>{% endif %}
+      <dl class="doc-values">
+        <div class="doc-value-row"><dt>Saved working time</dt><dd>{{ '%dh %dm'|format(r.minutes//60,r.minutes%60) if r.has_time else 'Not recorded' }}</dd></div>
+        <div class="doc-value-row"><dt>{{ 'Standard trade rate (reference)' if r.rate_source == 'trade_default' else 'Customer hourly rate' }}</dt><dd>{{ money(r.rate) }}{% if r.rate is not none %}/hour{% endif %}</dd></div>
+        <div class="doc-value-row"><dt>Labour value</dt><dd>{{ money(r.labour) }}</dd></div>
+        {% if materials %}
+        <div class="doc-value-row"><dt>Estimated materials</dt><dd>{{ money(r.estimated_materials) }}</dd></div>
+        <div class="doc-value-row"><dt>Recorded actual materials</dt><dd>{{ 'Incomplete — costs unknown' if r.missing_materials else money(r.actual_materials) }}</dd></div>
+        {% endif %}
+        <div class="doc-value-row doc-price-row"><dt>Recorded job price</dt><dd><strong>{{ money(r.price) }}</strong></dd></div>
+      </dl>
+      {% if usage %}
+        <h4 class="doc-detail-heading">Recorded materials used</h4>
+        {% if r.material_usage %}<ul class="doc-materials">{% for line in r.material_usage %}<li>{{ line.name }} · {{ line.quantity }} {{ line.unit }}</li>{% endfor %}</ul>{% else %}<p>No active material usage recorded.</p>{% endif %}
+      {% endif %}
+      {% for stage in r.stages %}<p class="doc-note">{{ stage.label }} · {{ stage.minutes }} minutes</p>{% endfor %}
+      <p class="doc-note">Saved labour excludes breaks and unsaved timer time. Labour and materials explain the work. They do not change the recorded price or establish a payment due.</p>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 <section id="choose-jobs" aria-label="Choose jobs">
 <form method="post" id="jobPicker" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">

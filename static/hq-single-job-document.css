@@ -8,10 +8,6 @@ main { max-width: 48rem; margin: auto; }
 .file-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .tools .print { color: #581825; background: white; border: 1px solid #b9bec6; }
 article { background: white; border: 1px solid #d6dade; border-radius: .75rem; overflow: hidden; }
-header { display: flex; align-items: center; gap: 1rem; background: #181b20; color: #fff; padding: 1.2rem clamp(.85rem, 4vw, 2rem); border-bottom: .25rem solid #bd203a; }
-header img { width: clamp(5rem, 20vw, 7.1rem); height: auto; object-fit: contain; }
-header p { margin: 0; color: #ecc05b; font-size: .78rem; font-weight: bold; text-transform: uppercase; letter-spacing: .1em; }
-h1 { margin: .15rem 0 0; font-size: clamp(1.6rem, 5vw, 2rem); line-height: 1.12; }
 h2 { margin: 1.2rem 0 .4rem; font-size: 1.15rem; }
 .body { padding: clamp(1rem, 4vw, 2rem); overflow-wrap: anywhere; }
 dl, dd { margin: 0; }
@@ -36,7 +32,7 @@ ol { padding-left: 1.4rem; } li { padding: .2rem 0; }
   :root, body { color: #15171a; background: white; }
   body, .body { padding: 0; }
   article { border: 0; border-radius: 0; overflow: visible; }
-  header { print-color-adjust: exact; -webkit-print-color-adjust: exact; margin-bottom: 1rem; }
+  .doc-masthead { margin-bottom: 1rem; }
   .tools { display: none; }
   ol li, .totals div { break-inside: avoid; }
 }

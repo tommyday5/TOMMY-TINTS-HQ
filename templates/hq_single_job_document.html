@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <title>{{ title }} · Tommy Tints</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='hq-single-job-document.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='hq-customer-document-brand.css', v=1) }}">
 <script defer src="/static/hq-document-print.js"></script>
 </head>
 <body>
@@ -20,10 +21,7 @@
     </div>
   </nav>
   <article id="document-preview">
-    <header>
-      <img src="{{ url_for('static', filename='company-logo-approved.webp') }}" alt="Tommy Tints" width="114" height="76">
-      <div><p>Tommy Tints Ltd</p><h1>{{ title }}</h1></div>
-    </header>
+    {% with doc_title=title, doc_heading_tag="h1" %}{% include "_hq_customer_doc_masthead.html" %}{% endwith %}
     <div class="body">
       <dl class="fields">
         {% for label, value in fields %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}

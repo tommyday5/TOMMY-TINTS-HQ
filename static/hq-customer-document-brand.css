@@ -1,0 +1,62 @@
+/* Match the branded downloadable report without putting the app in a raw viewer. */
+.doc-masthead {
+  --document-ink:#181b20; --document-red:#bf1c33; --document-gold:#ecae36;
+  position:relative; isolation:isolate; display:flex; align-items:center;
+  overflow:hidden; gap:clamp(.6rem,3vw,1.15rem); color:#fff; background:var(--document-ink);
+  padding:1.15rem clamp(.9rem,4vw,1.8rem); border-bottom:4px solid var(--document-red);
+}
+.doc-masthead::before,.doc-masthead::after {
+  content:""; position:absolute; inset:0 0 0 auto; z-index:-1; width:clamp(1.5rem,7vw,3.6rem);
+  background:var(--document-red); clip-path:polygon(63% 0,88% 0,31% 100%,6% 100%);
+}
+.doc-masthead::after {
+  background:var(--document-gold); clip-path:polygon(94% 0,100% 0,50% 100%,44% 100%);
+}
+.doc-masthead img { flex:none; width:clamp(4.4rem,18vw,7.1rem); height:auto; object-fit:contain; }
+.doc-masthead .doc-brand-label {
+  margin:0 0 .25rem; color:var(--document-gold); font-size:.77rem; line-height:1.15;
+  text-transform:uppercase; letter-spacing:.1em; font-weight:800;
+}
+.doc-masthead .doc-title {
+  margin:0; color:#fff; font-size:clamp(1.35rem,4vw,2rem); line-height:1.14;
+  letter-spacing:-.02em; text-transform:none; overflow-wrap:anywhere;
+}
+.customer-document-sheet {
+  margin-top:1rem; background:#fff; color:#181b20;
+  border:1px solid #dce0e4; border-radius:.75rem; overflow:hidden; overflow-wrap:anywhere;
+}
+.customer-document-sheet .print-preview {
+  margin:0; padding:clamp(.9rem,3vw,1.45rem); border:0; border-radius:0; background:#fff; color:#181b20;
+}
+.customer-document-sheet .print-preview + .print-preview { border-top:2px solid #bf1c33; }
+.customer-document-sheet .doc-job-title { margin:0 0 .4rem; color:#a61a31; font-size:1.12rem; }
+.customer-document-sheet .doc-record { margin:.1rem 0 .45rem; color:#515963; font-size:.84rem; }
+.customer-document-sheet .doc-scope { margin:.4rem 0; }
+.customer-document-sheet .doc-values { display:block; margin:1rem 0; padding:0; }
+.customer-document-sheet .doc-value-row {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.55rem;
+  padding:.55rem .65rem; border-bottom:1px solid #dce0e4; align-items:baseline;
+}
+.customer-document-sheet .doc-value-row dd { margin:0; text-align:right; font-weight:650; }
+.customer-document-sheet .doc-price-row {
+  background:#f3f5f6; border-left:3px solid #bf1c33; color:#a61930; font-weight:750;
+}
+.customer-document-sheet .doc-detail-heading {
+  margin:.85rem 0 .35rem; color:#181b20; font-size:1rem;
+}
+.customer-document-sheet .doc-materials { margin:.35rem 0 .85rem; padding-left:1.2rem; }
+.customer-document-sheet .doc-note { margin:.55rem 0 0; color:#515963; font-size:.82rem; }
+@media print {
+  .doc-masthead,.doc-masthead::before,.doc-masthead::after,
+  .doc-price-row,.totals div:last-child {
+    -webkit-print-color-adjust:exact; print-color-adjust:exact;
+  }
+  .doc-masthead { padding:4mm 6mm; gap:5mm; break-inside:avoid; break-after:avoid; }
+  .doc-masthead img { width:29mm; }
+  .doc-masthead .doc-title { font-size:20pt; }
+  .customer-document-sheet { margin:0; border:0; border-radius:0; overflow:visible; }
+  .customer-document-sheet .print-preview { padding:4mm 0; margin:0; }
+  .customer-document-sheet .doc-job-title,.customer-document-sheet .doc-detail-heading { break-after:avoid; }
+  .customer-document-sheet .doc-value-row,.customer-document-sheet .doc-materials li { break-inside:avoid; }
+  .customer-document-sheet .doc-price-row { background:#f3f5f6; color:#a61930; }
+}
