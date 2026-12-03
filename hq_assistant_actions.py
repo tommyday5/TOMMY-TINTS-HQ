@@ -13,7 +13,7 @@ from hq_native_work import native_work_record, update_native_work, _tables
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
-from hq_work_progress import WORK_STAGES
+from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
 from hq_material_usage_calculator import (number, quote_kits, save_product,
     tables as material_tables, preview as preview_material, post_preview as post_material)
 
@@ -21,6 +21,9 @@ _KIND = "clearcoat_kit_price"
 _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
+_STAGE_KIND = "internal_work_stage"
+_STAGE_COMMAND = re.compile(r"(?:please\s+)?record\s+work\s+stage\b", re.I)
+_STAGE_PATTERN = re.compile(r"(?:please\s+)?record\s+work\s+stage\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _TIMER_COMMAND = re.compile(r"(?:please\s+)?review\s+finished\s+timer\b", re.I)
 _TIMER_PATTERN = re.compile(r"(?:please\s+)?review\s+finished\s+timer\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
@@ -273,6 +276,48 @@ def _apply_timer(review, actor):
                 actions_executed=1, action=_TIMER_KIND)
 
 
+def _propose_stage(message, sid):
+    if not _STAGE_COMMAND.match(message):
+        return None
+    parsed = _STAGE_PATTERN.fullmatch(message)
+    if not parsed:
+        return _preview_reply("Use: Record work stage HQ-WORK-ID: paint. Stages: " + ", ".join(WORK_STAGES) + ". Nothing changed.")
+    if not storage_ready():
+        return _preview_reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        target, stage = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        stage = stage.lower()
+        record = _material_record(ident)
+        if stage not in WORK_STAGES:
+            raise ValueError("Select a supported internal work stage.")
+        progress = work_progress_snapshot(ident)
+        if not progress["can_record_progress"] or progress["revision"] != record["revision"]:
+            raise ValueError("The job changed. Ask again for a fresh review.")
+        previous = progress["current_stage"]
+        if previous == stage:
+            return _preview_reply("That work stage is already recorded. Nothing changed.")
+        token = _signer().dumps(dict(kind=_STAGE_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], stage=stage))
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc) + " Nothing changed.")
+    return _preview_reply(
+        f'Job · {record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}\n'
+        f'HQ-{ident}\nCurrent stage: {WORK_STAGES.get(previous, "(not recorded)")}\n'
+        f'Proposed internal stage: {WORK_STAGES[stage]}\n'
+        'Confirm only if this stage reflects actual work. This does not complete the job, '
+        'change its status, record time or costs, notify a customer, book collection or record payment.',
+        dict(kind=_STAGE_KIND, token=token, work_id=ident))
+
+
+def _apply_stage(review, actor):
+    ident = review["work_id"]
+    _material_record(ident)
+    record_work_progress(ident, review["stage"], review["revision"], actor, strict_review=True)
+    return dict(reply="Internal work stage recorded. No job status, price, booking, notification or payment changed.",
+                actions_executed=1, action=_STAGE_KIND)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
@@ -281,6 +326,9 @@ def propose(message, sid):
     work = _propose_work(raw, sid)
     if work is not None:
         return work
+    stage = _propose_stage(raw, sid)
+    if stage is not None:
+        return stage
     timer = _propose_timer(raw, sid)
     if timer is not None:
         return timer
@@ -345,13 +393,15 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _WORK_KIND:
         return _apply_work(review)
     if review["kind"] == _MATERIAL_KIND:
         return _apply_material(review, actor)
+    if review["kind"] == _STAGE_KIND:
+        return _apply_stage(review, actor)
     if review["kind"] == _TIMER_KIND:
         return _apply_timer(review, actor)
     form = review["form"]
