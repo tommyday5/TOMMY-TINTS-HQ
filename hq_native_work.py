@@ -38,6 +38,12 @@ HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+\Z")
 PHONE = re.compile(r"[+0-9 ()-]{7,35}\Z")
 
+# Non-overlapping estimates, not actual work-stage progress or timer entries.
+PLAN_STAGES = {"prep": "Preparation and strip-down", "repair": "Bodywork repair",
+    "colour": "Colour matching and spray-out", "priming": "Priming",
+    "paint": "Paint and clearcoat application", "finishing": "Finishing and polishing",
+    "reassembly": "Reassembly and checks", "blending": "Adjacent-panel blending"}
+
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
@@ -54,6 +60,9 @@ def _tables(db):
         planned_material_pence INTEGER CHECK(planned_material_pence BETWEEN 0 AND 100000000),
         planned_sale_rate_pence INTEGER CHECK(planned_sale_rate_pence BETWEEN 0 AND 1000000)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_native_workshop_stage_plans (
+        work_id TEXT PRIMARY KEY REFERENCES hq_native_work_records(id),
+        stage_json TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS hq_native_work_operations(
         operation_id TEXT PRIMARY KEY, work_id TEXT NOT NULL UNIQUE,
         payload_fingerprint TEXT NOT NULL, created_at TEXT NOT NULL)""")
@@ -305,11 +314,13 @@ def native_work_record(work_id):
         _tables(db)
         row = db.execute("""SELECT w.*,d.customer_tier,COALESCE(a.is_archived,0) AS is_archived,
             p.planned_minutes,p.planned_material_pence,p.planned_sale_rate_pence,
+            s.stage_json AS planned_stage_json,
             c.name AS customer_name,
             c.email,c.phone,v.make,v.model,v.model_year,v.registration
             FROM hq_work_records w
             JOIN hq_native_work_details d ON d.work_id=w.id
             LEFT JOIN hq_native_workshop_plans p ON p.work_id=w.id
+            LEFT JOIN hq_native_workshop_stage_plans s ON s.work_id=w.id
             LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
             JOIN hq_customers c ON c.id=w.customer_id
             JOIN hq_vehicles v ON v.id=w.vehicle_id
@@ -321,6 +332,7 @@ def native_work_record(work_id):
     if row is None:
         raise LookupError("Native work record not found")
     record = dict(row)
+    record["planned_stages"] = json.loads(record["planned_stage_json"]) if record["planned_stage_json"] else {}
     if historical:
         record["historical_job_ref"] = historical["job_ref"]
         record["historical_creation_reversed"] = bool(historical["reversed_at"])
@@ -555,21 +567,57 @@ def workshop_plan_fields(form):
             "planned_sale_rate_pence": money("planned_sale_rate", 1000000)}
 
 
+def workshop_plan_for_record(form, record):
+    """Resolve detailed/aggregate plan without silently discarding stage evidence."""
+    fields = workshop_plan_fields(form)
+    mode = form.get("stage_mode", "")
+    current = record["planned_stage_json"]
+    if mode == "detailed":
+        if record["service"] != "Bodywork & Paint":
+            raise ValueError("Detailed repair stages require a Bodywork & Paint draft")
+        if fields["planned_minutes"] is not None:
+            raise ValueError("Do not combine total minutes with detailed stages")
+        stages = {}
+        for key in PLAN_STAGES:
+            raw = form.get("stage_" + key, "")
+            if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,5}", raw) or int(raw) > 30000:
+                raise ValueError("Enter whole minutes for every repair stage; zero only if not needed")
+            stages[key] = int(raw)
+        total = sum(stages.values())
+        if not 1 <= total <= 30000:
+            raise ValueError("Total detailed labour must be 1–30000 whole minutes")
+        if form.get("nonoverlap") != "yes":
+            raise ValueError("Confirm the detailed stage estimates do not overlap")
+        fields["planned_minutes"] = total
+        fields["planned_stage_json"] = json.dumps(stages, sort_keys=True, separators=(",", ":"))
+    elif mode in ("", "aggregate"):
+        if form.get("clear_stages") == "yes":
+            fields["planned_stage_json"] = None
+        else:
+            if current and fields["planned_minutes"] != record["planned_minutes"]:
+                raise ValueError("Edit the detailed stages or explicitly replace them with a total-only plan")
+            fields["planned_stage_json"] = current
+    else:
+        raise ValueError("Unknown workshop plan mode")
+    return fields
+
+
 def save_workshop_plan(work_id, form, expected_revision, *, assistant_review=False):
     """Save draft-only estimates, never actual costs, labour or agreed prices."""
     if not HEX_ID.fullmatch(work_id):
         raise ValueError("Invalid native work ID")
     if type(expected_revision) is not int or not 0 <= expected_revision < 2**63 - 1:
         raise ValueError("Invalid draft revision")
-    fields = workshop_plan_fields(form)
     with connect() as db:
         _schema(db)
         _tables(db)
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("""SELECT w.status,w.revision,COALESCE(a.is_archived,0) AS is_archived,
-            p.planned_minutes,p.planned_material_pence,p.planned_sale_rate_pence
+        row = db.execute("""SELECT w.status,w.revision,w.service,COALESCE(a.is_archived,0) AS is_archived,
+            p.planned_minutes,p.planned_material_pence,p.planned_sale_rate_pence,
+            s.stage_json AS planned_stage_json
             FROM hq_work_records w JOIN hq_native_work_details d ON d.work_id=w.id
             LEFT JOIN hq_native_workshop_plans p ON p.work_id=w.id
+            LEFT JOIN hq_native_workshop_stage_plans s ON s.work_id=w.id
             LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
             WHERE w.id=? AND w.source_request_id=?""", (work_id, "HQ-" + work_id)).fetchone()
         if row is None:
@@ -579,6 +627,7 @@ def save_workshop_plan(work_id, form, expected_revision, *, assistant_review=Fal
         if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_historical_created_work'").fetchone()
                 and db.execute("SELECT 1 FROM hq_historical_created_work WHERE work_id=?", (work_id,)).fetchone()):
             raise ValueError("Historical work requires separate reconciliation before planning")
+        fields = workshop_plan_for_record(form, row)
         before = {key: row[key] for key in fields}
         if before == fields:
             if assistant_review and row["revision"] not in (expected_revision, expected_revision + 1):
@@ -594,6 +643,12 @@ def save_workshop_plan(work_id, form, expected_revision, *, assistant_review=Fal
             planned_sale_rate_pence=excluded.planned_sale_rate_pence""",
             (work_id, fields["planned_minutes"], fields["planned_material_pence"],
              fields["planned_sale_rate_pence"]))
+        if fields["planned_stage_json"] is None:
+            db.execute("DELETE FROM hq_native_workshop_stage_plans WHERE work_id=?", (work_id,))
+        else:
+            db.execute("""INSERT INTO hq_native_workshop_stage_plans(work_id,stage_json)
+                VALUES (?,?) ON CONFLICT(work_id) DO UPDATE SET stage_json=excluded.stage_json""",
+                (work_id, fields["planned_stage_json"]))
         db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=? AND revision=?",
                    (work_id, expected_revision))
         revision = expected_revision + 1
@@ -649,7 +704,7 @@ def review_native_draft(work_id):
     guide = native_price_guidance(record, session.get("google_sub")) if (
         not record["is_archived"] and record["status"] in ("draft", "ready_for_review")) else None
     return render_template("native_draft_review.html", record=record, guide=guide,
-                           csrf=session["csrf"], error=error), status
+                           csrf=session["csrf"], error=error, plan_stages=PLAN_STAGES), status
 
 
 # Vehicle details are edited in their own versioned operation, rather than
