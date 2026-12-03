@@ -11,6 +11,7 @@ from app import app
 from hq_assistant_actions import _signer
 from hq_native_work import create_native_work, native_work_record, update_native_work
 from hq_work_materials import material_ledger_snapshot, void_work_material
+from hq_work_expenses import expense_ledger_snapshot, void_work_expense
 from hq_work_time import time_ledger_snapshot, void_work_time
 from hq_work_progress import work_progress_snapshot, record_work_progress
 from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition
@@ -544,6 +545,52 @@ class AssistantActionsTests(unittest.TestCase):
             self.assertNotIn("action", result)
             self.assertTrue(result["private_contact_review"])
         self.assertEqual(native_work_record(ident), before)
+
+    def expense_command(self, ident, amount="12.50", category="disposal", note="Synthetic source"):
+        return f"Record job expense HQ-{ident}: {category} | £{amount} | Waste disposal | {note}"
+
+    def test_expense_review_confirm_replay_and_void(self):
+        ident = self.material_job()
+        before = native_work_record(ident)
+        saved_history = history()
+        review = self.proposal(self.expense_command(ident))
+        self.assertIn("£12.50", review["reply"])
+        self.assertTrue(review["private_contact_review"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(expense_ledger_snapshot(ident)["entry_count"], 0)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = expense_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["actual_expenses_pence"], 1250)
+        self.assertEqual(after["entries"][0]["source_note"], "Synthetic source")
+        self.assertEqual(native_work_record(ident)["price_pence"], before["price_pence"])
+        self.assertEqual(native_work_record(ident)["status"], before["status"])
+        self.assertNotIn("action", self.proposal(self.expense_command(ident)))
+        with app.app_context():
+            void_work_expense(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(expense_ledger_snapshot(ident)["entry_count"], 0)
+
+    def test_expense_rejects_missing_evidence_invalid_job_and_stale_review(self):
+        ident = self.material_job()
+        for command in (
+            self.expense_command(ident, amount="12.555"),
+            self.expense_command(ident, category="pay"),
+            self.expense_command(ident, note=""),
+            self.expense_command(self.make_work()),
+            "Record job expense ZZ00ZZZ: disposal | £12.50 | Waste | source",
+        ):
+            result = self.proposal(command)
+            self.assertNotIn("action", result)
+            self.assertTrue(result["private_contact_review"])
+        first = self.proposal(self.expense_command(ident))["action"]["token"]
+        second = self.proposal(self.expense_command(ident))["action"]["token"]
+        self.assertEqual(self.confirm_review(first).status_code, 200)
+        self.assertEqual(self.confirm_review(second).status_code, 409)
+        self.assertEqual(expense_ledger_snapshot(ident)["entry_count"], 1)
 
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
