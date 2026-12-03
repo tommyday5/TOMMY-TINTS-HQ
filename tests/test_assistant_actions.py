@@ -182,6 +182,46 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
 
+    def test_workshop_estimate_review_saves_only_native_plan_and_replays(self):
+        ident = self.make_work("quote")
+        before = native_work_record(ident)
+        command = f"Set draft estimate HQ-{ident}: 390 min | £54 materials | £70/h"
+        review = self.proposal(command)
+        self.assertIn("not measured time", review["reply"])
+        self.assertIn("£54.00", review["reply"])
+        self.assertEqual(native_work_record(ident)["planned_minutes"], before["planned_minutes"])
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["planned_minutes"], 390)
+        self.assertEqual(after["planned_material_pence"], 5400)
+        self.assertEqual(after["planned_sale_rate_pence"], 7000)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("price_pence", "deposit_pence", "status", "notes", "customer_id", "vehicle_id"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotIn("action", self.proposal(command))
+
+    def test_workshop_estimate_rejects_stale_approved_and_invalid_inputs(self):
+        ident = self.make_work("quote")
+        command = f"Set draft estimate {ident}: 390 min | £54 materials | £70/h"
+        for bad in (command.replace("390", "0"), command.replace("£54", "£-54"),
+                    command.replace("£70/h", "£10001/h"), command.replace(ident, "ZZ00ZZZ")):
+            self.assertNotIn("action", self.proposal(bad))
+        token = self.proposal(command)["action"]["token"]
+        current = native_work_record(ident)
+        fields = {key: current[key] for key in ("service", "customer_tier", "preferred_date", "preferred_time")}
+        update_native_work(ident, dict(fields, notes="Scope changed"), current["revision"])
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        token = self.proposal(command)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='approved',revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertNotIn("action", self.proposal(command))
+        self.assertIsNone(native_work_record(ident)["planned_minutes"])
+
     def test_review_create_draft_reuses_existing_customer_vehicle_and_blocks_duplicates(self):
         existing = native_work_record(self.make_work())
         command = "Create draft quote for ZZ00 ZZZ: Bodywork & Paint | trade | Repair rear quarter"
