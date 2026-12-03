@@ -661,16 +661,17 @@ _PRICE_EXAMPLE = ("Use: Review price HQ-WORK-ID: hours=6.5 | materials=54 | othe
                   "Example values only. Enter reviewed totals and non-overlapping commitments; zero only if known. "
                   "All amounts are pounds, capacity is monthly billable hours. To use the saved workshop estimate, "
                   "replace hours, materials and rate with plan=saved (all other inputs still required). "
+                  "Append | prepare draft offer after reviewed to request a private draft-price review from a saved plan. "
                   "Alternatively use the native Price & negotiation screen.")
 
 
-def _propose_price(message):
+def _propose_price(message, sid):
     if not _PRICE_COMMAND.match(message):
         return None
 
-    def reply(text):
+    def reply(text, action=None):
         # Financial assumptions are private, like local customer intake.
-        return dict(_preview_reply(text), private_contact_review=True)
+        return dict(_preview_reply(text, action), private_contact_review=True)
 
     parsed = _PRICE_PATTERN.fullmatch(message)
     if not parsed or len(message) > 500:
@@ -684,7 +685,10 @@ def _propose_price(message):
         target, raw = parsed.groups()
         ident = target.lower().removeprefix("hq-")
         parts = [part.strip() for part in raw.split("|")]
-        if parts[-1].lower().rstrip(".") != "reviewed":
+        prepare_offer = parts[-1].lower().rstrip(".") == "prepare draft offer"
+        if prepare_offer:
+            parts.pop()
+        if not parts or parts[-1].lower().rstrip(".") != "reviewed":
             return reply(_PRICE_EXAMPLE)
         values = {}
         use_saved = False
@@ -701,6 +705,8 @@ def _propose_price(message):
         required_fields = set(FIELDS) - ({"hours", "materials", "rate"} if use_saved else set())
         if set(values) != required_fields:
             return reply(_PRICE_EXAMPLE)
+        if prepare_offer and not use_saved:
+            return reply("Save the workshop estimate and use plan=saved before preparing a draft offer. Nothing changed.")
         cost = cost_overview_snapshot(ident)
         if (cost["source_request_id"] != "HQ-" + ident or cost["is_archived"]
                 or cost.get("historical_cost_baseline") is not None
@@ -727,7 +733,7 @@ def _propose_price(message):
     recorded = "Not set" if price is None else _format(Decimal(price) / 100)
     classification = "Recorded approved price" if cost["status"] in ("approved", "in_progress") else "Saved draft price"
     warning = (" An unsaved timer may contain further work." if cost["actual_time_costs"]["open_timer_state"] else "")
-    return reply(
+    summary = (
         f'Private scenario for HQ-{ident}, record revision {cost["revision"]}.\n' + plan_note +
         f'{classification}: {recorded}; trial offer: {_format(values["offer"])}.\n'
         f'Owner-entered planning floor: {_format(result["floor"])}; '
@@ -737,7 +743,39 @@ def _propose_price(message):
         f'effective return after entered direct costs: {_format(result["effective"])}/hour.\n'
         'Based only on reviewed inputs and known recorded cost lower bounds. Unknown or unrecorded costs, '
         'taxes and remaining work can change this scenario; it is not verified profitability.' + warning +
-        ' The recorded price is not proof of a customer agreement or payment. No price, agreement, payment or job record was changed. Use Price & negotiation on the exact job to review again.')
+        ' The recorded price is not proof of a customer agreement or payment. No price, agreement, payment or job record was changed.')
+    if not prepare_offer:
+        return reply(summary + " Use Price & negotiation on the exact job to review again.")
+    if not result["meets"]:
+        return reply(summary + " Below the reviewed planning floor; no draft offer prepared.")
+    if cost["actual_time_costs"]["open_timer_state"]:
+        return reply(summary + " Review the open timer before preparing a draft offer.")
+    try:
+        record = _draft_record("quote", ident)
+        if record["revision"] != cost["revision"]:
+            raise ValueError("The quotation changed since calculation. Request a fresh review.")
+        with closing(connect()) as db:
+            private_quote_price_guard(db, ident)
+        from hq_native_work import _draft_pence
+        # Reject fractions of a penny rather than silently rounding a customer offer.
+        if not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,2})?", values["offer"]):
+            raise ValueError("Enter the offer as pounds and whole pence.")
+        proposed = _draft_pence(values["offer"])
+        deposit = record["deposit_pence"]
+        if not 0 < proposed <= 100000000 or deposit > proposed:
+            raise ValueError("The proposed price must be positive, within the native limit and not below the existing deposit.")
+        if proposed == record["price_pence"]:
+            return reply(summary + " That proposed price is already saved.")
+        token = _signer().dumps(dict(kind=_QUOTE_PRICE_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], price_pence=proposed, deposit_pence=deposit))
+    except (ValueError, LookupError) as exc:
+        return reply(summary + " " + str(exc) + " Nothing changed.")
+    return reply(summary +
+        f'\nPrivate draft quote HQ-{ident} · {record["customer_name"]} · {record["registration"]}. '
+        f'Confirm to save the trial offer {_format(values["offer"])} as the draft price only; '
+        f'proposed deposit unchanged at {_format(Decimal(deposit) / 100)}. '
+        'No customer approval, invoice, booking, payment or message.',
+        dict(kind=_QUOTE_PRICE_KIND, token=token, work_id=ident))
 
 
 
@@ -750,7 +788,7 @@ def propose(message, sid):
     quote_price = _propose_quote_price(raw, sid)
     if quote_price is not None:
         return quote_price
-    price = _propose_price(raw)
+    price = _propose_price(raw, sid)
     if price is not None:
         return price
     vehicle = _propose_vehicle(raw, sid)
