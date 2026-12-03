@@ -13,7 +13,8 @@ from hq_native_work import (native_work_record, update_native_work, _tables, cre
     review_assistant_draft, workshop_plan_fields, save_workshop_plan)
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
-    CustomerCreationConflict)
+    CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
+    VehicleCreationConflict)
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
@@ -25,6 +26,9 @@ _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
+_VEHICLE_KIND = "create_native_vehicle"
+_VEHICLE_COMMAND = re.compile(r"(?:please\s+)?(?:create|add)\s+(?:a\s+)?(?:new\s+)?vehicle\b", re.I)
+_VEHICLE_PATTERN = re.compile(r"(?:please\s+)?create\s+vehicle\s+for\s+([0-9a-f]{32}):\s*([^|\n]{1,60})\|([^|\n]{1,60})\|([^|\n]{0,6})\|([^|\n]{1,20})", re.I)
 _CONTACT_KIND = "create_native_contact"
 _CONTACT_COMMAND = re.compile(r"(?:please\s+)?(?:create|add)\s+(?:a\s+)?(?:new\s+)?customer\b", re.I)
 _CONTACT_PATTERN = re.compile(r"(?:please\s+)?create\s+(?:a\s+)?(?:new\s+)?customer:\s*([^|\n]{1,160})\|([^|\n]{0,254})\|([^|\n]{0,40})", re.I)
@@ -434,6 +438,51 @@ def _apply_plan(review):
                 actions_executed=1, action=_PLAN_KIND, work_id=ident)
 
 
+def _propose_vehicle(message, sid):
+    if not _VEHICLE_COMMAND.match(message):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = _VEHICLE_PATTERN.fullmatch(message)
+    if not parsed or any(ord(c) < 32 for c in message):
+        return reply("Use: Create vehicle for CUSTOMER-ID: MAKE | MODEL | YEAR | REGISTRATION. Copy the exact customer ID from their HQ profile; leave year blank if unknown. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ customer storage is unavailable. Nothing changed.")
+    try:
+        customer_id, make, model, year, registration = (v.strip() for v in parsed.groups())
+        customer_id = customer_id.lower()
+        form, name, fingerprint = review_standalone_vehicle(customer_id, dict(
+            make=make, model=model, model_year=year, registration=registration,
+            operation_id=uuid.uuid4().hex))
+        token = _signer().dumps(dict(kind=_VEHICLE_KIND, audience=_audience(sid),
+                                     customer_id=customer_id, form=form,
+                                     customer_fingerprint=fingerprint))
+        if len(token) > 3800:
+            raise ValueError("This review is too large. Use the native vehicle form.")
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    return reply(
+        f'Existing customer: {name} (HQ ID {customer_id})\n'
+        f'New vehicle: {form["make"]} {form["model"]}\n'
+        f'Year: {form["model_year"] or "(not supplied)"}\n'
+        f'Registration: {form["registration"]}\n'
+        'Confirm to create one private vehicle. No job, account, booking or message will be created.',
+        dict(kind=_VEHICLE_KIND, token=token))
+
+
+def _apply_vehicle(review, actor):
+    try:
+        ident = create_standalone_vehicle(review["customer_id"], review["form"], actor,
+                                          assistant_customer_fingerprint=review["customer_fingerprint"])
+    except VehicleCreationConflict as exc:
+        raise StaleWorkRecordError("This vehicle review changed. Request a fresh review.") from exc
+    return dict(reply="Private vehicle saved. No job, booking or message created.",
+                actions_executed=1, action=_VEHICLE_KIND, vehicle_id=ident,
+                customer_id=review["customer_id"])
+
+
 def _propose_contact(message, sid):
     if not _CONTACT_COMMAND.match(message):
         return None
@@ -478,6 +527,9 @@ def propose(message, sid):
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    vehicle = _propose_vehicle(raw, sid)
+    if vehicle is not None:
+        return vehicle
     contact = _propose_contact(raw, sid)
     if contact is not None:
         return contact
@@ -557,9 +609,11 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
+    if review["kind"] == _VEHICLE_KIND:
+        return _apply_vehicle(review, actor)
     if review["kind"] == _CONTACT_KIND:
         return _apply_contact(review, actor)
     if review["kind"] == _PLAN_KIND:

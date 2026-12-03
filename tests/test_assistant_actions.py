@@ -227,6 +227,52 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(second["action"]["token"]).status_code, 400)
         self.assertNotIn("action", self.proposal("Create customer: Second Synthetic | second@example.invalid | 07000123456"))
 
+    def test_private_vehicle_review_confirm_replay_and_collision(self):
+        contact = self.proposal("Create customer: Synthetic Vehicle Owner | vehicle@example.invalid | ")
+        customer = self.confirm_review(contact["action"]["token"]).json["customer_id"]
+        previous = history()
+        command = f"Create vehicle for {customer}: Ford | Focus | 2020 | AB12 CDE"
+        review = self.proposal(command)
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("Synthetic Vehicle Owner", review["reply"])
+        self.assertEqual(history(), previous)
+        token = review["action"]["token"]
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_vehicles").fetchone()[0], 0)
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        duplicate = self.proposal(command)
+        saved = self.confirm_review(token)
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        ident = saved.json["vehicle_id"]
+        self.assertEqual(saved.json["customer_id"], customer)
+        self.assertEqual(self.confirm_review(token).json["vehicle_id"], ident)
+        self.assertEqual(self.confirm_review(duplicate["action"]["token"]).status_code, 400)
+        self.assertNotIn("action", self.proposal(command))
+        with connect() as db:
+            row = db.execute("SELECT * FROM hq_vehicles WHERE id=?", (ident,)).fetchone()
+            self.assertEqual(row["customer_id"], customer)
+            self.assertEqual(row["registration"], "AB12 CDE")
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_standalone_vehicle_events").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_records").fetchone()[0], 0)
+        self.assertEqual(history(), previous)
+
+    def test_private_vehicle_review_rejects_stale_customer_and_invalid_fields(self):
+        contact = self.proposal("Create customer: Original Synthetic | stale@example.invalid | ")
+        customer = self.confirm_review(contact["action"]["token"]).json["customer_id"]
+        for command in (f"Create vehicle for {customer}: Ford | Focus | 9999 | AB12 CDE",
+                        f"Create vehicle for {customer}: Ford | Focus | 2020 | ",
+                        "Add new vehicle without an exact customer ID"):
+            result = self.proposal(command)
+            self.assertTrue(result["private_contact_review"])
+            self.assertNotIn("action", result)
+        review = self.proposal(f"Create vehicle for {customer}: Ford | Focus | 2020 | AB12 CDE")
+        with connect() as db:
+            db.execute("UPDATE hq_customers SET name='Changed Synthetic' WHERE id=?", (customer,))
+        self.assertEqual(self.confirm_review(review["action"]["token"]).status_code, 409)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_vehicles").fetchone()[0], 0)
+
     def test_workshop_estimate_review_saves_only_native_plan_and_replays(self):
         ident = self.make_work("quote")
         before = native_work_record(ident)

@@ -165,3 +165,20 @@ test('customer creation confirms once and links only the returned canonical cust
   assert.equal(writes, 1);
   assert.equal(card.children[3].href, '/hq/customers/' + customerId);
 });
+
+
+test('private vehicle action requires confirmation and opens its returned customer', async () => {
+  const {doc} = setup();
+  const customerId = 'b'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'create_native_vehicle', token:'review'}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Private vehicle saved', action:'create_native_vehicle', actions_executed:1, customer_id:customerId, vehicle_id:'c'.repeat(32)};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and create private vehicle');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[3].href, '/hq/customers/' + customerId);
+});

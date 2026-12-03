@@ -345,7 +345,68 @@ def _vehicle_creation_tables(db):
         occurred_at TEXT NOT NULL)""")
 
 
-def create_standalone_vehicle(customer_id, payload, owner_identity):
+def _vehicle_customer_identity(db, customer_id):
+    row = db.execute("SELECT id,name,email,phone FROM hq_customers WHERE id=?",
+                     (customer_id,)).fetchone()
+    if row is None:
+        raise LookupError("HQ customer not found")
+    return dict(row)
+
+
+def _vehicle_customer_fingerprint(customer):
+    secret = current_app.secret_key
+    if not isinstance(secret, str) or not secret:
+        raise RuntimeError("Persistent HQ session secret required")
+    return hmac.new(secret.encode(), json.dumps(customer, sort_keys=True,
+                    separators=(",", ":")).encode(), hashlib.sha256).hexdigest()
+
+
+def _check_vehicle_creation(db, customer_id, fields):
+    customer = _vehicle_customer_identity(db, customer_id)
+    if db.execute("""SELECT 1 FROM hq_customer_archive_state
+        WHERE customer_id=? AND is_archived=1""", (customer_id,)).fetchone():
+        raise ValueError("Restore this archived customer before adding vehicles")
+    registration = fields["registration"]
+    if registration:
+        normalised = registration.replace(" ", "").replace("-", "")
+        if db.execute("""SELECT 1 FROM hq_vehicles WHERE
+            replace(replace(upper(registration),' ',''),'-','')=? LIMIT 1""",
+            (normalised,)).fetchone():
+            raise ValueError(
+                "That registration already exists in HQ. Open the existing vehicle instead.")
+    elif db.execute("""SELECT 1 FROM hq_vehicles
+        WHERE customer_id=? AND registration=''
+        AND lower(trim(make))=lower(trim(?))
+        AND lower(trim(model))=lower(trim(?))
+        AND model_year=? LIMIT 1""",
+        (customer_id, fields["make"], fields["model"],
+         fields["model_year"])).fetchone():
+        raise ValueError(
+            "An unregistered vehicle with these details already belongs to this customer. Review it first.")
+    return customer
+
+
+def review_standalone_vehicle(customer_id, payload):
+    """Read-only owner review using the same validation and collision checks as creation."""
+    from hq_native_work import _vehicle_fields
+    if not isinstance(customer_id, str) or not HEX_ID.fullmatch(customer_id):
+        raise ValueError("Invalid HQ customer reference")
+    fields = _vehicle_fields(payload)
+    if not fields["registration"].replace(" ", "").replace("-", ""):
+        raise ValueError("Use the native vehicle form if the registration is unknown")
+    operation_id = payload.get("operation_id", "")
+    if not isinstance(operation_id, str) or not HEX_ID.fullmatch(operation_id):
+        raise ValueError("Invalid vehicle submission identifier")
+    with connect() as db:
+        _schema(db)
+        _archive_tables(db)
+        db.execute("BEGIN")
+        customer = _check_vehicle_creation(db, customer_id, fields)
+    return (dict(fields, operation_id=operation_id), customer["name"],
+            _vehicle_customer_fingerprint(customer))
+
+
+def create_standalone_vehicle(customer_id, payload, owner_identity, *, assistant_customer_fingerprint=None):
     """Create a vehicle for an existing HQ customer, independently of any job.
 
     Atomic, idempotent and owner-gated by the calling route. Never creates
@@ -382,36 +443,17 @@ def create_standalone_vehicle(customer_id, payload, owner_identity):
                 raise VehicleCreationConflict(
                     "This vehicle form was already submitted with different details. Open a new form.")
             return prior["vehicle_id"]
-        if db.execute("SELECT 1 FROM hq_customers WHERE id=?",
-                      (customer_id,)).fetchone() is None:
-            raise LookupError("HQ customer not found")
-        if db.execute("""SELECT 1 FROM hq_customer_archive_state
-            WHERE customer_id=? AND is_archived=1""", (customer_id,)).fetchone():
-            raise ValueError("Restore this archived customer before adding vehicles")
-        registration = fields["registration"]
-        if registration:
-            normalised = registration.replace(" ", "").replace("-", "")
-            if db.execute("""SELECT 1 FROM hq_vehicles WHERE
-                replace(replace(upper(registration),' ',''),'-','')=? LIMIT 1""",
-                (normalised,)).fetchone():
-                raise ValueError(
-                    "That registration already exists in HQ. Open the existing vehicle instead.")
-        elif db.execute("""SELECT 1 FROM hq_vehicles
-            WHERE customer_id=? AND registration=''
-            AND lower(trim(make))=lower(trim(?))
-            AND lower(trim(model))=lower(trim(?))
-            AND model_year=? LIMIT 1""",
-            (customer_id, fields["make"], fields["model"],
-             fields["model_year"])).fetchone():
-            raise ValueError(
-                "An unregistered vehicle with these details already belongs to this customer. Review it first.")
+        customer = _check_vehicle_creation(db, customer_id, fields)
+        if assistant_customer_fingerprint is not None and not hmac.compare_digest(
+                _vehicle_customer_fingerprint(customer), assistant_customer_fingerprint):
+            raise VehicleCreationConflict("Customer details changed. Request a fresh vehicle review.")
         vehicle_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
         db.execute("""INSERT INTO hq_vehicles
             (id,customer_id,make,model,model_year,registration,created_at)
             VALUES (?,?,?,?,?,?,?)""",
             (vehicle_id, customer_id, fields["make"], fields["model"],
-             fields["model_year"], registration, now))
+             fields["model_year"], fields["registration"], now))
         db.execute("""INSERT INTO hq_standalone_vehicle_creations
             (operation_id,vehicle_id,customer_id,payload_fingerprint,actor_fingerprint,created_at)
             VALUES (?,?,?,?,?,?)""",
