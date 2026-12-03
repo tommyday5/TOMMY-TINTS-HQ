@@ -96,3 +96,20 @@ test('finished timer confirmation opens exact job time ledger and writes only af
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Finished timer saved');
 });
+
+test('internal work stage uses explicit confirmation and exact progress link', async () => {
+  const {doc} = setup();
+  const workId = 'd'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'internal_work_stage', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Internal work stage recorded', action:'internal_work_stage', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and record work stage');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/progress');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Internal work stage recorded');
+});

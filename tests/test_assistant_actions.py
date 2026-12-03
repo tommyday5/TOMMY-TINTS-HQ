@@ -12,6 +12,7 @@ from hq_assistant_actions import _signer
 from hq_native_work import create_native_work, native_work_record, update_native_work
 from hq_work_materials import material_ledger_snapshot, void_work_material
 from hq_work_time import time_ledger_snapshot, void_work_time
+from hq_work_progress import work_progress_snapshot, record_work_progress
 from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition
 from assistant_memory import history
 from customer_request_store import connect
@@ -287,6 +288,47 @@ class AssistantActionsTests(unittest.TestCase):
             timer_transition(ident, "discard", timer["revision"], uuid.uuid4().hex, timer["id"], reason="Synthetic review withdrawn")
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+
+    def test_internal_stage_review_confirm_replay_and_stale(self):
+        ident = self.material_job()
+        command = f"Record work stage HQ-{ident}: paint"
+        before = native_work_record(ident)
+        review = self.proposal(command)
+        self.assertIn("Paint / finish application", review["reply"])
+        self.assertEqual(review["action"]["work_id"], ident)
+        self.assertIsNone(work_progress_snapshot(ident)["current_stage"])
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        progress = work_progress_snapshot(ident)
+        self.assertEqual(progress["current_stage"], "paint")
+        self.assertEqual(len(progress["events"]), 1)
+        self.assertEqual(progress["revision"], before["revision"] + 1)
+        after = native_work_record(ident)
+        for key in ("price_pence", "status", "customer_id", "vehicle_id", "notes"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotIn("action", self.proposal(command))
+        with app.app_context():
+            record_work_progress(ident, "quality_check", progress["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(work_progress_snapshot(ident)["current_stage"], "quality_check")
+
+    def test_internal_stage_review_rejects_ambiguous_unsupported_and_stale(self):
+        ident = self.material_job()
+        for command in (
+            "Record work stage ZZ00ZZZ: paint",
+            f"Record work stage HQ-{ident}: completed",
+            f"Record work stage HQ-{self.make_work()}: paint",
+            "Record work stage HQ-" + "0" * 32 + ": paint",
+        ):
+            self.assertNotIn("action", self.proposal(command))
+        token = self.proposal(f"Record work stage HQ-{ident}: ready_for_collection")["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertIsNone(work_progress_snapshot(ident)["current_stage"])
 
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
