@@ -113,3 +113,20 @@ test('internal work stage uses explicit confirmation and exact progress link', a
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Internal work stage recorded');
 });
+
+test('new draft requires confirmation and only links the verified created ID', async () => {
+  const {doc} = setup();
+  const workId = 'e'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'create_native_draft', token:'review'}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Private draft saved', action:'create_native_draft', actions_executed:1, work_id:workId};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and create private draft');
+  assert.equal(card.children.length, 3);
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/edit');
+});
