@@ -70,6 +70,15 @@ def _actual_time_costs(db, work):
     price = work["approved_sale_price"]
     recorded = work["recorded_three_ledger_total_pence"]
     difference = margin = None
+    known_cost = work["partial_known_three_ledger_pence"]
+    # The partial total is useful when it already exceeds the approved price.
+    # Never imply a surplus from incomplete data, or conflate historical evidence.
+    known_cost_shortfall = (
+        known_cost - price
+        if (recorded is None and known_cost is not None and price is not None
+            and known_cost > price and work["historical_cost_baseline"] is None)
+        else None
+    )
     if price is not None and recorded is not None and work["historical_cost_baseline"] is None:
         difference = price - recorded
         if price:
@@ -87,7 +96,8 @@ def _actual_time_costs(db, work):
         "overrun_labour_cost_pence": (over * rate + 30) // 60 if over is not None and rate is not None else None,
         "overrun_sale_value_pence": (over * sale_rate + 30) // 60 if over is not None and sale_rate is not None else None,
         "labour_sale_value_pence": value["labour_value_pence"], "sale_rate_pence": sale_rate,
-        "recorded_cost_pence": recorded, "known_cost_pence": work["partial_known_three_ledger_pence"],
+        "recorded_cost_pence": recorded, "known_cost_pence": known_cost,
+        "known_cost_shortfall_pence": known_cost_shortfall,
         "approved_price_pence": price, "recorded_contribution_pence": difference,
         "recorded_margin_percent": margin,
         "open_timer_state": timer["state"] if timer and timer["state"] != "saved" else None,
