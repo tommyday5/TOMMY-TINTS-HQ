@@ -29,6 +29,12 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <nav class="no-print cost-nav"><a href="/?page=jobs&amp;job_id={{ work.id }}">← Job card</a><a href="/hq/work/{{ work.id }}/time">Job timer</a></nav>
 <h1 id="actual-time-costs">Recorded job costs</h1>
 <p class="cost-subtitle"><strong>{{ work.make }} {{ work.model }}{% if work.registration %} · {{ work.registration }}{% endif %}</strong><br>{{ work.customer_name }} · {{ work.service }}</p>
+<nav class="no-print cost-nav" aria-label="Jump to cost review section">
+  <a href="#actual-time-costs">Time and costs</a>
+  {% if work.kind == 'job' %}<a href="#customerCostExplanation">Customer rate and value</a>{% endif %}
+  <a href="#recorded-cost-allocations">Cost breakdown</a>
+  <a href="#private-cost-pdf">PDF</a>
+</nav>
 {% set actual=work.actual_time_costs %}
 {% macro duration(minutes) -%}{{ minutes // 60 }}h {{ minutes % 60 }}m{%- endmacro %}
 {% macro money(pence) -%}£{{ '%.2f'|format(pence/100) }}{%- endmacro %}
@@ -49,10 +55,27 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 {% if actual.missing_rate_count %}<p>{{ actual.missing_rate_count }} saved {{ 'entry needs' if actual.missing_rate_count == 1 else 'entries need' }} an internal hourly rate.{% if actual.known_labour_cost_pence is not none %} Entries with rates total {{ money(actual.known_labour_cost_pence) }}.{% endif %} <a class="no-print" href="/hq/work/{{ work.id }}/time?rates=missing#saved-time-entries">{{ 'Add missing rates' if actual.can_edit_time else 'View saved time entries' }}</a></p>{% endif %}
 {% if actual.variance_minutes and actual.variance_minutes > 0 %}
   {% if actual.overrun_labour_cost_pence is not none %}<p>Extra time at the recorded internal rate of {{ money(actual.internal_rate_pence) }}/h is valued at <strong>{{ money(actual.overrun_labour_cost_pence) }}</strong>.</p>{% endif %}
-  {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the saved customer rate of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
+  {% if actual.overrun_sale_value_pence is not none %}<p>Value of the extra time at the {{ 'standard Trade rate' if actual.sale_rate_source == 'trade_default' else 'saved customer rate' }} of {{ money(actual.sale_rate_pence) }}/h <strong>{{ money(actual.overrun_sale_value_pence) }}</strong>. Any price change requires a separate agreement.</p>{% endif %}
 {% endif %}
 {% if actual.recorded_contribution_pence is not none %}<p>Approved price less recorded labour, materials and expenses <strong>{{ money(actual.recorded_contribution_pence) }}{% if actual.recorded_margin_percent is not none %} ({{ actual.recorded_margin_percent }}% of price){% endif %}</strong>. This comparison covers entered costs only.</p>
+{% elif actual.known_cost_shortfall_pence is not none %}<p class="notice">Recorded costs already exceed the approved price by <strong>{{ money(actual.known_cost_shortfall_pence) }}</strong>. Some costs are still unconfirmed. This is not a final loss or a new customer price.</p>
 {% elif work.labour_entry_count or work.material_entry_count or work.expense_entry_count %}<p>The price comparison needs an approved price and costed entries for labour, materials and expenses, with any historical baseline reviewed separately.</p>{% endif %}
+{% if work.kind == 'job' and (actual.expected_minutes is none or actual.sale_rate_pence is none or not work.expense_entry_count or work.expense_unknown_count) %}
+<div class="no-print">
+<h3>What still needs checking</h3>
+<ul>
+{% if actual.expected_minutes is none %}
+<li>No expected time saved. Saved actual time is still counted. {% if work.status in ('draft','ready_for_review') and not work.is_archived %}<a href="/hq/work/{{ work.id }}/review">Review workshop estimate</a>{% elif actual.can_edit_time %}<a href="/hq/work/{{ work.id }}/time#serverTimer">Open job timer</a>{% endif %}</li>
+{% endif %}
+{% if actual.sale_rate_pence is none %}
+<li>No customer hourly rate saved. This is separate from internal labour cost. <a href="/hq/work/{{ work.id }}/labour-breakdown">{{ 'Review customer hourly rate' if work.status in ('draft','ready_for_review','approved','in_progress') and not work.is_archived else 'View labour breakdown' }}</a></li>
+{% endif %}
+{% if not work.expense_entry_count or work.expense_unknown_count %}
+<li>{{ 'Additional expenses not recorded; not assumed to be £0.' if not work.expense_entry_count else 'Some recorded expenses still need an amount.' }} <a href="{{ url_for('.edit_work_expenses', work_id=work.id) }}">{{ 'Review expenses' if not work.is_archived and work.status in ('approved','in_progress') else 'View expenses' }}</a></li>
+{% endif %}
+</ul>
+</div>
+{% endif %}
 </section>
 <section class="panel"><h2>Job details</h2>
 <p>{{ work.kind|capitalize }} · {{ work.status.replace('_',' ') }} · HQ revision {{ work.revision }}<br>HQ work reference <code>{{ work.id }}</code></p>
@@ -78,19 +101,20 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <p>Native equivalent of the workbook calculation, using saved active labour and recorded material / consumable usage only. The customer rate is separate from your internal labour rate.</p>
 <dl>
 <dt>Saved active labour</dt><dd>{{ x.minutes if x.minutes is not none else 'Not recorded' }}{% if x.minutes is not none %} minutes{% endif %}</dd>
-<dt>Saved customer rate per hour</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
+<dt>{{ 'Standard Trade rate per hour' if x.sale_rate_source == 'trade_default' else 'Saved customer rate per hour' }}</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
 <dt>Labour charge-out value</dt><dd>{{ amount(x.labour_value_pence) }}</dd>
 <dt>Recorded materials / consumables combined</dt><dd>{{ amount(x.recorded_direct_pence) }}</dd>
 <dt>Calculated recorded work value</dt><dd><strong>{{ amount(x.calculated_value_pence) }}</strong></dd>
 <dt>Recorded customer price ({{ 'approved' if work.approved_sale_price is not none else 'not approved' }})</dt><dd>{{ amount(x.recorded_price_pence) }}</dd>
 <dt>Calculated value minus recorded price</dt><dd>{{ amount(x.difference_pence) }}</dd>
 <dt>Recorded price less recorded direct materials</dt><dd>{{ amount(x.contribution_pence) }}</dd>
-<dt>Effective hourly contribution on those recorded inputs</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
+<dt>Approved or proposed price less materials, per saved hour (before labour and expenses)</dt><dd>{{ amount(x.hourly_contribution_pence) }}</dd>
 </dl>
+{% if x.sale_rate_source == 'trade_default' %}<p class="hint">This job is booked as Trade, so HQ uses the standard Trade rate for this valuation. It is not a saved job-specific rate or a change to the agreed price.</p>{% endif %}
 <p class="notice">Not final profit, cash received or an invoice. Direct usage entries are not proof of full material or consumable coverage; internal labour, VAT, overhead and other expenses are excluded. Historical baselines and unsaved timer time are excluded. Unknown amounts remain unknown. Review before any separate customer disclosure.</p>
 <p class="no-print"><a href="/hq/work/{{ work.id }}/labour-breakdown">Review or save customer hourly rate</a> · <a href="/hq/work/{{ work.id }}/time">Correct actual labour</a> · <a href="/hq/work/{{ work.id }}/materials">Correct actual materials</a></p>
 </section>{% endif %}
-<div class="grid">
+<div class="grid" id="recorded-cost-allocations">
 <section class="panel">
 <h2>Workshop labour</h2>
 <p>{{ work.labour_entry_count }} active time entries · {{ work.labour_minutes }} recorded minutes.</p>
@@ -160,6 +184,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <ul>{% for source in work.missing_sources %}<li>{{ source }}</li>{% endfor %}</ul>
 <p>The price comparison above covers recorded allocations. Final profit and cash receipts require reconciliation. This view excludes the existing manual profitability log to prevent double counting.</p>
 </section>
-<p class="no-print"><button type="button" onclick="window.print()">Print / save private review as PDF</button></p>
+<nav class="no-print cost-nav" id="private-cost-pdf" aria-label="Private cost review PDF"><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id) }}">Open private review PDF</a><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id, download=1) }}">Download private review PDF</a></nav>
+<p class="no-print hint">On iPhone, open the PDF and use Share to save or print. The report contains internal costs; do not give it to a customer.</p>
 <p class="hint">Read-only report sourced from one consistent HQ SQLite snapshot. Corrections are made in the versioned time, material and expense editors. No Sheets, payments, bookings or notifications are changed.</p>
 </main>{% set hq_mobile_section="jobs" %}{% include "_hq_mobile_nav.html" %}</body></html>

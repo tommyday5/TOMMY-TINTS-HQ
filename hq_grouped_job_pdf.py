@@ -32,7 +32,7 @@ def money(value):
     return '£{:,.2f}'.format(value / 100) if value is not None else 'Not recorded'
 
 
-def grouped_snapshot(ids, disclose_materials=False, customer_id=None):
+def grouped_snapshot(ids, disclose_materials=False, customer_id=None, disclose_usage=False):
     if not 1 <= len(ids) <= 20 or len(set(ids)) != len(ids) or any(not ID.fullmatch(i) for i in ids):
         raise ValueError('Select between 1 and 20 different HQ jobs.')
     result = []
@@ -56,7 +56,8 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None):
             customer = row['customer_id']
             c = cost_overview_in_snapshot(db, ident)
             plan = c['workshop_plan_comparison'] or {}
-            rate = plan.get('planned_sale_rate_pence')
+            rate = c['customer_cost_explanation']['sale_rate_pence']
+            rate_source = c['customer_cost_explanation'].get('sale_rate_source')
             stages = [dict(label=WORK_STAGES.get(r['stage'],'Recorded work'), minutes=r['minutes'])
                       for r in db.execute('''SELECT stage,SUM(minutes) minutes FROM hq_work_time_entries
                       WHERE work_id=? AND voided_at IS NULL GROUP BY stage ORDER BY stage''',(ident,))]
@@ -65,12 +66,23 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None):
                 vehicle=' '.join(filter(None, (c['make'], c['model'], c['registration']))), service=c['service'],
                 description=row['description'], status=c['status'].replace('_',' '),
                 minutes=c['labour_minutes'], has_time=bool(c['labour_entry_count']), stages=stages,
-                rate=rate, labour=(c['labour_minutes'] * rate + 30)//60 if rate is not None and c['labour_entry_count'] else None,
+                rate=rate, rate_source=rate_source, labour=(c['labour_minutes'] * rate + 30)//60 if rate is not None and c['labour_entry_count'] else None,
                 price=c['price_pence'])
             if disclose_materials:
                 item.update(estimated_materials=plan.get('planned_material_pence'),
                     actual_materials=c['material_recorded_total_pence'],
                     material_entries=c['material_entry_count'], missing_materials=c['material_unknown_count'])
+            if disclose_usage:
+                lines = db.execute("""SELECT material_name, unit, SUM(quantity_milli) quantity_milli
+                    FROM hq_work_material_entries WHERE work_id=? AND voided_at IS NULL
+                    GROUP BY material_name, unit ORDER BY material_name COLLATE NOCASE, unit
+                    LIMIT 101""", (ident,)).fetchall()
+                if len(lines) > 100:
+                    raise ValueError('This job has more than 100 material lines. Untick material usage to continue.')
+                # The explicit usage preview shows only name and quantity. Cost,
+                # supplier notes and allocation evidence are not part of it.
+                item['material_usage'] = [dict(name=line['material_name'],
+                    quantity=_quantity(line['quantity_milli']), unit=line['unit']) for line in lines]
             result.append(item)
     return result
 
@@ -86,6 +98,11 @@ def signer():
 def _duration(minutes):
     hours, remainder = divmod(minutes, 60)
     return f"{hours}h {remainder:02d}m"
+
+
+def _quantity(quantity_milli):
+    whole, fraction = divmod(quantity_milli, 1000)
+    return (f"{whole}.{fraction:03d}".rstrip("0") if fraction else str(whole))
 
 
 def pdf_bytes(rows, materials, date):
@@ -107,8 +124,9 @@ def pdf_bytes(rows, materials, date):
         block.append(Spacer(1, 4 * mm))
         values = [
             ("Saved working time", _duration(row["minutes"]) if row["has_time"] else "Not recorded"),
-            ("Customer hourly rate", money(row["rate"]) + " / hour" if row["rate"] is not None else "Not recorded"),
-            ("Labour value at customer rate", money(row["labour"])),
+            ("Standard trade rate (reference)" if row.get("rate_source") == "trade_default"
+             else "Customer hourly rate", money(row["rate"]) + " / hour" if row["rate"] is not None else "Not recorded"),
+            ("Labour value at shown rate", money(row["labour"])),
         ]
         if materials:
             recorded = "Incomplete - some costs unknown" if row["missing_materials"] else money(row["actual_materials"])
@@ -119,7 +137,12 @@ def pdf_bytes(rows, materials, date):
         if row["stages"]:
             stages = "    /    ".join(f"{stage['label']}  {_duration(stage['minutes'])}" for stage in row["stages"])
             block.extend([Spacer(1, 3 * mm), p("Saved time by stage", "label"), p(stages, "muted")])
-        story.extend([KeepTogether(block), Spacer(1, 6 * mm)])
+        story.append(KeepTogether(block))
+        if "material_usage" in row:
+            story.extend([Spacer(1, 3 * mm), p("Recorded materials used", "label")])
+            story.extend([p(f"{line['name']}  ·  {line['quantity']} {line['unit']}")
+                          for line in row["material_usage"]] or [p("No active material usage recorded.", "muted")])
+        story.append(Spacer(1, 6 * mm))
 
     story.append(p("Time covers saved active work. Breaks, reversed entries and unsaved sessions are excluded. "
                    "Labour values and any material figures explain the work and do not change its recorded price. "
@@ -147,7 +170,8 @@ def _reviewed_pdf(payload, customer_id, *, attachment):
     if payload["actor"] != actor or payload.get("customer_id") != customer_id:
         abort(403)
     try:
-        rows = grouped_snapshot(payload["ids"], payload["materials"], customer_id)
+        rows = grouped_snapshot(payload["ids"], payload["materials"], customer_id,
+                                disclose_usage=payload.get("usage", False))
     except ValueError:
         abort(409, "This selection changed. Reopen grouped jobs and preview it again.")
     if stamp(rows) != payload['stamp']:
@@ -184,6 +208,25 @@ def grouped_job_breakdown():
     selected = []
     rows = token = error = None
     materials = False
+    usage = False
+    if request.method == 'GET' and 'job_id' in request.args:
+        initial_job = request.args.get('job_id', '')
+        if not ID.fullmatch(initial_job):
+            abort(404)
+        try:
+            with connect() as db:
+                _schema(db)
+                original = db.execute("""SELECT w.customer_id FROM hq_work_records w
+                    LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+                    WHERE w.id=? AND w.kind='job' AND w.status!='cancelled'
+                        AND COALESCE(a.is_archived,0)=0""", (initial_job,)).fetchone()
+        except (OSError, sqlite3.Error):
+            abort(503)
+        if original is None or (customer_id is not None and original['customer_id'] != customer_id):
+            abort(404)
+        customer_id = original['customer_id']
+        selected = [initial_job]
+        usage = request.args.get('include_usage') == '1'
     if request.method == 'POST':
         if request.content_length is None or request.content_length > 16384:
             abort(413)
@@ -196,6 +239,7 @@ def grouped_job_breakdown():
         offset_value = request.form.get('offset', offset_value)
         selected = request.form.getlist('jobs')
         materials = request.form.get('materials') == 'yes'
+        usage = request.form.get('usage') == 'yes'
         actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
         try:
             if action == 'pdf':
@@ -208,9 +252,9 @@ def grouped_job_breakdown():
             if len(selected) > 20:
                 raise ValueError('Choose up to 20 jobs. Untick a job before continuing.')
             if action in ('preview', 'preview_file'):
-                rows = grouped_snapshot(selected, materials, customer_id)
+                rows = grouped_snapshot(selected, materials, customer_id, disclose_usage=usage)
                 date = datetime.now(ZoneInfo('Europe/London')).strftime('%d %B %Y, %H:%M UK')
-                token = signer().dumps(dict(ids=selected, materials=materials, stamp=stamp(rows),
+                token = signer().dumps(dict(ids=selected, materials=materials, usage=usage, stamp=stamp(rows),
                                             actor=actor, date=date, customer_id=customer_id))
                 if action == 'preview_file':
                     return redirect(_file_url(token), 303)
@@ -244,7 +288,7 @@ def grouped_job_breakdown():
         abort(503)
     visible = {job['id'] for job in page['records']}
     response = current_app.make_response(render_template(
-        'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials,
+        'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials, usage=usage,
         error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
         preview_file_url=_file_url(token) if token else None,
         customer_name=customer_name, selected=selected,

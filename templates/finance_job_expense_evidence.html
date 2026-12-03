@@ -3,6 +3,8 @@
 {% macro money(pence) %}{{ "£{:,.2f}".format(pence/100) }}{% endmacro %}
 <p><a href="/hq/finance/monthly-target">Monthly finance review</a></p>
 <h1>Job expense debit evidence</h1><p>Cross-reference an existing job expense to an exact reviewed cash debit. Both already exist: this does not add cash, cost, supplier payment, bank verification or profit. Match a whole reviewed unsplit debit, or one exact numbered classified split expense line. Each line can be linked only once. A changed debit or replaced expense makes the evidence stale.</p>
+{% if selected_expense %}<p><a href="{{ url_for('native_work.edit_work_expenses', work_id=selected_expense.work_id) }}">← Back to this job’s expenses</a></p>
+<p>Selected expense: <strong>{{ selected_expense.description }} · {{ money(selected_expense.allocated_cost_pence) }}</strong>. No link is saved until you review and confirm the match.</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if proposal %}<article><h2>Review exact evidence</h2>
 <p>Job <a href="/hq/work/{{ proposal.data.expense.work_id }}/costs">{{ proposal.data.expense.work_id }}</a> · {{ proposal.data.expense.description }} · {{ money(proposal.data.expense.allocated_cost_pence) }}</p>
@@ -12,7 +14,7 @@
 <input type="hidden" name="split_line" value="{{ proposal.data.split_line|default('') }}"><input type="hidden" name="reason" value="{{ proposal.data.reason }}"><input type="hidden" name="approval" value="{{ proposal.approval }}"><input type="hidden" name="operation" value="{{ operation }}">
 <label><input type="checkbox" name="confirm" value="yes" required> I reviewed the source evidence and approve this exact cross-reference only.</label><button>Save expense evidence link</button></form></article>{% endif %}
 <form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="action" value="preview">
-<label>Existing job expense ID<input name="expense" list="expenses" required maxlength="32" pattern="[0-9a-f]{32}"></label>
+<label>Existing job expense ID<input name="expense" list="expenses" value="{{ proposal.data.expense.entry_id if proposal else (selected_expense.entry_id if selected_expense else '') }}" required maxlength="32" pattern="[0-9a-f]{32}"></label>
 <datalist id="expenses">{% for e in expenses %}<option value="{{ e.entry_id }}">{{ e.description }} · {{ money(e.allocated_cost_pence) }} · {{ e.work_id }}</option>{% endfor %}</datalist>
 <label>Existing native debit ID<input name="transaction" list="transactions" required maxlength="32" pattern="[0-9a-f]{32}"></label>
 <datalist id="transactions">{% for t in transactions %}<option value="{{ t.id }}">{{ t.day }} · {{ t.description }} · {{ money(t.amount) }}{% if t.expense_lines %} · split{% endif %}</option>{% endfor %}</datalist>
