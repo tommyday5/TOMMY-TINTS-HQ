@@ -61,7 +61,7 @@ def _tables(db):
         planned_sale_rate_pence INTEGER CHECK(planned_sale_rate_pence BETWEEN 0 AND 1000000)
     )""")
     db.execute("""CREATE TABLE IF NOT EXISTS hq_native_workshop_stage_plans (
-        work_id TEXT PRIMARY KEY REFERENCES hq_native_work_records(id),
+        work_id TEXT PRIMARY KEY REFERENCES hq_work_records(id),
         stage_json TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS hq_native_work_operations(
         operation_id TEXT PRIMARY KEY, work_id TEXT NOT NULL UNIQUE,
