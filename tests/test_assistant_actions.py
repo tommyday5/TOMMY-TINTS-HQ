@@ -569,6 +569,28 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(history(), saved_history)
         self.assertEqual(native_work_record(ident), before)
 
+    def test_saved_plan_price_scenario_reuses_native_estimate_without_writing(self):
+        ident = self.make_work("quote")
+        command = (f"Review price HQ-{ident}: plan=saved | other=0 | monthly=6100 | "
+                   "growth=0 | debt=0 | drawings=0 | capacity=100 | offer=420 | reviewed")
+        self.assertIn("estimate is incomplete", self.proposal(command)["reply"])
+        plan = (f"Set draft estimate HQ-{ident}: prep=60 | repair=120 | colour=30 | priming=30 | "
+                "paint=45 | finishing=30 | reassembly=15 | blending=0 | £54 materials | £70/h | nonoverlap")
+        self.assertEqual(self.confirm_review(self.proposal(plan)["action"]["token"]).status_code, 200)
+        before = native_work_record(ident)
+        saved_history = history()
+        review = self.proposal(command)
+        self.assertIn("Saved workshop estimate: 330 minutes", review["reply"])
+        self.assertIn("planning floor: £439.00; shortfall: £19.00", review["reply"])
+        self.assertNotIn("action", review)
+        self.assertTrue(review["private_contact_review"])
+        for bad in (command.replace("plan=saved", "plan=saved | hours=1"),
+                    command.replace("plan=saved", "plan=saved | plan=saved"),
+                    command.replace(" | other=0", "")):
+            self.assertIn("Example values only", self.proposal(bad)["reply"])
+        self.assertEqual(native_work_record(ident), before)
+        self.assertEqual(history(), saved_history)
+
     def test_price_scenario_rejects_missing_ambiguous_and_understated_costs(self):
         ident = self.material_job()
         token = self.proposal(self.material_command(ident))["action"]["token"]
