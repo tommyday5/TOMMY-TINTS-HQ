@@ -12,6 +12,8 @@ from customer_request_store import connect, storage_ready
 from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
     review_assistant_draft, workshop_plan_fields, save_workshop_plan)
 from hq_core_records import _schema, StaleWorkRecordError
+from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
+    CustomerCreationConflict)
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
@@ -23,6 +25,9 @@ _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
+_CONTACT_KIND = "create_native_contact"
+_CONTACT_COMMAND = re.compile(r"(?:please\s+)?(?:create|add)\s+(?:a\s+)?(?:new\s+)?customer\b", re.I)
+_CONTACT_PATTERN = re.compile(r"(?:please\s+)?create\s+(?:a\s+)?(?:new\s+)?customer:\s*([^|\n]{1,160})\|([^|\n]{0,254})\|([^|\n]{0,40})", re.I)
 _PLAN_KIND = "draft_workshop_estimate"
 _PLAN_COMMAND = re.compile(r"(?:please\s+)?set\s+draft\s+estimate\b", re.I)
 _PLAN_PATTERN = re.compile(
@@ -429,11 +434,53 @@ def _apply_plan(review):
                 actions_executed=1, action=_PLAN_KIND, work_id=ident)
 
 
+def _propose_contact(message, sid):
+    if not _CONTACT_COMMAND.match(message):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = _CONTACT_PATTERN.fullmatch(message)
+    if not parsed or any(ord(c) < 32 for c in message):
+        return reply("Use: Create customer: NAME | EMAIL | PHONE. Leave one contact field blank if unknown. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ customer storage is unavailable. Nothing changed.")
+    try:
+        name, email, phone = (value.strip() for value in parsed.groups())
+        form = review_standalone_customer(dict(name=name, email=email, phone=phone,
+                                              operation_id=uuid.uuid4().hex))
+        token = _signer().dumps(dict(kind=_CONTACT_KIND, audience=_audience(sid), form=form))
+        if len(token) > 3800:
+            raise ValueError("This review is too large. Use the native customer form.")
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    return reply(
+        f'New private HQ customer: {form["name"]}\n'
+        f'Email: {form["email"] or "(not supplied)"}\n'
+        f'Telephone: {form["phone"] or "(not supplied)"}\n'
+        'Confirm to create a standalone internal contact. No customer account, vehicle, job, '
+        'historical linkage, booking or message will be created.',
+        dict(kind=_CONTACT_KIND, token=token))
+
+
+def _apply_contact(review, actor):
+    try:
+        ident = create_standalone_customer(review["form"], actor)
+    except CustomerCreationConflict as exc:
+        raise StaleWorkRecordError("This contact submission changed. Request a fresh review.") from exc
+    return dict(reply="Private customer saved. No account, job, booking or message created.",
+                actions_executed=1, action=_CONTACT_KIND, customer_id=ident)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    contact = _propose_contact(raw, sid)
+    if contact is not None:
+        return contact
     plan = _propose_plan(raw, sid)
     if plan is not None:
         return plan
@@ -510,9 +557,11 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
+    if review["kind"] == _CONTACT_KIND:
+        return _apply_contact(review, actor)
     if review["kind"] == _PLAN_KIND:
         return _apply_plan(review)
     if review["kind"] == _CREATE_KIND:
