@@ -719,7 +719,7 @@ def _propose_price(message):
                           materials=str(Decimal(materials) / 100), rate=str(Decimal(rate) / 100))
             plan_note = (f'Saved workshop estimate: {minutes} minutes (hours rounded up to six decimal places), '
                          f'{_format(values["materials"])} estimated materials, {_format(values["rate"])}/hour selling rate. '
-                         'These are estimates, not actual costs. Review remaining work and costs before negotiating.\\n')
+                         'These are estimates, not actual costs. Review remaining work and costs before negotiating.\n')
         result = calculate_for_work(values, cost)
     except (ValueError, LookupError) as exc:
         return reply(str(exc) + " Nothing changed.")
