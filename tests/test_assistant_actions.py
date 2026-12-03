@@ -11,6 +11,8 @@ from app import app
 from hq_assistant_actions import _signer
 from hq_native_work import create_native_work, native_work_record, update_native_work
 from hq_work_materials import material_ledger_snapshot, void_work_material
+from hq_work_time import time_ledger_snapshot, void_work_time
+from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition
 from assistant_memory import history
 from customer_request_store import connect
 from hq_auth import issue_session
@@ -232,6 +234,59 @@ class AssistantActionsTests(unittest.TestCase):
             db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+
+    def finished_timer(self, ident):
+        with app.app_context(), patch("hq_work_timer.now", return_value=1000):
+            timer_transition(ident, "start", -1, uuid.uuid4().hex)
+            timer = timer_snapshot(ident)
+        with app.app_context(), patch("hq_work_timer.now", return_value=4725):
+            timer_transition(ident, "finish", timer["revision"], uuid.uuid4().hex, timer["id"])
+        return timer["id"]
+
+    def test_review_finished_timer_saves_actual_minutes_once_without_assumed_rate(self):
+        ident = self.material_job()
+        timer_id = self.finished_timer(ident)
+        command = f"Review finished timer HQ-{ident}: repair"
+        review = self.proposal(command)
+        self.assertIn("Save 62 whole minutes", review["reply"])
+        self.assertEqual(review["action"]["work_id"], ident)
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["minutes_total"], 62)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["entries"][0]["stage"], "repair")
+        self.assertIsNone(after["actual_labour_cost_pence"])
+        self.assertEqual(after["price_pence"], 55000)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM hq_timer_sessions WHERE id=?", (timer_id,)).fetchone()[0], "saved")
+        self.assertNotIn("action", self.proposal(command))
+        with app.app_context():
+            void_work_time(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+
+    def test_finished_timer_review_rejects_missing_invalid_or_changed_record(self):
+        ident = self.material_job()
+        command = f"Review finished timer HQ-{ident}: paint"
+        self.assertNotIn("action", self.proposal(command))
+        self.finished_timer(ident)
+        self.assertNotIn("action", self.proposal(f"Review finished timer HQ-{ident}: fake_stage"))
+        self.assertNotIn("action", self.proposal("Review finished timer ZZ00ZZZ: paint"))
+        token = self.proposal(command)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        token = self.proposal(command)["action"]["token"]
+        with app.app_context():
+            timer = timer_snapshot(ident)
+            timer_transition(ident, "discard", timer["revision"], uuid.uuid4().hex, timer["id"], reason="Synthetic review withdrawn")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
 
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
