@@ -650,3 +650,19 @@ class AssistantActionsTests(unittest.TestCase):
             db.execute("UPDATE hq_work_records SET status='approved',revision=revision+1 WHERE id=?", (ident,))
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["price_pence"], 45000)
+
+    def test_quote_price_link_added_between_review_and_confirmation_blocks_write(self):
+        from hq_job_sync import schema
+        ident = self.make_work("quote")
+        command = f"Set draft quote price {ident}: £550"
+        before = native_work_record(ident)
+        token = self.proposal(command)["action"]["token"]
+        with connect() as db:
+            schema(db)
+            db.execute("INSERT INTO hq_job_sheet_links VALUES(?,?,?,?)",
+                       (ident, "synthetic-workbook", "TEST-QUOTE", "{}"))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertNotIn("action", self.proposal(command))
+        self.assertEqual(native_work_record(ident)["price_pence"], before["price_pence"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
