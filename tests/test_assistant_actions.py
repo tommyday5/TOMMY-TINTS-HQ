@@ -596,3 +596,57 @@ class AssistantActionsTests(unittest.TestCase):
         response = self.client.get("/?page=assistant")
         self.assertIn("/static/hq-assistant-actions.js", response.get_data(as_text=True))
         self.assertIn("Update my clearcoat to", response.get_data(as_text=True))
+
+
+    def test_private_draft_quote_price_review_preserves_deposit_and_replays(self):
+        from hq_core_records import set_draft_financials
+        ident = self.make_work("quote")
+        initial = native_work_record(ident)
+        set_draft_financials(ident, 40000, 5000, initial["revision"])
+        before = native_work_record(ident)
+        command = f"Set draft quote price HQ-{ident}: £550.25"
+        review = self.proposal(command)
+        self.assertIn("£400.00", review["reply"])
+        self.assertIn("£550.25", review["reply"])
+        self.assertTrue(review["private_contact_review"])
+        self.assertEqual(history(), [])
+        self.assertEqual(native_work_record(ident)["price_pence"], 40000)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["price_pence"], 55025)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("deposit_pence", "status", "notes", "customer_id", "vehicle_id", "preferred_date", "preferred_time"):
+            self.assertEqual(after[key], before[key])
+        self.assertNotIn("action", self.proposal(command))
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_audit WHERE work_id=? AND action='financials'", (ident,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
+        fields = {k: after[k] for k in ("service","customer_tier","preferred_date","preferred_time")}
+        update_native_work(ident, dict(fields, notes="New scope"), after["revision"])
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+
+    def test_private_quote_price_rejects_invalid_amount_stale_and_linked(self):
+        from hq_core_records import set_draft_financials
+        ident = self.make_work("quote")
+        job = self.make_work("job")
+        current = native_work_record(ident)
+        set_draft_financials(ident, 40000, 5000, current["revision"])
+        for command in (f"Set draft quote price {ident}: £0",
+                        f"Set draft quote price {ident}: £49.99",
+                        f"Set draft quote price {job}: £550",
+                        "Set draft quote price ZZ00ZZZ: £550"):
+            self.assertNotIn("action", self.proposal(command))
+        command = f"Set draft quote price {ident}: £550"
+        token = self.proposal(command)["action"]["token"]
+        current = native_work_record(ident)
+        set_draft_financials(ident, 45000, 6000, current["revision"])
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(native_work_record(ident)["price_pence"], 45000)
+        token = self.proposal(command)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET status='approved',revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(native_work_record(ident)["price_pence"], 45000)
