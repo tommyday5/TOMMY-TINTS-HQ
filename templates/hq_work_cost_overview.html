@@ -24,7 +24,7 @@ button{background:#da132b;border:1px solid #ff314a;border-radius:8px;color:white
 a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3px}
 @media(max-width:600px){.grid{grid-template-columns:1fr}}
 @media print{body{background:white;color:black;padding:0}.panel{background:white;color:black;border:1px solid #555;break-inside:avoid}.number{color:black}p,.hint{color:#333}.no-print{display:none}.notice{background:white;color:black;border-color:#888}}
-</style></head><body><main>
+</style><script defer src="/static/hq-document-print.js"></script></head><body><main>
 <header class="cost-brand"><img src="/static/company-logo-approved.webp" alt="Tommy Tints"><span class="cost-classification">Private · Internal costs</span></header>
 <nav class="no-print cost-nav"><a href="/?page=jobs&amp;job_id={{ work.id }}">← Job card</a><a href="/hq/work/{{ work.id }}/time">Job timer</a></nav>
 <h1 id="actual-time-costs">Recorded job costs</h1>
@@ -190,7 +190,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <ul>{% for source in work.missing_sources %}<li>{{ source }}</li>{% endfor %}</ul>
 <p>The price comparison above covers recorded allocations. Final profit and cash receipts require reconciliation. This view excludes the existing manual profitability log to prevent double counting.</p>
 </section>
-<nav class="no-print cost-nav" id="private-cost-pdf" aria-label="Private cost review PDF"><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id) }}">Open private review PDF</a><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id, download=1) }}">Download private review PDF</a></nav>
-<p class="no-print hint">On iPhone, open the PDF and use Share to save or print. The report contains internal costs; do not give it to a customer.</p>
+<nav class="no-print cost-nav" id="private-cost-pdf" aria-label="Private cost review PDF"><button type="button" data-hq-print hidden>Print private review</button><a href="{{ url_for('native_work.work_cost_review_pdf', work_id=work.id, download=1) }}" download>Download private review PDF</a></nav>
+<p class="no-print hint">Private copy only. It contains internal costs.{% if work.kind == "job" and not work.is_archived and work.status != "cancelled" %} <a href="{{ url_for('native_work.grouped_job_breakdown', job_id=work.id, include_usage=1, review=1) }}">Open customer-safe PDF</a>{% endif %}</p>
 <p class="hint">Read-only report sourced from one consistent HQ SQLite snapshot. Corrections are made in the versioned time, material and expense editors. No Sheets, payments, bookings or notifications are changed.</p>
 </main>{% set hq_mobile_section="jobs" %}{% include "_hq_mobile_nav.html" %}</body></html>

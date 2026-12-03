@@ -67,7 +67,7 @@ function renderJobActuals(host, jobId, actuals, loadingMessage) {
   const timerLabel = actuals && actuals.can_edit_time === false ? "View job time" : "Job timer";
   link(state === "review" ? "Review and save time" : timerLabel, "/time");
   link("Full job costs", "/costs#actual-time-costs");
-  link("Customer labour PDF", "/labour-breakdown");
+  link("Labour-only PDF", "/labour-breakdown");
   host.append(links);
 }
 
