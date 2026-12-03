@@ -11,7 +11,7 @@ from hq_auth_store import auth_db
 from hq_core_records import create_test_job, change_work_status, StaleWorkRecordError
 from hq_work_archive import set_work_archived
 from hq_work_timer import snapshot, transition, history, open_timer_jobs
-from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time, correct_work_time_rate, correct_work_time_minutes
+from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time, restore_voided_work_time, correct_work_time_rate, correct_work_time_minutes
 
 class PersistentTimerTests(unittest.TestCase):
     def setUp(self):
@@ -64,6 +64,58 @@ class PersistentTimerTests(unittest.TestCase):
         with connect() as db:
             row=db.execute("SELECT * FROM hq_timer_sessions WHERE id=?",(sid,)).fetchone()
             self.assertEqual((row["state"],row["entry_id"],row["active_seconds"]),("saved",first,210))
+
+    def test_restore_exact_measured_time_from_job_timer_and_never_count_it_twice(self):
+        self.command("start")
+        sid = snapshot(self.job)["id"]
+        self.now.return_value += 2340
+        self.command("finish", 0, sid)
+        entry = append_work_time(self.job, {"operation_id": sid, "minutes": "39",
+            "stage": "repair", "hourly_cost_pence": "2400", "note": "Synthetic"}, 0, "owner")
+        void_work_time(self.job, entry, 1, "owner")
+        url = f"/hq/work/{self.job}/time"
+        route = f"{url}/{entry}/restore"
+        c = app.test_client()
+        self.assertEqual(c.post(route).status_code, 302)
+        with c.session_transaction() as session, auth_db() as db:
+            session.update(hq_sid=issue_session(db, "owner"), google_sub="owner", csrf="test")
+        review = c.get(url + "?history=1")
+        self.assertIn(b"Restore 39 minutes", review.data)
+        self.assertIn(route.encode(), review.data)
+        self.assertEqual(time_ledger_snapshot(self.job)["minutes_total"], 0)
+        self.assertEqual(c.post(route, data={"csrf": "wrong", "revision": "2", "confirm": "yes"}).status_code, 403)
+        self.assertEqual(c.post(route, data={"csrf": "test", "revision": "2"}).status_code, 400)
+        payload = {"csrf": "test", "revision": "2", "confirm": "yes"}
+        restored = c.post(route, data=payload, follow_redirects=True)
+        self.assertIn(b"Original time entry restored", restored.data)
+        self.assertNotIn(route.encode(), restored.data)
+        repeated = c.post(route, data=payload)
+        self.assertIn("conflict=1", repeated.location)
+        ledger = time_ledger_snapshot(self.job)
+        self.assertEqual((ledger["entry_count"], ledger["history_count"], ledger["minutes_total"],
+                          ledger["actual_labour_cost_pence"]), (1, 1, 39, 1560))
+        self.assertEqual(ledger["entries"][0]["entry_id"], entry)
+        with connect() as db:
+            row = db.execute("SELECT entry_id,active_seconds,state FROM hq_timer_sessions WHERE id=?", (sid,)).fetchone()
+            self.assertEqual(tuple(row), (entry, 2340, "saved"))
+            audits = [r[0] for r in db.execute("SELECT action FROM hq_work_audit WHERE work_id=? ORDER BY revision", (self.job,))]
+        self.assertIn("actual_time_voided", audits)
+        self.assertEqual(audits.count("actual_time_restored"), 1)
+
+    def test_cannot_restore_superseded_or_potentially_reentered_time(self):
+        def log(rev):
+            return append_work_time(self.job, {"operation_id": uuid.uuid4().hex, "minutes": "30",
+                "stage": "repair", "note": "", "hourly_cost_pounds": "20"}, rev, "owner")
+        first = log(0)
+        replacement = correct_work_time_minutes(self.job, first, {"operation_id": uuid.uuid4().hex,
+            "minutes": "20", "reason": "Recorded break"}, 1, "owner")
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            restore_voided_work_time(self.job, first, 2, "owner")
+        void_work_time(self.job, replacement, 2, "owner")
+        log(3)
+        with self.assertRaisesRegex(ValueError, "New saved time"):
+            restore_voided_work_time(self.job, replacement, 4, "owner")
+        self.assertEqual(time_ledger_snapshot(self.job)["minutes_total"], 30)
 
     def test_owner_route_csrf_and_reload(self):
         c=app.test_client()

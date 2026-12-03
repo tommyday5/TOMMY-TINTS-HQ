@@ -39,11 +39,13 @@ class PrivateWorkCostPdfTests(unittest.TestCase):
         with self.client.session_transaction() as session, auth_db() as database:
             session.update(hq_sid=issue_session(database, "pdf-owner"), csrf="test", google_sub="pdf-owner")
 
-    def test_exact_view_entrypoint_serves_inline_and_download_without_browser_print(self):
+    def test_private_review_print_does_not_navigate_to_raw_pdf(self):
         self.login()
         html = self.client.get(self.page).get_data(as_text=True)
         self.assertNotIn("window.print", html)
-        open_url = re.search(r'href="([^"]+)"[^>]*>Open private review PDF', html)[1]
+        self.assertIn('data-hq-print hidden>Print private review', html)
+        self.assertNotIn('Open private review PDF', html)
+        open_url = self.page + ".pdf"
         save_url = re.search(r'href="([^"]+)"[^>]*>Download private review PDF', html)[1]
         for url, disposition in ((open_url, "inline"), (save_url, "attachment")):
             with self.subTest(disposition=disposition):

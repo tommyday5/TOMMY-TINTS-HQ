@@ -81,16 +81,22 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.client.post('/logout', data={'csrf': 'test'})
         self.assertEqual(self.client.get(selection).status_code, 302)
 
-    def test_review_offers_native_preview_and_download_with_javascript_disabled(self):
+    def test_review_offers_attachment_without_navigating_to_raw_pdf(self):
         import re
         from hq_core_records import read_work_record
         before = read_work_record(self.job)['revision']
         review = self.preview([self.job])
         links = re.findall(rb'href="([^"]+/preview/[^"]+)"', review.data)
-        self.assertEqual(len(links), 2)
-        inline, download = (link.decode() for link in links)
-        self.assertEqual(download, inline + '?download=1')
-        self.assertEqual(self.client.get(inline).mimetype, 'application/pdf')
+        self.assertEqual(len(links), 1)
+        download = links[0].decode()
+        self.assertTrue(download.endswith('?download=1'))
+        self.assertIn(b'data-hq-print', review.data)
+        self.assertIn(b'Download branded PDF', review.data)
+        self.assertIn(b'class="doc-masthead"', review.data)
+        self.assertIn(b'company-logo-approved.webp', review.data)
+        self.assertIn(b'hq-customer-document-brand.css', review.data)
+        self.assertIn(b'doc-price-row', review.data)
+        self.assertNotIn(b'PRIVATE SECRET INTERNAL COST', review.data)
         self.assertTrue(self.client.get(download).headers['Content-Disposition'].startswith('attachment;'))
         self.assertEqual(read_work_record(self.job)['revision'], before)
 
@@ -108,7 +114,11 @@ class GroupedJobPDFTests(unittest.TestCase):
         html = self.client.get(path)
         self.assertIn(b'1 hour 15 minutes', html.data)
         self.assertIn(b'Not configured on this job', html.data)
-        self.assertIn(b'href="?format=preview"', html.data)
+        self.assertIn(b'href="#document-preview"', html.data)
+        self.assertIn(b'class="doc-masthead"', html.data)
+        self.assertIn(b'company-logo-approved.webp', html.data)
+        self.assertIn(b'Back to timer', html.data)
+        self.assertNotIn(b'href="?format=preview"', html.data)
         viewed = self.client.get(path + '?format=preview')
         downloaded = self.client.get(path + '?format=pdf')
         self.assertTrue(viewed.data.startswith(b'%PDF-'))
@@ -158,6 +168,35 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertNotIn('Clearcoat', text)
         self.assertEqual(read_work_record(self.job)['revision'], before['revision'])
         self.assertEqual(read_work_record(self.job)['price_pence'], before['price_pence'])
+
+    def test_job_card_pdf_review_has_back_print_share_and_no_private_amounts(self):
+        import io
+        import re
+        from pypdf import PdfReader
+        from hq_core_records import read_work_record
+
+        append_work_time(self.job, {'operation_id': uuid.uuid4().hex, 'minutes': '39',
+            'stage': 'repair', 'hourly_cost_pence': '2400', 'note': 'SECRET LABOUR NOTE'}, 0, 'owner')
+        append_work_material(self.job, {'operation_id': uuid.uuid4().hex,
+            'material_name': 'Clearcoat', 'quantity': '150', 'unit': 'ml',
+            'actual_cost_pence': '863', 'source_note': 'SECRET SUPPLIER NOTE'}, 1, 'owner')
+        before = read_work_record(self.job)
+        url = f'/hq/jobs/breakdown?job_id={self.job}&include_usage=1&review=1'
+        self.assertEqual(app.test_client().get(url).status_code, 302)
+        review = self.client.get(url)
+        self.assertEqual(review.mimetype, 'text/html')
+        for item in ('Back to job card', 'data-hq-print', 'sharePdf', '150 ml', '0h 39m', '45.50', '550.00'):
+            self.assertIn(item, review.get_data(as_text=True))
+        self.assertIn(f'href="/?page=jobs&amp;job_id={self.job}"', review.get_data(as_text=True))
+        self.assertNotIn('SECRET', review.get_data(as_text=True))
+        download = re.search(rb'href="([^"]+/preview/[^"]+\?download=1)"', review.data)[1].decode()
+        file = self.client.get(download)
+        parsed = PdfReader(io.BytesIO(file.data)).pages[0].extract_text()
+        for item in ('150 ml', '0h 39m', '45.50', '550.00'):
+            self.assertIn(item, parsed)
+        for item in ('SECRET', '8.63', '15.60'):
+            self.assertNotIn(item, parsed)
+        self.assertEqual(read_work_record(self.job)['revision'], before['revision'])
 
     def test_preview_customer_rates_material_opt_in_and_no_private_notes(self):
         append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'343','stage':'repair','hourly_cost_pence':'1234'},0,'owner')

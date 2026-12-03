@@ -27,7 +27,9 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <header class="timer-brand"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="timer-title">Job Timer</h1>
 {% set reviewing = timer and timer.state == 'review' %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-{% if request.args.get("voided") == "1" %}<p class="success" role="status">Time entry reversed and retained in the audit history.</p>{% endif %}
+{% if request.args.get("voided") == "1" %}<p class="success" role="status">Time entry reversed. <a href="#saved-time-entries">Review the reversed entry or restore it</a>.</p>{% endif %}
+{% if request.args.get("restored") == "1" %}<p class="success" role="status">Original time entry restored. It counts once in saved time and costs.</p>{% endif %}
+{% if request.args.get("restore_blocked") == "1" %}<p class="error" role="alert">Time not restored. The job may be locked, the original may have a correction, or other time needs to be checked to avoid counting it twice.</p>{% endif %}
 {% if request.args.get("rate_corrected") == "1" %}<p id="rateResult" class="success" role="status">Internal hourly cost corrected. Recorded minutes are unchanged; original entry retained. <a href="{{ url_for('.work_cost_overview', work_id=work.id, _anchor='actual-time-costs') }}">View revised job costs</a></p>{% endif %}
 {% if request.args.get("rate_invalid") == "1" %}<p id="rateResult" class="error" role="alert">Rate correction not saved. Confirm an active entry, a changed rate (up to two decimal places, or blank for unknown), and a reason.</p>{% endif %}
 {% if request.args.get("minutes_corrected") == "1" %}<p class="success" role="status">Saved minutes reduced. The original entry, measured timer evidence and hourly cost are retained.</p>{% endif %}
@@ -214,20 +216,30 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 {% if timer_history.truncated %}<p>Showing up to 100 recent sessions and 100 recent actions. Older evidence is retained.</p>{% endif %}
 </details>
 {% endif %}
-<section id="saved-time-entries"><details class="panel" id="timeHistory"{% if work.missing_rates_view %} open{% endif %}><summary>{{ 'Saved time missing an hourly cost' if work.missing_rates_view else 'Time entry history' }}</summary>
+<section id="saved-time-entries"><details class="panel" id="timeHistory"{% if work.missing_rates_view or request.args.get("history") == "1" or request.args.get("voided") == "1" %} open{% endif %}><summary>{{ 'Saved time missing an hourly cost' if work.missing_rates_view else 'Time entry history' }}</summary>
 {% if work.missing_rates_view %}<p><a href="{{ url_for('.edit_work_time', work_id=work.id, _anchor='saved-time-entries') }}">View all time entries</a></p>{% endif %}
 {% if work.entries %}
 <ol>
 {% for entry in work.entries %}
 <li>
 <strong>{{ entry.minutes }} minutes</strong> · {{ stages.get(entry.stage,'Historical activity') }}
-{% if entry.voided_at %}<strong> · VOIDED</strong>{% endif %}
+{% if entry.voided_at %}<strong> · REVERSED</strong>{% endif %}
 {% if entry.replaced_by %}<p>Entry corrected by {{ entry.replaced_by[-8:] }}; original evidence retained.</p>{% endif %}
 {% if entry.corrected_from %}<p>Rate correction of entry {{ entry.corrected_from[-8:] }}: {{ entry.rate_correction_reason }}</p>{% endif %}
 {% if entry.minutes_corrected_from %}<p>Minutes correction of entry {{ entry.minutes_corrected_from[-8:] }}: {{ entry.minute_correction_reason }}</p>{% endif %}
 {% if entry.note %}<p>{{ entry.note }}</p>{% endif %}
 <p><time datetime="{{ entry.created_at }}">{{ entry.created_at }}</time>
 · {% if entry.hourly_cost_pence is none %}internal hourly cost unknown{% else %}£{{ '%.2f'|format(entry.hourly_cost_pence/100) }}/hour recorded{% endif %}</p>
+{% if work.can_edit_time and entry.voided_at and not entry.replaced_by %}
+<details><summary>Restore reversed time</summary>
+<form method="post" action="{{ url_for('.restore_work_time_entry', work_id=work.id, entry_id=entry.entry_id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="revision" value="{{ work.revision }}">
+<p>Bring this exact entry back into saved time, with its original activity and rate. The reversal stays in the audit history.</p>
+<label><input type="checkbox" name="confirm" value="yes" required> I reversed these {{ entry.minutes }} minutes by mistake and haven’t entered them again.</label>
+<button type="submit">Restore {{ entry.minutes }} minutes</button>
+</form></details>
+{% endif %}
 {% if (work.can_edit_time or work.can_review_completed_time) and not entry.voided_at %}
 <details{% if work.missing_rates_view %} open{% endif %}><summary>Correct internal hourly cost (keep minutes)</summary>
 <form method="post" action="{{ url_for('.correct_time_entry_rate', work_id=work.id, entry_id=entry.entry_id, rates='missing' if work.missing_rates_view else none) }}">
@@ -253,11 +265,11 @@ summary{cursor:pointer;font-weight:700;padding:14px 0;min-height:48px}input[type
 <button class="secondary" type="submit">Save corrected minutes</button>
 </form></details>
 {% endif %}
-{% if work.can_edit_time %}<form method="post" action="/hq/work/{{ work.id }}/time/{{ entry.entry_id }}/void">
+{% if work.can_edit_time %}<details><summary>Reverse time entry…</summary><form method="post" action="/hq/work/{{ work.id }}/time/{{ entry.entry_id }}/void">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="revision" value="{{ work.revision }}">
 <button class="secondary" type="submit">Reverse mistaken entry</button>
-</form>{% endif %}
+</form></details>{% endif %}
 {% endif %}
 </li>
 {% endfor %}
