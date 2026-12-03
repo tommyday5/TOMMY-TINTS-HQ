@@ -182,6 +182,52 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["notes"], "Repair bumper")
 
+    def test_review_create_draft_reuses_existing_customer_vehicle_and_blocks_duplicates(self):
+        existing = native_work_record(self.make_work())
+        command = "Create draft quote for ZZ00 ZZZ: Bodywork & Paint | trade | Repair rear quarter"
+        first = self.proposal(command)
+        other = self.proposal(command)
+        self.assertIn("Synthetic garage", first["reply"])
+        self.assertIn("unpriced draft", first["reply"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_records").fetchone()[0], 1)
+        self.assertEqual(history(provider_visible_only=True), [])
+        token = first["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        saved = self.confirm_review(token)
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        ident = saved.json["work_id"]
+        self.assertEqual(self.confirm_review(token).json["work_id"], ident)
+        self.assertEqual(self.confirm_review(other["action"]["token"]).status_code, 409)
+        self.assertNotIn("action", self.proposal(command))
+        row = native_work_record(ident)
+        for key in ("customer_id", "vehicle_id"):
+            self.assertEqual(row[key], existing[key])
+        self.assertEqual(row["status"], "draft")
+        self.assertEqual(row["kind"], "quote")
+        self.assertEqual(row["notes"], "Repair rear quarter")
+        self.assertIsNone(row["price_pence"])
+        with connect() as db:
+            for table, count in (("hq_customers", 1), ("hq_vehicles", 1), ("hq_work_records", 2)):
+                self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone()[0], count)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_native_work_events WHERE work_id=? AND action='created'", (ident,)).fetchone()[0], 1)
+
+    def test_review_create_draft_rejects_stale_vehicle_ambiguous_registration_and_invalid_service(self):
+        row = native_work_record(self.make_work())
+        command = "Create draft job for ZZ00ZZZ: Bodywork & Paint | trade | Repair wing"
+        review = self.proposal(command)
+        self.make_work()
+        self.assertNotIn("action", self.proposal(command))
+        self.assertEqual(self.confirm_review(review["action"]["token"]).status_code, 409)
+        exact = command.replace("ZZ00ZZZ", row["vehicle_id"])
+        self.assertNotIn("action", self.proposal(exact.replace("Bodywork & Paint", "Unknown service")))
+        token = self.proposal(exact)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_vehicles SET registration='ZZ00AAA' WHERE id=?", (row["vehicle_id"],))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_records").fetchone()[0], 2)
+
     def material_job(self):
         ident = self.make_work()
         with connect() as db:
