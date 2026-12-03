@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 import uuid
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from flask import current_app, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
@@ -659,7 +659,9 @@ _PRICE_PATTERN = re.compile(r"(?:please\s+)?review\s+price\s+((?:HQ-)?[0-9a-f]{3
 _PRICE_EXAMPLE = ("Use: Review price HQ-WORK-ID: hours=6.5 | materials=54 | other=0 | monthly=6100 | "
                   "growth=0 | debt=0 | drawings=0 | capacity=100 | rate=70 | offer=550 | reviewed. "
                   "Example values only. Enter reviewed totals and non-overlapping commitments; zero only if known. "
-                  "All amounts are pounds, capacity is monthly billable hours. Alternatively use the native Price & negotiation screen.")
+                  "All amounts are pounds, capacity is monthly billable hours. To use the saved workshop estimate, "
+                  "replace hours, materials and rate with plan=saved (all other inputs still required). "
+                  "Alternatively use the native Price & negotiation screen.")
 
 
 def _propose_price(message):
@@ -685,18 +687,39 @@ def _propose_price(message):
         if parts[-1].lower().rstrip(".") != "reviewed":
             return reply(_PRICE_EXAMPLE)
         values = {}
+        use_saved = False
         for part in parts[:-1]:
+            if part.lower() == "plan=saved":
+                if use_saved:
+                    return reply(_PRICE_EXAMPLE)
+                use_saved = True
+                continue
             match = re.fullmatch(r"([a-z]+)\s*=\s*([0-9]{1,8}(?:\.[0-9]{1,6})?)", part)
             if not match or match[1] in values:
                 return reply(_PRICE_EXAMPLE)
             values[match[1]] = match[2]
-        if set(values) != set(FIELDS):
+        required_fields = set(FIELDS) - ({"hours", "materials", "rate"} if use_saved else set())
+        if set(values) != required_fields:
             return reply(_PRICE_EXAMPLE)
         cost = cost_overview_snapshot(ident)
         if (cost["source_request_id"] != "HQ-" + ident or cost["is_archived"]
                 or cost.get("historical_cost_baseline") is not None
                 or cost["status"] not in ("draft", "ready_for_review", "approved", "in_progress")):
             return reply("Use an exact active native job or quote, not archived, historical or closed work. Nothing changed.")
+        plan_note = ""
+        if use_saved:
+            plan = cost.get("workshop_plan_comparison") or {}
+            minutes = plan.get("planned_minutes")
+            materials = plan.get("planned_material_pence")
+            rate = plan.get("planned_sale_rate_pence")
+            if not minutes or materials is None or rate is None:
+                return reply("Saved workshop estimate is incomplete. Save labour, materials and selling rate or enter all scenario values explicitly. Nothing changed.")
+            # Conservative fractional-hour conversion, never understate a whole-minute plan.
+            values.update(hours=str((Decimal(minutes) / 60).quantize(Decimal(".000001"), rounding=ROUND_CEILING)),
+                          materials=str(Decimal(materials) / 100), rate=str(Decimal(rate) / 100))
+            plan_note = (f'Saved workshop estimate: {minutes} minutes (hours rounded up to six decimal places), '
+                         f'{_format(values["materials"])} estimated materials, {_format(values["rate"])}/hour selling rate. '
+                         'These are estimates, not actual costs. Review remaining work and costs before negotiating.\\n')
         result = calculate_for_work(values, cost)
     except (ValueError, LookupError) as exc:
         return reply(str(exc) + " Nothing changed.")
@@ -705,7 +728,7 @@ def _propose_price(message):
     classification = "Recorded approved price" if cost["status"] in ("approved", "in_progress") else "Saved draft price"
     warning = (" An unsaved timer may contain further work." if cost["actual_time_costs"]["open_timer_state"] else "")
     return reply(
-        f'Private scenario for HQ-{ident}, record revision {cost["revision"]}.\n'
+        f'Private scenario for HQ-{ident}, record revision {cost["revision"]}.\n' + plan_note +
         f'{classification}: {recorded}; trial offer: {_format(values["offer"])}.\n'
         f'Owner-entered planning floor: {_format(result["floor"])}; '
         f'{"room" if result["meets"] else "shortfall"}: '
