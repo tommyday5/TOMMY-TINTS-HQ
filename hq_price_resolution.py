@@ -20,6 +20,9 @@ from hq_work_progress import _actor_fingerprint
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 NUMBER = re.compile(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?\Z")
 REV = re.compile(r"[0-9]{1,18}\Z")
+DISPUTE_STATES = {"proposed": "Extra charge proposed", "disputed": "Extra charge disputed",
+                  "closed": "Closed for review"}
+FINAL_JOB_STATES = ("approved", "in_progress", "completed")
 FIELDS = ("hours", "materials", "consumables", "extra", "vehicle_cost",
           "travel_time", "preferred_rate", "floor_rate", "rounding")
 
@@ -31,6 +34,14 @@ def tables(db):
         revision INTEGER NOT NULL, work_revision INTEGER NOT NULL,
         operation TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
         payload TEXT NOT NULL, occurred_at TEXT NOT NULL,
+        PRIMARY KEY(work_id,revision))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_job_extra_reviews (
+        work_id TEXT NOT NULL REFERENCES hq_work_records(id),
+        revision INTEGER NOT NULL, work_revision INTEGER NOT NULL,
+        operation TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('proposed','disputed','closed')),
+        agreed_pence INTEGER NOT NULL, extra_pence INTEGER NOT NULL CHECK(extra_pence>0),
+        paid_reported_pence INTEGER, basis TEXT NOT NULL, occurred_at TEXT NOT NULL,
         PRIMARY KEY(work_id,revision))""")
 
 
@@ -78,7 +89,7 @@ def calculate(values, price):
 def work(db, ident):
     if not HEX.fullmatch(ident):
         raise LookupError("Invalid work reference.")
-    row = db.execute("""SELECT w.id,w.revision,w.status,w.price_pence,w.service,
+    row = db.execute("""SELECT w.id,w.kind,w.revision,w.status,w.price_pence,w.service,
         COALESCE(a.is_archived,0) AS archived FROM hq_work_records w
         LEFT JOIN hq_work_archive_state a ON a.work_id=w.id WHERE w.id=?""",
         (ident,)).fetchone()
@@ -126,6 +137,62 @@ def save(db, ident, form, actor):
                 datetime.now(timezone.utc).isoformat()))
 
 
+def extra_history(db, ident, limit=30):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_job_extra_reviews'").fetchone():
+        return []
+    return [dict(row) for row in db.execute("""SELECT work_id,revision,work_revision,state,
+        agreed_pence,extra_pence,paid_reported_pence,basis,occurred_at
+        FROM hq_job_extra_reviews WHERE work_id=? ORDER BY revision DESC LIMIT ?""", (ident, limit))]
+
+
+def _extra_allowed(current):
+    return (current["kind"] == "job" and not current["archived"]
+            and current["status"] in FINAL_JOB_STATES and current["price_pence"] is not None)
+
+
+def save_extra(db, ident, form, actor):
+    operation = form.get("operation", "")
+    revision = form.get("extra_revision", "")
+    work_revision = form.get("work_revision", "")
+    if not HEX.fullmatch(operation) or not REV.fullmatch(revision) or not REV.fullmatch(work_revision):
+        raise ValueError("Exact job and review revisions required. Reload and try again.")
+    if form.get("confirm_extra") != "yes":
+        raise ValueError("Confirm the private extra charge note before saving.")
+    current = work(db, ident)
+    if not _extra_allowed(current) or current["revision"] != int(work_revision):
+        raise ValueError("Job has changed or is no longer eligible. Reload before recording an extra.")
+    state = form.get("extra_state", "")
+    if state not in DISPUTE_STATES:
+        raise ValueError("Choose the status of the extra charge.")
+    raw_extra, raw_paid = form.get("extra_amount", ""), form.get("paid_amount", "")
+    if not NUMBER.fullmatch(raw_extra) or (raw_paid and not NUMBER.fullmatch(raw_paid)):
+        raise ValueError("Enter valid pound amounts. Leave unknown payment blank.")
+    extra = int(Decimal(raw_extra) * 100)
+    paid = int(Decimal(raw_paid) * 100) if raw_paid else None
+    if not 0 < extra <= 100000000 or (paid is not None and paid > 100000000):
+        raise ValueError("Enter a positive extra amount within the supported range.")
+    basis = form.get("extra_basis", "").strip()
+    if not 5 <= len(basis) <= 500:
+        raise ValueError("Record what was requested and the evidence or discussion behind it.")
+    latest = extra_history(db, ident, limit=1)
+    previous = latest[0]["revision"] if latest else 0
+    if state == "closed" and not latest:
+        raise ValueError("Record a proposed or disputed extra before closing the review.")
+    values = (ident, int(revision)+1, current["revision"], operation, actor, state,
+              current["price_pence"], extra, paid, basis)
+    existing = db.execute("""SELECT work_id,revision,work_revision,operation,actor,state,
+        agreed_pence,extra_pence,paid_reported_pence,basis FROM hq_job_extra_reviews WHERE operation=?""",
+        (operation,)).fetchone()
+    if existing:
+        if tuple(existing) == values and previous == int(revision)+1:
+            return
+        raise ValueError("This operation has already been used. Reload the review.")
+    if previous != int(revision):
+        raise ValueError("Extra charge note changed; reload before saving.")
+    db.execute("INSERT INTO hq_job_extra_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (*values, datetime.now(timezone.utc).isoformat()))
+
+
 def register(bp):
     @bp.route("/hq/work/<ident>/price-resolution", methods=["GET", "POST"])
     @required
@@ -147,12 +214,16 @@ def register(bp):
                     if not csrf or not actor or not secrets.compare_digest(request.form.get("csrf",""), csrf):
                         abort(403)
                     try:
-                        save(db, ident, request.form, _actor_fingerprint(actor))
+                        if request.form.get("intent") == "extra":
+                            save_extra(db, ident, request.form, _actor_fingerprint(actor))
+                        else:
+                            save(db, ident, request.form, _actor_fingerprint(actor))
                     except ValueError as exc:
                         error, status = str(exc), 409
                     else:
-                        return redirect(request.path, code=303)
+                        return redirect(request.path + ("#extra-charge" if request.form.get("intent") == "extra" else ""), code=303)
                 rows = history(db, ident)
+                extras = extra_history(db, ident)
         except LookupError:
             abort(404)
         except (sqlite3.Error, OSError):
@@ -162,4 +233,5 @@ def register(bp):
         fields = {k: format(Decimal(saved[k])/100, ".2f") if k in saved else "" for k in FIELDS}
         return render_template("hq_price_resolution.html", work=current, rows=rows,
             latest=latest, fields=fields, saved=saved, error=error,
+            extras=extras, extra_states=DISPUTE_STATES, extra_allowed=_extra_allowed(current),
             csrf=session.get("csrf",""), operation=secrets.token_hex(16)), status, {"Cache-Control":"no-store"}

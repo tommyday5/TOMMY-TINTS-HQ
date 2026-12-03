@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import date, datetime, timezone
 
 from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, session, url_for
@@ -1238,8 +1239,16 @@ def work_cost_overview(work_id):
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Native work cost overview unavailable")
         abort(503)
+    from hq_price_resolution import DISPUTE_STATES, extra_history
+    try:
+        with closing(connect()) as db:
+            extras = extra_history(db, work_id, limit=1)
+    except (OSError, sqlite3.Error):
+        current_app.logger.exception("Extra charge marker unavailable")
+        extras = []
     response = current_app.make_response(render_template(
-        "hq_work_cost_overview.html", work=snapshot))
+        "hq_work_cost_overview.html", work=snapshot, price_extra=extras[0] if extras else None,
+        extra_states=DISPUTE_STATES))
     response.headers["Cache-Control"] = "no-store"
     return response
 

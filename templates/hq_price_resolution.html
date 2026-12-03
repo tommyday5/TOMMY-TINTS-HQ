@@ -15,6 +15,39 @@ dt{font-weight:700}dd{margin:0 0 12px}details{margin:10px 0} @media(max-width:60
 <p>Canonical recorded price: {% if work.price_pence is none %}Unknown{% else %}£{{ '%.2f'|format(work.price_pence/100) }}{% endif %}. This is not a receipt or necessarily an agreed price.</p>
 <p class="warning">Internal negotiation planning only. The calculation mirrors the worksheet's preferred/floor settlement rounding and goodwill adjustment using explicitly reviewed inputs. The floor is not a proven break-even or sustainable margin. Do not send this page to customers.</p>
 {% if error %}<p role="alert" class="warning">{{ error }}</p>{% endif %}
+{% set extra=extras[0] if extras else none %}
+{% macro money(pence) %}{% if pence is none %}Not recorded{% else %}£{{ '%.2f'|format(pence/100) }}{% endif %}{% endmacro %}
+{% if extra_allowed or extra %}
+<section class="panel" id="extra-charge">
+<h2>Extra charge review</h2>
+<p>Keep this private. An extra charge is separate from the agreed price and the cost of doing the work. This does not create an invoice, amount due or payment entry.</p>
+{% if extra %}
+<dl class="grid"><dt>Status</dt><dd>{{ extra_states[extra.state] }}</dd>
+<dt>Recorded approved price at review</dt><dd>{{ money(extra.agreed_pence) }}</dd>
+<dt>Extra amount requested</dt><dd>{{ money(extra.extra_pence) }}</dd>
+<dt>Approved price plus requested extra (not an amount due)</dt><dd>{{ money(extra.agreed_pence + extra.extra_pence) }}</dd>
+<dt>Payment you reported for this job</dt><dd>{{ money(extra.paid_reported_pence) }}</dd></dl>
+<p>Private evidence: {{ extra.basis }}</p>
+{% if extra.work_revision != work.revision %}<p class="warning">The job changed since this note. Check the current costs and price before relying on it.</p>{% endif %}
+{% else %}<p>No extra charge has been recorded. <a href="/hq/work/{{ work.id }}/costs">See recorded job costs</a>.</p>{% endif %}
+{% if extra_allowed %}
+<form method="post">
+<input type="hidden" name="intent" value="extra">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">
+<input type="hidden" name="work_revision" value="{{ work.revision }}"><input type="hidden" name="extra_revision" value="{{ extra.revision if extra else 0 }}">
+<label>Extra charge status<select name="extra_state" required>{% for key,label in extra_states.items() if key != 'closed' or extra %}<option value="{{ key }}"{% if extra and extra.state == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<div class="grid">
+<label>Extra amount requested, not the total job price (£)<input name="extra_amount" type="number" min="0.01" max="1000000" step="0.01" inputmode="decimal" required value="{{ '%.2f'|format(extra.extra_pence/100) if extra else '' }}"></label>
+<label>Amount the customer paid for this job, if known (£)<input name="paid_amount" type="number" min="0" max="1000000" step="0.01" inputmode="decimal" value="{{ '%.2f'|format(extra.paid_reported_pence/100) if extra and extra.paid_reported_pence is not none else '' }}"></label>
+</div>
+<label>What was requested, agreed or disputed? Record the evidence here (private).<textarea name="extra_basis" rows="3" minlength="5" maxlength="500" required>{{ extra.basis if extra else '' }}</textarea></label>
+<label><input name="confirm_extra" value="yes" type="checkbox" required> Save this note only. Do not change the agreed price, invoice or payment record.</label>
+<button type="submit">Save extra charge note</button>
+</form>{% endif %}
+{% if extras|length > 1 %}<details><summary>Earlier extra charge notes</summary>
+{% for item in extras[1:] %}<p>{{ item.occurred_at }} · {{ extra_states[item.state] }} · Extra {{ money(item.extra_pence) }} · Reported payment {{ money(item.paid_reported_pence) }}<br>{{ item.basis }}</p>{% endfor %}
+</details>{% endif %}
+</section>{% endif %}
 {% if latest %}{% set result=latest.data.result %}
 <section class="panel"><h2>Latest saved scenario</h2>
 <p>Revision {{ latest.revision }} · {{ latest.occurred_at }}</p>
