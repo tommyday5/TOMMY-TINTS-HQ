@@ -80,7 +80,7 @@ def work_progress_snapshot(work_id):
     return info
 
 
-def record_work_progress(work_id, stage, expected_revision, owner_identity):
+def record_work_progress(work_id, stage, expected_revision, owner_identity, *, strict_review=False):
     """Atomic, optimistic stage append with an audit; same-stage retries are no-ops.
 
     Requires an approved or in-progress job. This is *not* a status transition.
@@ -103,9 +103,16 @@ def record_work_progress(work_id, stage, expected_revision, owner_identity):
             raise LookupError("HQ job not found")
         if row["kind"] != "job" or row["status"] not in ("approved", "in_progress"):
             raise ValueError("Only approved or in-progress jobs can record work stages")
-        previous = db.execute("""SELECT stage FROM hq_work_stage_events
+        previous = db.execute("""SELECT stage,revision FROM hq_work_stage_events
             WHERE work_id=? ORDER BY revision DESC LIMIT 1""", (work_id,)).fetchone()
         old_stage = previous["stage"] if previous else None
+        # Assistant reviews bind to the exact work revision. Only the immediate
+        # identical recorded stage is a successful retry; unrelated changes stale it.
+        if strict_review and expected_revision != row["revision"]:
+            if (old_stage == stage and previous["revision"] == expected_revision + 1
+                    and row["revision"] == expected_revision + 1):
+                return row["revision"]
+            raise StaleWorkRecordError("The job changed. Ask for a fresh stage review.")
         if old_stage == stage:
             return row["revision"]  # Identical repeated action, no duplicate history.
         if expected_revision != row["revision"]:
