@@ -518,7 +518,7 @@ class AssistantActionsTests(unittest.TestCase):
         before = native_work_record(ident)
         saved_history = history()
         review = self.proposal(self.price_command(ident, offer="490"))
-        self.assertIn("Agreed/approved price: £550.00; trial offer: £490.00", review["reply"])
+        self.assertIn("Recorded approved price: £550.00; trial offer: £490.00", review["reply"])
         self.assertIn("planning floor: £509.00; shortfall: £19.00", review["reply"])
         self.assertIn("not verified profitability", review["reply"])
         self.assertNotIn("action", review)
