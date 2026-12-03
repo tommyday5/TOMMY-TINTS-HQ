@@ -115,6 +115,50 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertEqual(downloaded.data, viewed.data)
         self.assertTrue(downloaded.headers['Content-Disposition'].startswith('attachment;'))
 
+    def test_timer_customer_pdf_preselects_job_and_uses_saved_material_quantities(self):
+        import io
+        import re
+        from html import unescape
+        from urllib.parse import urlsplit
+        from pypdf import PdfReader
+        from hq_core_records import read_work_record
+        from hq_work_materials import void_work_material
+
+        append_work_time(self.job, {'operation_id': uuid.uuid4().hex, 'minutes': '39',
+            'stage': 'repair', 'hourly_cost_pence': '2400', 'note': 'SECRET LABOUR NOTE'}, 0, 'owner')
+        append_work_material(self.job, {'operation_id': uuid.uuid4().hex,
+            'material_name': 'Clearcoat', 'quantity': '123.5', 'unit': 'ml',
+            'actual_cost_pence': '863', 'source_note': 'SECRET SUPPLIER NOTE'}, 1, 'owner')
+        voided = append_work_material(self.job, {'operation_id': uuid.uuid4().hex,
+            'material_name': 'Wrong primer', 'quantity': '5', 'unit': 'ml',
+            'actual_cost_pence': '200'}, 2, 'owner')
+        void_work_material(self.job, voided, 3, 'owner')
+        before = read_work_record(self.job)
+        timer = self.client.get(f'/hq/work/{self.job}/time')
+        shortcut = unescape(re.search(r'href="([^"]+)"[^>]*>Customer PDF \(labour \+ materials\)', timer.get_data(as_text=True))[1])
+        option = self.client.get(shortcut)
+        self.assertEqual(option.status_code, 200)
+        self.assertIn(f'name="jobs" value="{self.job}" checked'.encode(), option.data)
+        self.assertIn(b'name="usage" value="yes" checked', option.data)
+        self.assertNotIn(b'name="materials" value="yes" checked', option.data)
+        form = unescape(re.search(r'id="jobPicker" action="([^"]+)"', option.get_data(as_text=True))[1])
+        self.assertIn('customer_id=', urlsplit(form).query)
+        preview = self.client.post(form, data={'csrf': 'test', 'jobs': self.job, 'usage': 'yes',
+                                             'action': 'preview_file'})
+        self.assertEqual(preview.status_code, 303)
+        report = self.client.get(preview.location)
+        self.assertEqual(report.status_code, 200)
+        parsed = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(report.data)).pages)
+        for phrase in ('Clearcoat', '123.5 ml', '0h 39m', '45.50', '550.00'):
+            self.assertIn(phrase, parsed)
+        for private in ('Wrong primer', 'SECRET LABOUR', 'SECRET SUPPLIER', '8.63', '15.60'):
+            self.assertNotIn(private, parsed)
+        hidden = self.client.get(self.inline_link(self.job))
+        text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(hidden.data)).pages)
+        self.assertNotIn('Clearcoat', text)
+        self.assertEqual(read_work_record(self.job)['revision'], before['revision'])
+        self.assertEqual(read_work_record(self.job)['price_pence'], before['price_pence'])
+
     def test_preview_customer_rates_material_opt_in_and_no_private_notes(self):
         append_work_time(self.job,{'operation_id':uuid.uuid4().hex,'minutes':'343','stage':'repair','hourly_cost_pence':'1234'},0,'owner')
         r=self.preview(materials=True);self.assertEqual(r.status_code,200)

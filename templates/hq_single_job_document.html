@@ -12,8 +12,9 @@
   <nav class="tools" aria-label="Document actions">
     <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
     <div class="file-actions">
+      {% if rate_form and rate_form.is_job %}<a href="{{ url_for('native_work.grouped_job_breakdown', job_id=job_key, include_usage=1) }}">Customer PDF (labour + materials)</a>{% endif %}
       <a class="download" href="?format=preview">Preview PDF</a>
-      <a class="print" href="?format=pdf">Download customer PDF</a>
+      <a class="print" href="?format=pdf">{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
       {% if not rate_form %}<button type="button" class="print" onclick="window.print()">Print</button>{% endif %}
     </div>
   </nav>
@@ -44,7 +45,7 @@
     <input type="hidden" name="operation" value="{{ rate_form.operation }}">
     <label for="customer-rate">Customer charge (£/hour)</label>
     <input id="customer-rate" name="rate" type="number" inputmode="decimal" min="0" max="10000" step=".01" required value="{{ rate_form.rate }}">
-    <p>Use the customer rate for this job. Saving it recalculates the labour valuation and leaves the agreed job price in place.</p>
+    <p>{% if rate_form.trade_default %}HQ is using the standard trade rate for this job. Only save if you want to set a job-specific rate. {% endif %}Saving a rate recalculates the labour valuation and leaves the agreed job price in place.</p>
     <button>Save customer rate and recalculate</button>
     <a href="{{ url_for('native_work.work_cost_overview', work_id=job_key, _anchor='customerCostExplanation') }}">Back to private cost review</a>
     <a href="/hq/work/{{ job_key }}/review">Review rate and price</a>
