@@ -370,6 +370,55 @@ def void_work_time(work_id, entry_id, expected_revision, owner_identity):
     return expected_revision + 1
 
 
+def restore_voided_work_time(work_id, entry_id, expected_revision, owner_identity):
+    """Undo a standalone reversal in-place, keeping its audit and timer linkage."""
+    _validate_id(work_id)
+    _validate_id(entry_id)
+    _validate_revision(expected_revision)
+    actor = _actor_fingerprint(owner_identity)
+    with connect() as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        _schema(db)
+        _tables(db)
+        db.execute("BEGIN IMMEDIATE")
+        work = _read_work(db, work_id)
+        if work["kind"] != "job" or work["status"] not in _ALLOWED or work["is_archived"]:
+            raise ValueError("Only approved or in-progress jobs can restore time")
+        if work["revision"] != expected_revision:
+            raise StaleWorkRecordError("This job changed. Reload before restoring time.")
+        row = db.execute("""SELECT voided_at,voided_by_fingerprint,minutes
+            FROM hq_work_time_entries WHERE work_id=? AND entry_id=?""", (work_id, entry_id)).fetchone()
+        if row is None or row["voided_at"] is None:
+            raise LookupError("Reversed time entry not found")
+        if db.execute("""SELECT 1 FROM hq_work_time_rate_corrections WHERE original_entry_id=?
+            UNION ALL SELECT 1 FROM hq_work_time_minute_corrections WHERE original_entry_id=?""",
+            (entry_id, entry_id)).fetchone():
+            raise ValueError("An entry replaced by a correction cannot be restored")
+        # If time has since been re-entered, do not guess whether it belongs to this session.
+        if db.execute("""SELECT 1 FROM hq_work_time_entries
+            WHERE work_id=? AND voided_at IS NULL AND created_at>=? LIMIT 1""",
+            (work_id, row["voided_at"])).fetchone():
+            raise ValueError("New saved time must be checked before restoring the old entry")
+        if db.execute("""SELECT 1 FROM hq_work_time_intervals original
+            JOIN hq_work_time_intervals hit ON hit.entry_id!=original.entry_id
+              AND hit.started_at<original.ended_at AND hit.ended_at>original.started_at
+            JOIN hq_work_time_entries e ON e.entry_id=hit.entry_id AND e.voided_at IS NULL
+            WHERE original.entry_id=? LIMIT 1""", (entry_id,)).fetchone():
+            raise ValueError("The original interval overlaps another saved entry")
+        updated = db.execute("""UPDATE hq_work_records SET revision=revision+1
+            WHERE id=? AND revision=?""", (work_id, expected_revision))
+        if updated.rowcount != 1:
+            raise StaleWorkRecordError("This job changed. Reload before restoring time.")
+        db.execute("""UPDATE hq_work_time_entries SET voided_at=NULL,voided_by_fingerprint=NULL
+            WHERE work_id=? AND entry_id=?""", (work_id, entry_id))
+        _audit_work(db, work_id, expected_revision + 1, "actual_time_restored",
+                    {"entry_id": entry_id, "voided_at": row["voided_at"],
+                     "voided_by": row["voided_by_fingerprint"]},
+                    {"entry_id": entry_id, "voided": False, "minutes": row["minutes"],
+                     "restored_by": actor})
+    return expected_revision + 1
+
+
 def correct_work_time_rate(work_id, entry_id, payload, expected_revision, owner_identity):
     """Atomically reverse and replace only the rate; retain original timer evidence."""
     return _correct_work_time(work_id, entry_id, payload, expected_revision, owner_identity, "rate")

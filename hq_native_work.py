@@ -19,7 +19,7 @@ from hq_auth import required
 from hq_core_records import (_audit_work, _schema, StaleWorkRecordError,
                              set_draft_financials, change_work_status)
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
-from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time, correct_work_time_rate, correct_work_time_minutes, TimeEntryAlreadyUsedError
+from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time, restore_voided_work_time, correct_work_time_rate, correct_work_time_minutes, TimeEntryAlreadyUsedError
 from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition, history as timer_history, open_timer_jobs, live_status as timer_live_status
 from hq_work_materials import (material_ledger_snapshot, append_work_material, void_work_material,
                                correct_work_material_cost, MaterialEntryAlreadyUsedError, UNITS)
@@ -1037,6 +1037,30 @@ def void_work_time_entry(work_id, entry_id):
         current_app.logger.exception("Work time reversal unavailable")
         abort(503)
     return redirect(url_for(".edit_work_time", work_id=work_id, voided="1"), 303)
+
+
+@native_work.post("/hq/work/<work_id>/time/<entry_id>/restore")
+@required
+def restore_work_time_entry(work_id, entry_id):
+    if request.content_length is None or request.content_length > 2048:
+        abort(413)
+    if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
+        abort(403)
+    revision = request.form.get("revision", "")
+    if not re.fullmatch(r"[0-9]{1,18}", revision) or request.form.get("confirm") != "yes":
+        abort(400)
+    try:
+        restore_voided_work_time(work_id, entry_id, int(revision), session.get("google_sub"))
+    except StaleWorkRecordError:
+        return redirect(url_for(".edit_work_time", work_id=work_id, conflict="1", history="1"), 303)
+    except ValueError:
+        return redirect(url_for(".edit_work_time", work_id=work_id, restore_blocked="1", history="1"), 303)
+    except LookupError:
+        abort(404)
+    except (OSError, sqlite3.Error, RuntimeError):
+        current_app.logger.exception("Restoring reversed work time is unavailable")
+        abort(503)
+    return redirect(url_for(".edit_work_time", work_id=work_id, restored="1"), 303)
 
 
 @native_work.post("/hq/work/<work_id>/time/<entry_id>/rate")
