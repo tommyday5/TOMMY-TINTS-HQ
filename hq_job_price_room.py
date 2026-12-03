@@ -31,6 +31,24 @@ def calculate(values):
     return dict(floor=floor,coverage=coverage,recovery=up(recovery),hourly=up(hourly),room=max(Decimal(0),d['offer']-floor),shortfall=max(Decimal(0),floor-d['offer']),effective=effective.quantize(Decimal('.01')),meets=d['offer']>=floor,monthly=monthly)
 
 
+def calculate_for_work(values, cost):
+    """Compare a private planning scenario with known native cost lower bounds."""
+    result = calculate(values)
+    if amount(values['hours']) * 60 < cost['labour_minutes']:
+        raise ValueError('Total hours cannot be below already saved working time.')
+    for field, key, label in (
+        ('materials', 'material_known_pence', 'materials'),
+        ('other', 'expense_known_pence', 'other direct expenses'),
+    ):
+        known = cost.get(key)
+        if known is not None and amount(values[field]) * 100 < known:
+            raise ValueError(f'Expected total {label} cannot be below the recorded known cost of £{Decimal(known) / 100:.2f}. Review the cost ledger.')
+    known = cost.get('partial_known_three_ledger_pence')
+    if known is not None and result['floor'] * 100 < known:
+        raise ValueError('The entered planning floor is below the known recorded job costs. Review labour recovery and direct costs.')
+    return result
+
+
 def defaults(cost):
     p=cost.get('workshop_plan_comparison') or {}
     minutes=max(cost['labour_minutes'],p.get('planned_minutes') or 0)
@@ -92,8 +110,7 @@ def job_price_room(work_id):
                 source='Fresh read-only Sheets Settings!B7 overheads and Settings!B8 productive hours. Planning assumptions, not verified actual capacity. Review additional commitments for overlap.'
             else:
                 if request.form.get('confirm')!='yes':raise ValueError('Confirm the monthly amounts exclude each other and job-specific costs.')
-                if amount(values['hours'])*60 < cost['labour_minutes']:raise ValueError('Total hours cannot be below already saved working time.')
-                result=calculate(values)
+                result=calculate_for_work(values,cost)
         except ValueError as exc:error=str(exc)
         except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
     guide = native_price_guidance(cost, session.get('google_sub'), result['floor'] if result else None)
