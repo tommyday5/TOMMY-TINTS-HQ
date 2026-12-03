@@ -426,7 +426,9 @@ def _choices(search="", highlighted_id=""):
 
 @native_work.after_request
 def private_no_cache(response):
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = (
+        "private, no-store" if request.endpoint == "native_work.work_cost_review_pdf" else "no-store"
+    )
     return response
 
 
@@ -1239,6 +1241,38 @@ def work_cost_overview(work_id):
     response = current_app.make_response(render_template(
         "hq_work_cost_overview.html", work=snapshot))
     response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@native_work.get("/hq/work/<work_id>/costs.pdf")
+@required
+def work_cost_review_pdf(work_id):
+    """Serve a real private PDF for in-app and mobile browsers without Print."""
+    from flask import send_file
+    from hq_work_cost_pdf import render
+
+    try:
+        snapshot = cost_overview_snapshot(work_id)
+    except (ValueError, LookupError):
+        abort(404)
+    except (OSError, sqlite3.Error):
+        current_app.logger.exception("Native work cost PDF unavailable")
+        abort(503)
+    try:
+        pdf = render(snapshot)
+    except (OSError, ValueError):
+        current_app.logger.exception("Native work cost PDF rendering unavailable")
+        abort(503)
+
+    response = send_file(pdf, mimetype="application/pdf",
+                         as_attachment=request.args.get("download") == "1",
+                         download_name="tommy-tints-private-cost-review.pdf",
+                         conditional=False, etag=False, max_age=0)
+    # Never cache an owner cost report in the PWA, browser or edge.
+    response.headers.update({"Cache-Control": "private, no-store",
+                             "Referrer-Policy": "no-referrer",
+                             "X-Content-Type-Options": "nosniff",
+                             "X-Robots-Tag": "noindex, nofollow"})
     return response
 
 
