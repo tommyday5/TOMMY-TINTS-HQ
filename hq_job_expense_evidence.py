@@ -280,6 +280,9 @@ def register(bp):
         from hq_native_finance import transaction_archived
         if not storage_ready():
             abort(503)
+        selected_id = request.args.get("expense_id", "")
+        if selected_id and not HEX.fullmatch(selected_id):
+            abort(404)
         error, proposal, status = None, None, 200
         try:
             with closing(connect()) as db, db:
@@ -326,6 +329,15 @@ def register(bp):
                 split_line=json.loads(row["payload"])["data"].get("split_line")) for row in active_links(db)]
             history = [dict(row) for row in db.execute("""SELECT id,expense_id,transaction_id,
                 state,payload,created_at FROM finance_job_expense_links ORDER BY id DESC LIMIT 100""")]
+            selected = None
+            if selected_id:
+                row = db.execute("""SELECT e.entry_id,e.work_id,e.description,e.allocated_cost_pence
+                    FROM hq_work_expense_entries e JOIN hq_work_records w ON w.id=e.work_id
+                    WHERE e.entry_id=? AND e.voided_at IS NULL AND e.allocated_cost_pence>0 AND w.kind='job'""",
+                    (selected_id,)).fetchone()
+                if row is None:
+                    abort(404)
+                selected = dict(row)
             expenses = [dict(row) for row in db.execute("""SELECT e.entry_id,e.work_id,e.description,
                 e.allocated_cost_pence FROM hq_work_expense_entries e JOIN hq_work_records w ON w.id=e.work_id
                 WHERE e.voided_at IS NULL AND e.allocated_cost_pence>0 AND w.kind='job'
@@ -350,5 +362,5 @@ def register(bp):
                 elif row["reviewed"] and row["category"] in EXPENSE_CATEGORIES:
                     txs.append(dict(row, expense_lines=[]))
         return render_template("finance_job_expense_evidence.html",proposal=proposal,error=error,
-            links=links,history=history,expenses=expenses,transactions=txs,
+            links=links,history=history,expenses=expenses,transactions=txs,selected_expense=selected,
             operation=secrets.token_hex(16)),status,{"Cache-Control":"no-store"}

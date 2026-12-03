@@ -102,7 +102,10 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
                      "Saved actual time is still counted"):
             self.assertIn(copy.encode(), page.data)
         job = "/hq/work/" + self.work_id
-        for editor in ("/time", "/materials", "/labour-breakdown", "/expenses"):
+        for anchor in ("actual-time-costs", "customerCostExplanation", "recorded-cost-allocations", "private-cost-pdf"):
+            self.assertIn(f'href="#{anchor}"'.encode(), page.data)
+            self.assertIn(f'id="{anchor}"'.encode(), page.data)
+        for editor in ("/time", "/materials", "/labour-breakdown", "/expenses", "/price-resolution"):
             self.assertIn((job + editor).encode(), page.data)
             self.assertEqual(self.client.get(job + editor).status_code, 200)
         self.assertNotIn("£61.89".encode(), page.data)
@@ -111,6 +114,10 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
             "revision": "5",
         })
         self.assertEqual(rate.status_code, 303)
+        rate_result = self.client.get(rate.location)
+        self.assertIn((self.url + "#customerCostExplanation").encode(), rate_result.data)
+        materials_result = self.client.get(job + "/materials?saved=1")
+        self.assertIn((self.url + "#actual-time-costs").encode(), materials_result.data)
         updated = self.client.get(self.url)
         self.assertIn("£61.89".encode(), updated.data)
         self.assertIn("£17.14".encode(), updated.data)
@@ -121,6 +128,21 @@ class NativeWorkCostOverviewTests(unittest.TestCase):
             "allocated_cost_pounds": "4.13",
         })
         self.assertEqual(expense.status_code, 303)
+        with app.app_context(), connect() as db:
+            entry_id = db.execute("SELECT entry_id FROM hq_work_expense_entries WHERE work_id=?",
+                                  (self.work_id,)).fetchone()[0]
+        expense_result = self.client.get(expense.location)
+        evidence_url = "/hq/finance/job-expense-evidence?expense_id=" + entry_id
+        self.assertIn((self.url + "#actual-time-costs").encode(), expense_result.data)
+        self.assertIn(evidence_url.encode(), expense_result.data)
+        evidence = self.client.get(evidence_url)
+        self.assertEqual(evidence.status_code, 200)
+        self.assertIn(f'name="expense" list="expenses" value="{entry_id}"'.encode(), evidence.data)
+        self.assertIn(b"No link is saved until you review", evidence.data)
+        self.assertIn((job + "/expenses").encode(), evidence.data)
+        self.assertEqual(self.client.get("/hq/finance/job-expense-evidence?expense_id=" + "f" * 32).status_code, 404)
+        with app.app_context(), connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM finance_job_expense_links").fetchone()[0], 0)
         final = self.client.get(self.url)
         self.assertIn("£56.27".encode(), final.data)
         self.assertIn("£-21.27".encode(), final.data)

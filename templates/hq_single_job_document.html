@@ -46,6 +46,7 @@
     <input id="customer-rate" name="rate" type="number" inputmode="decimal" min="0" max="10000" step=".01" required value="{{ rate_form.rate }}">
     <p>Use the customer rate for this job. Saving it recalculates the labour valuation and leaves the agreed job price in place.</p>
     <button>Save customer rate and recalculate</button>
+    <a href="{{ url_for('native_work.work_cost_overview', work_id=job_key, _anchor='customerCostExplanation') }}">Back to private cost review</a>
     <a href="/hq/work/{{ job_key }}/review">Review rate and price</a>
   </form>
   {% endif %}
