@@ -11,12 +11,18 @@ from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import native_work_record, update_native_work, _tables
 from hq_core_records import _schema, StaleWorkRecordError
+from hq_work_time import append_work_time, _validate_payload as validate_time_payload
+from hq_work_timer import snapshot as timer_snapshot
+from hq_work_progress import WORK_STAGES
 from hq_material_usage_calculator import (number, quote_kits, save_product,
     tables as material_tables, preview as preview_material, post_preview as post_material)
 
 _KIND = "clearcoat_kit_price"
 _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
+_TIMER_KIND = "finished_timer_review"
+_TIMER_COMMAND = re.compile(r"(?:please\s+)?review\s+finished\s+timer\b", re.I)
+_TIMER_PATTERN = re.compile(r"(?:please\s+)?review\s+finished\s+timer\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
 _MATERIAL_PATTERN = re.compile(
     r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
@@ -226,6 +232,47 @@ def _apply_material(review, actor):
                 actions_executed=1, action=_MATERIAL_KIND)
 
 
+def _propose_timer(message, sid):
+    if not _TIMER_COMMAND.match(message):
+        return None
+    parsed = _TIMER_PATTERN.fullmatch(message)
+    if not parsed:
+        return _preview_reply("Use: Review finished timer HQ-WORK-ID: repair. Activities: " + ", ".join(WORK_STAGES) + ". Nothing changed.")
+    if not storage_ready():
+        return _preview_reply("Persistent HQ time storage is unavailable. Nothing changed.")
+    try:
+        target, stage = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        record = _material_record(ident)
+        timer = timer_snapshot(ident)
+        if not timer or timer["state"] != "review":
+            raise ValueError("No finished timer awaiting review. Finish the timer in the job card first.")
+        minutes = timer["active_seconds"] // 60
+        form = dict(operation_id=timer["id"], minutes=str(minutes), stage=stage.lower(), note="", hourly_cost_pounds="")
+        validate_time_payload(form)
+        token = _signer().dumps(dict(kind=_TIMER_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], form=form))
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc) + " Nothing changed.")
+    return _preview_reply(
+        f'Job · {record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}\n'
+        f'HQ-{ident}\nFinished timer: {timer["active_seconds"]} active seconds; {timer["break_seconds"]} break seconds.\n'
+        f'Save {minutes} whole minutes to {WORK_STAGES[form["stage"]]} (breaks excluded).\n'
+        'Internal hourly cost remains unknown, not zero. Review or correct the rate in the job time ledger. '
+        'Confirm only if this is the actual work. No price, booking or payment will change.',
+        dict(kind=_TIMER_KIND, token=token, work_id=ident))
+
+
+def _apply_timer(review, actor):
+    ident = review["work_id"]
+    _material_record(ident)
+    # Native time ledger atomically verifies the reviewed timer session and exact
+    # measured minutes, job revision, active state and operation replay. No new timer.
+    append_work_time(ident, review["form"], review["revision"], actor)
+    return dict(reply="Finished timer saved to actual job time. Internal hourly cost remains unknown; no price, booking or payment changed.",
+                actions_executed=1, action=_TIMER_KIND)
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
@@ -234,6 +281,9 @@ def propose(message, sid):
     work = _propose_work(raw, sid)
     if work is not None:
         return work
+    timer = _propose_timer(raw, sid)
+    if timer is not None:
+        return timer
     material = _propose_material(raw, sid)
     if material is not None:
         return material
@@ -295,13 +345,15 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _WORK_KIND:
         return _apply_work(review)
     if review["kind"] == _MATERIAL_KIND:
         return _apply_material(review, actor)
+    if review["kind"] == _TIMER_KIND:
+        return _apply_timer(review, actor)
     form = review["form"]
     save_product(form, actor)
     return dict(reply=f'{form["name"]} kit price saved at {_format(form["price"])} for future costing.',

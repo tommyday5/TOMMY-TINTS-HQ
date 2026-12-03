@@ -79,3 +79,20 @@ test('measured material uses explicit confirmation and exact job calculator link
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Measured material usage saved');
 });
+
+test('finished timer confirmation opens exact job time ledger and writes only after confirmation', async () => {
+  const {doc} = setup();
+  const workId = 'c'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'finished_timer_review', token:'review', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'review', decision:'confirm'}]);
+    return {reply:'Finished timer saved', action:'finished_timer_review', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and save measured time');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/time');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Finished timer saved');
+});
