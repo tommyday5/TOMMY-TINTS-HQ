@@ -522,11 +522,79 @@ def _apply_contact(review, actor):
                 actions_executed=1, action=_CONTACT_KIND, customer_id=ident)
 
 
+_PRICE_COMMAND = re.compile(r"(?:please\s+)?review\s+price\b", re.I)
+_PRICE_PATTERN = re.compile(r"(?:please\s+)?review\s+price\s+((?:HQ-)?[0-9a-f]{32}):\s*(.+)", re.I)
+_PRICE_EXAMPLE = ("Use: Review price HQ-WORK-ID: hours=6.5 | materials=54 | other=0 | monthly=6100 | "
+                  "growth=0 | debt=0 | drawings=0 | capacity=100 | rate=70 | offer=550 | reviewed. "
+                  "Example values only. Enter reviewed totals and non-overlapping commitments; zero only if known. "
+                  "All amounts are pounds, capacity is monthly billable hours. Alternatively use the native Price & negotiation screen.")
+
+
+def _propose_price(message):
+    if not _PRICE_COMMAND.match(message):
+        return None
+
+    def reply(text):
+        # Financial assumptions are private, like local customer intake.
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    parsed = _PRICE_PATTERN.fullmatch(message)
+    if not parsed or len(message) > 500:
+        return reply(_PRICE_EXAMPLE)
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    # Import lazily: the native price-room blueprint also imports native_work.
+    from hq_job_price_room import FIELDS, calculate_for_work
+    from hq_work_cost_overview import cost_overview_snapshot
+    try:
+        target, raw = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        parts = [part.strip() for part in raw.split("|")]
+        if parts[-1].lower().rstrip(".") != "reviewed":
+            return reply(_PRICE_EXAMPLE)
+        values = {}
+        for part in parts[:-1]:
+            match = re.fullmatch(r"([a-z]+)\s*=\s*([0-9]{1,8}(?:\.[0-9]{1,6})?)", part)
+            if not match or match[1] in values:
+                return reply(_PRICE_EXAMPLE)
+            values[match[1]] = match[2]
+        if set(values) != set(FIELDS):
+            return reply(_PRICE_EXAMPLE)
+        cost = cost_overview_snapshot(ident)
+        if (cost["source_request_id"] != "HQ-" + ident or cost["is_archived"]
+                or cost.get("historical_cost_baseline") is not None
+                or cost["status"] not in ("draft", "ready_for_review", "approved", "in_progress")):
+            return reply("Use an exact active native job or quote, not archived, historical or closed work. Nothing changed.")
+        result = calculate_for_work(values, cost)
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    price = cost["price_pence"]
+    recorded = "Not set" if price is None else _format(Decimal(price) / 100)
+    classification = "Recorded approved price" if cost["status"] in ("approved", "in_progress") else "Saved draft price"
+    warning = (" An unsaved timer may contain further work." if cost["actual_time_costs"]["open_timer_state"] else "")
+    return reply(
+        f'Private scenario for HQ-{ident}, record revision {cost["revision"]}.\n'
+        f'{classification}: {recorded}; trial offer: {_format(values["offer"])}.\n'
+        f'Owner-entered planning floor: {_format(result["floor"])}; '
+        f'{"room" if result["meets"] else "shortfall"}: '
+        f'{_format(result["room"] if result["meets"] else result["shortfall"])}.\n'
+        f'Monthly recovery: {_format(result["recovery"])}/billable hour; '
+        f'effective return after entered direct costs: {_format(result["effective"])}/hour.\n'
+        'Based only on reviewed inputs and known recorded cost lower bounds. Unknown or unrecorded costs, '
+        'taxes and remaining work can change this scenario; it is not verified profitability.' + warning +
+        ' The recorded price is not proof of a customer agreement or payment. No price, agreement, payment or job record was changed. Use Price & negotiation on the exact job to review again.')
+
+
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    price = _propose_price(raw)
+    if price is not None:
+        return price
     vehicle = _propose_vehicle(raw, sid)
     if vehicle is not None:
         return vehicle

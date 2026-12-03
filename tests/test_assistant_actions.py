@@ -507,6 +507,44 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertIsNone(work_progress_snapshot(ident)["current_stage"])
 
+    def price_command(self, ident, **overrides):
+        values = dict(hours="6.5", materials="54", other="0", monthly="6100",
+                      growth="0", debt="0", drawings="0", capacity="100", rate="70", offer="550")
+        values.update(overrides)
+        return f"Review price HQ-{ident}: " + " | ".join(f"{k}={v}" for k,v in values.items()) + " | reviewed"
+
+    def test_private_price_scenario_distinguishes_offer_from_recorded_price(self):
+        ident = self.material_job()
+        before = native_work_record(ident)
+        saved_history = history()
+        review = self.proposal(self.price_command(ident, offer="490"))
+        self.assertIn("Recorded approved price: £550.00; trial offer: £490.00", review["reply"])
+        self.assertIn("planning floor: £509.00; shortfall: £19.00", review["reply"])
+        self.assertIn("not verified profitability", review["reply"])
+        self.assertNotIn("action", review)
+        self.assertTrue(review["private_contact_review"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(native_work_record(ident), before)
+
+    def test_price_scenario_rejects_missing_ambiguous_and_understated_costs(self):
+        ident = self.material_job()
+        token = self.proposal(self.material_command(ident))["action"]["token"]
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        before = native_work_record(ident)
+        commands = (
+            (self.price_command(ident, materials="0"), "recorded known cost of £2.00"),
+            (self.price_command(ident, capacity="0"), "greater than zero"),
+            (self.price_command(ident).replace(" | reviewed", ""), "Example values only"),
+            (self.price_command(ident).replace("other=0", "materials=1"), "Example values only"),
+            ("Review price ZZ00ZZZ: 550", "Example values only"),
+        )
+        for command, expected in commands:
+            result = self.proposal(command)
+            self.assertIn(expected, result["reply"])
+            self.assertNotIn("action", result)
+            self.assertTrue(result["private_contact_review"])
+        self.assertEqual(native_work_record(ident), before)
+
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
         self.assertIn("/static/hq-assistant-actions.js", response.get_data(as_text=True))
