@@ -18,7 +18,7 @@ from hq_customer_directory import (review_standalone_customer, create_standalone
     VehicleCreationConflict)
 from hq_work_time import append_work_time, _validate_payload as validate_time_payload
 from hq_work_timer import snapshot as timer_snapshot
-from hq_work_expenses import EXPENSE_TYPES, _payload as validate_expense_payload, expense_ledger_snapshot, append_work_expense
+from hq_work_expenses import EXPENSE_TYPES, _payload as validate_expense_payload, expense_ledger_snapshot, append_work_expense, correct_work_expense_cost
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
 from hq_material_usage_calculator import (number, quote_kits, save_product,
     tables as material_tables, preview as preview_material, post_preview as post_material, post_reviewed_batch)
@@ -28,6 +28,7 @@ _QUOTE_PRICE_COMMAND = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\b"
 _QUOTE_PRICE_PATTERN = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\s+((?:HQ-)?[0-9a-f]{32}):\s*£([0-9]{1,7}(?:\.[0-9]{1,2})?)", re.I)
 
 _EXPENSE_KIND = "actual_job_expense"
+_EXPENSE_CORRECTION_KIND = "actual_job_expense_correction"
 _EXPENSE_COMMAND = re.compile(r"(?:please\s+)?record\s+job\s+expense\b", re.I)
 _EXPENSE_PATTERN = re.compile(
     r"(?:please\s+)?record\s+job\s+expense\s+((?:HQ-)?[0-9a-f]{32}):\s*"
@@ -257,6 +258,101 @@ def _material_record(ident):
             or record["status"] not in ("approved", "in_progress")):
         raise ValueError("Use an active, non-historical native job that is approved or in progress.")
     return record
+
+
+def _expense_cost_text(pence):
+    return _format(Decimal(pence) / 100) if pence is not None else "Unknown / not recorded"
+
+
+def _review_job_expenses(message):
+    if not re.match(r"(?:please\s+)?review\s+job\s+expenses\b", message, re.I):
+        return None
+
+    def reply(text):
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?review\s+job\s+expenses\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Review job expenses HQ-WORK-ID. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[1].lower().removeprefix("hq-")
+    try:
+        _material_record(ident)
+        snapshot = expense_ledger_snapshot(ident)
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    entries = [row for row in snapshot["entries"] if row["voided_at"] is None][:20]
+    lines = [f"Private expense review — HQ-{ident} · revision {snapshot['revision']}"]
+    for row in entries:
+        lines.append(f"{row['entry_id']} · {row['description']} · {_expense_cost_text(row['allocated_cost_pence'])}")
+    if not entries:
+        lines.append("No active entries in this recent history window.")
+    if snapshot["history_truncated"] or snapshot["entry_count"] > len(entries):
+        lines.append("This is a limited recent list; use the native expense ledger for more history.")
+    lines.append(f"To review a correction: Correct job expense HQ-{ident} entry ENTRY-ID: £12.50 | corrected evidence or reason")
+    lines.append(f"Native expense ledger: /hq/work/{ident}/expenses. Nothing changed.")
+    return reply("\n".join(lines))
+
+
+def _propose_expense_correction(message, sid):
+    if not re.match(r"(?:please\s+)?correct\s+job\s+expense\b", message, re.I):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = re.fullmatch(
+        r"(?:please\s+)?correct\s+job\s+expense\s+((?:HQ-)?[0-9a-f]{32})\s+entry\s+([0-9a-f]{32}):\s*"
+        r"(£[0-9]{1,7}(?:\.[0-9]{1,2})?|unknown)\s*\|\s*([^\x00-\x1f\x7f|]{1,160})", message, re.I)
+    if not parsed or len(message) > 400:
+        return reply("Use: Correct job expense HQ-WORK-ID entry ENTRY-ID: £12.50 | corrected evidence or reason. Use unknown only if the cost is genuinely unknown. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        ident = parsed[1].lower().removeprefix("hq-")
+        entry_id = parsed[2].lower()
+        amount = "" if parsed[3].lower() == "unknown" else parsed[3][1:]
+        reason = parsed[4].strip()
+        if not reason:
+            raise ValueError("Enter the corrected evidence or reason.")
+        record = _material_record(ident)
+        operation = uuid.uuid4().hex
+        cost = validate_expense_payload(dict(operation_id=operation, expense_type="other",
+            description="Cost correction", allocated_cost_pounds=amount))["allocated_cost_pence"]
+        snapshot = expense_ledger_snapshot(ident)
+        if not snapshot["can_edit_expenses"] or snapshot["revision"] != record["revision"]:
+            raise ValueError("The job changed. Request a fresh review.")
+        with closing(connect()) as db, db:
+            entry = db.execute("""SELECT entry_id,description,expense_type,allocated_cost_pence,source_note
+                FROM hq_work_expense_entries WHERE work_id=? AND entry_id=? AND voided_at IS NULL""",
+                (ident, entry_id)).fetchone()
+        if not entry:
+            raise ValueError("No matching active expense in this job. Review the native expense ledger.")
+        if entry["allocated_cost_pence"] == cost:
+            raise ValueError("Enter a changed cost.")
+        form = dict(operation_id=operation, allocated_cost_pounds=amount, reason=reason)
+        token = _signer().dumps(dict(kind=_EXPENSE_CORRECTION_KIND, audience=_audience(sid),
+            work_id=ident, entry_id=entry_id, revision=record["revision"], form=form))
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    return reply(
+        f"Job HQ-{ident} · {record['customer_name']} · {record['registration']}\n"
+        f"Expense {entry_id} · {EXPENSE_TYPES[entry['expense_type']]} · {entry['description']}\n"
+        f"{_expense_cost_text(entry['allocated_cost_pence'])} → {_expense_cost_text(cost)}\n"
+        f"Original source: {entry['source_note'] or 'Not recorded'}\n"
+        f"Correction evidence: {reason}\n"
+        "Confirm to replace only this allocation while retaining its original history. "
+        "No payment, bank movement, invoice, or customer price changes.",
+        dict(kind=_EXPENSE_CORRECTION_KIND, token=token, work_id=ident))
+
+
+def _apply_expense_correction(review, actor):
+    ident = review["work_id"]
+    _material_record(ident)
+    correct_work_expense_cost(ident, review["entry_id"], review["form"], review["revision"], actor)
+    return dict(reply="Expense cost correction saved to the existing ledger; original history retained. No payment, bank movement or customer price changed.",
+                actions_executed=1, action=_EXPENSE_CORRECTION_KIND, work_id=ident)
 
 
 def _propose_expense(message, sid):
@@ -1022,6 +1118,12 @@ def propose(message, sid):
     timer = _propose_timer(raw, sid)
     if timer is not None:
         return timer
+    expense_review = _review_job_expenses(raw)
+    if expense_review is not None:
+        return expense_review
+    expense_correction = _propose_expense_correction(raw, sid)
+    if expense_correction is not None:
+        return expense_correction
     expense = _propose_expense(raw, sid)
     if expense is not None:
         return expense
@@ -1089,7 +1191,7 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _QUOTE_PRICE_KIND:
@@ -1104,6 +1206,8 @@ def apply(payload, sid, actor):
         return _apply_create(review)
     if review["kind"] == _WORK_KIND:
         return _apply_work(review)
+    if review["kind"] == _EXPENSE_CORRECTION_KIND:
+        return _apply_expense_correction(review, actor)
     if review["kind"] == _EXPENSE_KIND:
         return _apply_expense(review, actor)
     if review["kind"] == _MATERIAL_KIND:
