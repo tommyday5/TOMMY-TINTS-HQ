@@ -109,6 +109,49 @@ class AllocationTests(unittest.TestCase):
         after = self.client.get("/api/hq/finance/receipt-allocations").json
         self.assertEqual(after["invoices"][0]["owner_reported_allocated_pence"], 0)
 
+    def test_archived_invoice_rejects_new_allocation_but_preserves_existing_history(self):
+        self.login()
+        first = self.payload(amount_pence=20000, evidence_ref="PARTIAL-ONE")
+        self.assertEqual(self.post(first).status_code, 200)
+        second = self.payload(amount_pence=15000, evidence_ref="PARTIAL-TWO")
+        self.assertEqual(self.post(second).status_code, 200)
+        complete = self.client.get("/api/hq/finance/receipt-allocations").json
+        self.assertEqual(complete["invoices"][0]["owner_reported_allocated_pence"], 35000)
+        self.assertEqual(complete["invoices"][0]["unallocated_owner_reported_pence"], 0)
+        self.assertFalse(complete["outstanding_verified"])
+        self.assertIsNone(complete["collected_income"])
+
+        # A stale browser can retain an invoice option after the owner archives it.
+        archived = dict(self.invoice, revision=1, operation_id=uuid.uuid4().hex,
+                        archived=True)
+        self.assertEqual(save_invoice(archived), 2)
+        self.assertEqual(self.post(first).json["revision"], 1)
+        reversal = dict(second, revision=1, operation_id=uuid.uuid4().hex,
+                        status="reversed")
+        self.assertEqual(self.post(reversal).status_code, 200)
+        attempted = self.payload(amount_pence=15000, evidence_ref="PARTIAL-THREE")
+        rejected = self.post(attempted)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("archived invoice", rejected.json["error"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocation_events").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocation_operations").fetchone()[0], 3)
+        result = self.client.get("/api/hq/finance/receipt-allocations").json
+        self.assertEqual(result["invoices"][0]["unallocated_owner_reported_pence"], 15000)
+        self.assertFalse(result["receipts_verified"])
+
+        # Explicit native invoice restoration makes the same rejected request safe.
+        restored = dict(archived, revision=2, operation_id=uuid.uuid4().hex,
+                        archived=False)
+        self.assertEqual(save_invoice(restored), 3)
+        self.assertEqual(self.post(attempted).status_code, 200)
+        self.assertEqual(self.post(attempted).json["revision"], 1)
+        final = self.client.get("/api/hq/finance/receipt-allocations").json
+        self.assertEqual(final["invoices"][0]["unallocated_owner_reported_pence"], 0)
+        self.assertFalse(final["bank_verified"])
+        self.assertIsNone(final["collected_income"])
+
     def test_amount_bounds_invoice_state_evidence_immutability(self):
         self.login()
         self.assertEqual(self.post(self.payload(amount_pence=True)).status_code, 400)
