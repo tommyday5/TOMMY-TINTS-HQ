@@ -61,10 +61,13 @@ class PrivateWorkCostPdfTests(unittest.TestCase):
     def test_private_charge_out_subtotal_is_separate_from_internal_labour(self):
         import io
         from pypdf import PdfReader
+        from customer_request_store import connect
         from hq_work_materials import append_work_material
         from hq_work_time import append_work_time
 
         with app.app_context():
+            with connect() as database:
+                database.execute("UPDATE hq_work_records SET status='in_progress' WHERE id=?", (self.work_id,))
             append_work_time(self.work_id, {'operation_id': uuid.uuid4().hex, 'minutes': '39',
                 'stage': 'repair', 'hourly_cost_pence': '2400'}, 0, 'owner')
             append_work_material(self.work_id, dict(operation_id=uuid.uuid4().hex,
