@@ -103,9 +103,16 @@ def preview(work_id,form,actor):
     else:raise ValueError('Choose a costing method.')
     # No filler-size guess and no assumed waste: measured consumption is posted exactly.
     result=cost_line(dict(basis,name=name,used_quantity=used,waste_percent='0'))
-    return dict(work_id=work_id,revision=work['revision'],operation=uuid.uuid4().hex,
+    data=dict(work_id=work_id,revision=work['revision'],operation=uuid.uuid4().hex,
         product=pid,product_revision=product_revision,name=name,unit=unit,used=used,
         basis=basis,cost_pence=int(Decimal(result['cost'])*100),detail=result['detail'],actor=_actor_fingerprint(actor))
+    if method=='direct':
+        source=form.get('direct_source','').strip()
+        data['source_note']='Owner-entered actual cost: '+source if source else 'Owner-entered direct material cost; measured usage.'
+        # Validate with the native ledger before issuing a review.
+        _payload(dict(operation_id=data['operation'],material_name=name,quantity=used,unit=unit,
+            actual_cost_pence=str(data['cost_pence']),source_note=data['source_note']))
+    return data
 
 
 def post_preview(data,actor):
@@ -124,8 +131,10 @@ def post_preview(data,actor):
             if p is None or p['revision']!=data['product_revision']:raise StaleWorkRecordError('Pack price changed. Calculate a fresh preview before saving.')
         calculated=cost_line(dict(data['basis'],name=data['name'],used_quantity=data['used'],waste_percent='0'))
         if int(Decimal(calculated['cost'])*100)!=data['cost_pence']:raise ValueError('Cost changed; calculate again.')
+        source_note = (data.get('source_note', 'Owner-entered direct material cost; measured usage.')
+            if data['basis']['method']=='direct' else 'Calculated from saved pack basis; measured usage. No automatic stock movement.')
         fields=_payload(dict(operation_id=operation,material_name=data['name'],quantity=data['used'],unit=data['unit'],
-            actual_cost_pence=str(data['cost_pence']),source_note='Calculated from saved pack basis; measured usage. No automatic stock movement.'))
+            actual_cost_pence=str(data['cost_pence']),source_note=source_note))
         entry=_append_in_transaction(db,work_id,fields,data['revision'],who,_fingerprint(fields))
         db.execute('INSERT INTO hq_material_calculated_entries(operation,entry_id,work_id,preview,actor) VALUES(?,?,?,?,?)',(operation,entry,work_id,payload,who))
     return entry
