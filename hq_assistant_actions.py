@@ -922,11 +922,76 @@ def _propose_price(message, sid):
 
 
 
+def _review_recorded_job_costs(message):
+    """Private local read of the same snapshot used by the native cost report."""
+    if not re.match(r"(?:please\s+)?review\s+(?:recorded\s+)?job\s+costs\b", message, re.I):
+        return None
+
+    def reply(text):
+        # Do not persist this private financial information in assistant memory.
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?review\s+(?:recorded\s+)?job\s+costs\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Review recorded job costs HQ-WORK-ID. Use the exact HQ job reference. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[1].lower().removeprefix("hq-")
+    from hq_work_cost_overview import cost_overview_snapshot
+    try:
+        work = cost_overview_snapshot(ident)
+    except (ValueError, LookupError):
+        return reply("No matching HQ job. Check the exact HQ work ID. Nothing changed.")
+    if work["kind"] != "job":
+        return reply("The reference is not a job. Check the exact HQ job ID. Nothing changed.")
+
+    def money(pence):
+        return _format(Decimal(pence) / 100) if pence is not None else "Unknown / not recorded"
+
+    lines = [f'Private recorded cost review — HQ-{ident} · revision {work["revision"]}',
+             f'{work["make"]} {work["model"]} · {work["registration"]}',
+             f'Job status: {work["status"]}' + (" (archived)" if work["is_archived"] else "")]
+    actual = work["actual_time_costs"]
+    minutes = actual["saved_minutes"]
+    lines.append("Saved working time: " + (f"{minutes} min" if minutes is not None else "Not recorded"))
+    for key, label in (("labour", "Internal labour"), ("material", "Materials"), ("expense", "Other expenses / allocated overhead")):
+        count = work[f"{key}_entry_count"]
+        unknown = work[f"{key}_unknown_count"]
+        total = work[f"{key}_recorded_total_pence"]
+        known = work[f"{key}_known_pence"]
+        line = f"{label}: {money(total)} ({count} active entries)"
+        if unknown:
+            line += f"; {unknown} missing cost(s); known portion: {money(known)}"
+        lines.append(line)
+    recorded = actual["recorded_cost_pence"]
+    if recorded is None:
+        lines.append("Combined recorded cost incomplete; known costs so far: " + money(actual["known_cost_pence"]))
+    else:
+        lines.append("Combined recorded allocations: " + money(recorded))
+    lines.append("Approved customer price: " + money(actual["approved_price_pence"]))
+    if work["historical_cost_baseline"] is not None:
+        lines.append("Historical aggregate evidence is separate; do not add it to the detailed ledgers.")
+    if actual["open_timer_state"]:
+        lines.append("There is an unsaved timer (" + actual["open_timer_state"] + "); its time is excluded.")
+    if actual["recorded_contribution_pence"] is not None:
+        lines.append("Approved price less recorded allocations: " + money(actual["recorded_contribution_pence"]) + " (entered costs only).")
+    elif actual["known_cost_shortfall_pence"] is not None:
+        lines.append("Known costs already exceed approved price by " + money(actual["known_cost_shortfall_pence"]) + "; other costs remain unknown.")
+    else:
+        lines.append("Price comparison unavailable until recorded costs and approved price are suitable for comparison.")
+    lines.append("Missing costs are not zero. Not final profit, an invoice, a new customer charge or proof of payment. Nothing changed.")
+    lines.append(f"Open the native job cost report: /hq/work/{ident}/costs")
+    return reply("\n".join(lines))
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    cost_review = _review_recorded_job_costs(raw)
+    if cost_review is not None:
+        return cost_review
     quote_price = _propose_quote_price(raw, sid)
     if quote_price is not None:
         return quote_price
