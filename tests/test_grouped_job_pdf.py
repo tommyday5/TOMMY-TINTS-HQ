@@ -257,12 +257,12 @@ class GroupedJobPDFTests(unittest.TestCase):
                     ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.data)).pages))
 
         for view in rendered(True):
-            for out in ('Labour + materials total', '54.13', '8.63', '550.00'):
+            for out in ('Estimated materials', '54.00', 'Labour + materials total', '54.13', '8.63', '550.00'):
                 self.assertIn(out, view)
             for secret in ('PRIVATE SUPPLIER', 'PRIVATE LABOUR', '15.60'):
                 self.assertNotIn(secret, view)
         for view in rendered(False):
-            for private in ('Labour + materials total', '54.13', '8.63'):
+            for private in ('Estimated materials', '54.00', 'Labour + materials total', '54.13', '8.63'):
                 self.assertNotIn(private, view)
         payload.update(operation_id=uuid.uuid4().hex, material_name='Clearcoat', actual_cost_pence='')
         append_work_material(self.job, payload, 2, 'owner')

@@ -82,7 +82,7 @@ body,main{margin:0;padding:0}
   <p id="selectionCount" role="status">{{ selected|length }} of 20 jobs selected.</p>
   <button class="secondary" id="clearSelected" name="action" value="clear"{% if not selected %} hidden{% endif %}>Clear selection</button>
   <label class="pick"><input type="checkbox" name="usage" value="yes"{% if usage %} checked{% endif %}><span>Include saved material names and quantities. Review them before sharing.</span></label>
-  <label class="pick"><input type="checkbox" name="materials" value="yes"{% if materials %} checked{% endif %}><span>Include material costs and the labour + materials total in the customer PDF.</span></label>
+  <label class="pick"><input type="checkbox" name="materials" value="yes"{% if materials %} checked{% endif %}><span>Include estimated and recorded material costs, plus the labour + materials total, in the customer PDF.</span></label>
   <p class="muted">Leave the material costs box off to show usage without disclosing costs. The recorded job price stays the same.</p>
   <p id="emptySelectionHint" class="muted"{% if selected %} hidden{% endif %}>Select at least one job to open its PDF.</p>
   <button id="openSelectedPdf" name="action" value="preview" formaction="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, _anchor='preview') }}" aria-describedby="selectionCount">Preview customer PDF</button>
