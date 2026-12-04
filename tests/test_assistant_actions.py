@@ -1173,3 +1173,73 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(native_work_record(ident)["price_pence"], before["price_pence"])
         with connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
+
+    def ready_completion_job(self):
+        ident = self.material_job()
+        with app.app_context():
+            record_work_progress(ident, "ready_for_collection", native_work_record(ident)["revision"], "owner")
+        return ident
+
+    def test_private_completion_review_confirm_replay_preserves_financial_fields(self):
+        ident = self.ready_completion_job()
+        before = native_work_record(ident)
+        review = self.proposal(f"Review job completion HQ-{ident}")
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("In progress → Completed", review["reply"])
+        self.assertIn("Unknown / not recorded", review["reply"])
+        self.assertEqual(history(), [])
+        self.assertEqual(native_work_record(ident)["status"], "in_progress")
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        saved = self.confirm_review(token)
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["status"], "completed")
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for key in ("price_pence", "deposit_pence", "customer_id", "vehicle_id", "notes", "preferred_date", "preferred_time"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(work_progress_snapshot(ident)["current_stage"], "ready_for_collection")
+        self.assertNotIn("action", self.proposal(f"Complete job HQ-{ident}"))
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_audit WHERE work_id=? AND action='status'", (ident,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+
+    def test_completion_rejects_wrong_stage_stale_revision_and_new_sheet_link(self):
+        ident = self.material_job()
+        for cmd in ("Complete job ZZ00ZZZ", f"Review job completion HQ-{ident}",
+                    f"Complete job HQ-{self.make_work('quote')}"):
+            result = self.proposal(cmd)
+            self.assertTrue(result["private_contact_review"])
+            self.assertNotIn("action", result)
+        with app.app_context():
+            record_work_progress(ident, "ready_for_collection", native_work_record(ident)["revision"], "owner")
+        cmd = f"Review job completion HQ-{ident}"
+        token = self.proposal(cmd)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        token = self.proposal(cmd)["action"]["token"]
+        from hq_job_sync import schema
+        with connect() as db:
+            schema(db)
+            db.execute("INSERT INTO hq_job_sheet_links VALUES(?,?,?,?)", (ident, "synthetic-workbook", "TEST-JOB", "{}"))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertNotIn("action", self.proposal(cmd))
+        self.assertEqual(native_work_record(ident)["status"], "in_progress")
+
+    def test_completion_rejects_unsaved_timer_at_review_and_confirmation(self):
+        from hq_work_timer import tables
+        ident = self.ready_completion_job()
+        cmd = f"Review job completion HQ-{ident}"
+        token = self.proposal(cmd)["action"]["token"]
+        with connect() as db:
+            tables(db)
+            db.execute("INSERT INTO hq_timer_sessions VALUES(?,?,?,?,?,?,?,?,?)",
+                       (uuid.uuid4().hex, ident, "review", 60, 0, 1, 1, None, None))
+        self.assertNotIn("action", self.proposal(cmd))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(native_work_record(ident)["status"], "in_progress")
