@@ -16,7 +16,8 @@ from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials,
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
     CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
     VehicleCreationConflict)
-from hq_work_time import append_work_time, _validate_payload as validate_time_payload
+from hq_work_time import (append_work_time, _validate_payload as validate_time_payload,
+    time_ledger_snapshot, correct_work_time_rate, correct_work_time_minutes)
 from hq_work_timer import snapshot as timer_snapshot
 from hq_work_expenses import EXPENSE_TYPES, _payload as validate_expense_payload, expense_ledger_snapshot, append_work_expense, correct_work_expense_cost
 from hq_work_materials import material_ledger_snapshot, correct_work_material_cost, _payload as validate_material_payload
@@ -31,6 +32,7 @@ _QUOTE_PRICE_PATTERN = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\s+
 _EXPENSE_KIND = "actual_job_expense"
 _EXPENSE_CORRECTION_KIND = "actual_job_expense_correction"
 _MATERIAL_CORRECTION_KIND = "actual_job_material_cost_correction"
+_TIME_CORRECTION_KIND = "actual_job_time_correction"
 _EXPENSE_COMMAND = re.compile(r"(?:please\s+)?record\s+job\s+expense\b", re.I)
 _EXPENSE_PATTERN = re.compile(
     r"(?:please\s+)?record\s+job\s+expense\s+((?:HQ-)?[0-9a-f]{32}):\s*"
@@ -356,6 +358,124 @@ def _apply_expense_correction(review, actor):
     return dict(reply="Expense cost correction saved to the existing ledger; original history retained. No payment, bank movement or customer price changed.",
                 actions_executed=1, action=_EXPENSE_CORRECTION_KIND, work_id=ident)
 
+
+
+def _review_job_time(message):
+    if not re.match(r"(?:please\s+)?review\s+job\s+time\b", message, re.I):
+        return None
+
+    def reply(text):
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?review\s+job\s+time\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Review job time HQ-WORK-ID. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[1].lower().removeprefix("hq-")
+    try:
+        _material_record(ident)
+        snapshot = time_ledger_snapshot(ident)
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    entries = [row for row in snapshot["entries"] if row["voided_at"] is None][:20]
+    lines = [f"Private time review — HQ-{ident} · revision {snapshot['revision']}"]
+    for row in entries:
+        lines.append(f"{row['entry_id']} · {row['stage']} · {row['minutes']} min · internal hourly cost {_expense_cost_text(row['hourly_cost_pence'])}")
+    if not entries:
+        lines.append("No active entries in this recent history window.")
+    if snapshot["history_truncated"] or snapshot["entry_count"] > len(entries):
+        lines.append("This is a limited recent list; use the native time ledger for more history.")
+    lines.append(f"Correct job time HQ-{ident} entry ENTRY-ID: 45 min | corrected reason")
+    lines.append(f"Correct job time HQ-{ident} entry ENTRY-ID: £25/h internal cost | corrected reason")
+    lines.append(f"Native time ledger: /hq/work/{ident}/time. Nothing changed.")
+    return reply("\n".join(lines))
+
+
+def _propose_time_correction(message, sid):
+    if not re.match(r"(?:please\s+)?correct\s+job\s+time\b", message, re.I):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = re.fullmatch(
+        r"(?:please\s+)?correct\s+job\s+time\s+((?:HQ-)?[0-9a-f]{32})\s+entry\s+([0-9a-f]{32}):\s*"
+        r"([0-9]{1,4}\s+min|£[0-9]{1,5}(?:\.[0-9]{1,2})?/h internal cost|unknown)\s*\|\s*"
+        r"([^\x00-\x1f\x7f|]{1,160})", message, re.I)
+    if not parsed or len(message) > 400:
+        return reply("Use: Correct job time HQ-WORK-ID entry ENTRY-ID: 45 min | reason, or £25/h internal cost | reason. Explicit unknown clears only the rate. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        ident = parsed[1].lower().removeprefix("hq-")
+        entry_id = parsed[2].lower()
+        value, reason = parsed[3].lower(), parsed[4].strip()
+        if not reason:
+            raise ValueError("Enter a correction reason.")
+        record = _material_record(ident)
+        snapshot = time_ledger_snapshot(ident)
+        if not snapshot["can_edit_time"] or snapshot["revision"] != record["revision"]:
+            raise ValueError("The job changed. Request a fresh review.")
+        entry = next((row for row in snapshot["entries"] if row["entry_id"] == entry_id and row["voided_at"] is None), None)
+        if not entry:
+            raise ValueError("No matching active time entry in recent job history. Review the native time ledger.")
+        form = dict(operation_id=uuid.uuid4().hex, reason=reason)
+        fields = dict(operation_id=form["operation_id"], minutes=str(entry["minutes"]),
+                      stage=entry["stage"], note=entry["note"])
+        old_rate = entry["hourly_cost_pence"]
+        if value.endswith("min"):
+            mode = "minutes"
+            form["minutes"] = value.split()[0]
+            fields["minutes"] = form["minutes"]
+            fields["hourly_cost_pence"] = str(old_rate) if old_rate is not None else ""
+        else:
+            mode = "rate"
+            form["hourly_cost_pounds"] = "" if value == "unknown" else value[1:].split("/")[0]
+            fields["hourly_cost_pounds"] = form["hourly_cost_pounds"]
+        validated = validate_time_payload(fields)
+        minutes, rate = validated["minutes"], validated["hourly_cost_pence"]
+        if mode == "minutes" and minutes >= entry["minutes"]:
+            raise ValueError("Corrected minutes must be less than the saved entry. Additional work needs a separate reviewed entry.")
+        if mode == "rate" and rate == old_rate:
+            raise ValueError("Enter a changed internal hourly cost.")
+        token = _signer().dumps(dict(kind=_TIME_CORRECTION_KIND, audience=_audience(sid),
+            work_id=ident, entry_id=entry_id, revision=record["revision"], mode=mode, form=form))
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+
+    def allocated(m, r):
+        return _expense_cost_text((m*r + 30)//60 if r is not None else None)
+
+    return reply(
+        f"Job HQ-{ident} · {record['customer_name']} · {record['registration']}\n"
+        f"Time entry {entry_id} · {entry['stage']}\n"
+        f"Saved minutes: {entry['minutes']} → {minutes}\n"
+        f"Internal hourly cost (not selling rate): {_expense_cost_text(old_rate)} → {_expense_cost_text(rate)}\n"
+        f"Allocated labour cost: {allocated(entry['minutes'], old_rate)} → {allocated(minutes, rate)}\n"
+        f"Correction reason: {reason}\n"
+        "Confirm to correct only this saved entry. Original measured timer evidence and history are retained. "
+        "No customer price, payment or booking changes.",
+        dict(kind=_TIME_CORRECTION_KIND, token=token, work_id=ident))
+
+
+def _apply_time_correction(review, actor):
+    ident = review["work_id"]
+    _material_record(ident)
+    if review["mode"] == "minutes":
+        correct = correct_work_time_minutes
+    elif review["mode"] == "rate":
+        correct = correct_work_time_rate
+    else:
+        raise ValueError("Invalid time correction review.")
+    replacement = correct(ident, review["entry_id"], review["form"], review["revision"], actor)
+    # The native operation journal can return a previously replaced ID; only
+    # claim a successful current save if that replacement is still active.
+    saved = time_ledger_snapshot(ident, saved_entry_id=replacement)["saved_entry"]
+    if not saved or saved["operation_id"] != review["form"]["operation_id"]:
+        raise StaleWorkRecordError("This time correction has since been reversed or corrected. Request a fresh review.")
+    return dict(reply="Time correction saved to the existing ledger; original measured evidence and history retained. No customer price or payment changed.",
+                actions_executed=1, action=_TIME_CORRECTION_KIND, work_id=ident)
 
 
 def _review_job_materials(message):
@@ -1211,6 +1331,12 @@ def propose(message, sid):
     timer = _propose_timer(raw, sid)
     if timer is not None:
         return timer
+    time_review = _review_job_time(raw)
+    if time_review is not None:
+        return time_review
+    time_correction = _propose_time_correction(raw, sid)
+    if time_correction is not None:
+        return time_correction
     expense_review = _review_job_expenses(raw)
     if expense_review is not None:
         return expense_review
@@ -1290,7 +1416,7 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _TIME_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _QUOTE_PRICE_KIND:
@@ -1309,6 +1435,8 @@ def apply(payload, sid, actor):
         return _apply_expense_correction(review, actor)
     if review["kind"] == _EXPENSE_KIND:
         return _apply_expense(review, actor)
+    if review["kind"] == _TIME_CORRECTION_KIND:
+        return _apply_time_correction(review, actor)
     if review["kind"] == _MATERIAL_CORRECTION_KIND:
         return _apply_material_correction(review, actor)
     if review["kind"] == _MATERIAL_KIND:
