@@ -62,6 +62,17 @@ _STAGE_COMMAND = re.compile(r"(?:please\s+)?record\s+work\s+stage\b", re.I)
 _STAGE_PATTERN = re.compile(r"(?:please\s+)?record\s+work\s+stage\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})", re.I)
 _TIMER_COMMAND = re.compile(r"(?:please\s+)?review\s+finished\s+timer\b", re.I)
 _TIMER_PATTERN = re.compile(r"(?:please\s+)?review\s+finished\s+timer\s+((?:HQ-)?[0-9a-f]{32}):\s*([a-z_]{1,40})(?:\s*\|\s*£([0-9]{1,5}(?:\.[0-9]{1,2})?)/h\s+internal\s+cost)?", re.I)
+
+_EARLIER_KIND = "earlier_job_time"
+_EARLIER_COMMAND = re.compile(r"(?:please\s+)?record\s+earlier\s+time\b", re.I)
+_EARLIER_ISO = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2}))"
+_EARLIER_PATTERN = re.compile(
+    r"(?:please\s+)?record\s+earlier\s+time\s+((?:HQ-)?[0-9a-f]{32}):\s*"
+    + _EARLIER_ISO + r"\s*\|\s*" + _EARLIER_ISO
+    + r"\s*\|\s*([0-9]{1,4})\s*min\s*\|\s*([a-z_]{1,40})"
+      r"\s*\|\s*(unknown|£[0-9]{1,5}(?:\.[0-9]{1,2})?/h internal cost)"
+      r"\s*\|\s*nonoverlap", re.I)
+
 _MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
 _MATERIAL_PATTERN = re.compile(
     r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
@@ -423,6 +434,52 @@ def _apply_timer(review, actor):
                f"Owner-entered internal hourly cost {_format(Decimal(rate)/100)}/h recorded")
     return dict(reply=f"Finished timer saved to actual job time. {summary}; no price, booking or payment changed.",
                 actions_executed=1, action=_TIMER_KIND)
+
+
+
+def _propose_earlier_time(message, sid):
+    if not _EARLIER_COMMAND.match(message):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = _EARLIER_PATTERN.fullmatch(message)
+    if not parsed:
+        return reply("Use: Record earlier time HQ-WORK-ID: 2026-11-26T16:55+00:00 | 2026-11-26T18:00+00:00 | 60 min | repair | £25/h internal cost | nonoverlap. Use explicit dated offsets, actual minutes excluding breaks and previously saved work, or unknown for the rate. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ time storage is unavailable. Nothing changed.")
+    try:
+        target, start, end, minutes, stage, rate = parsed.groups()
+        ident = target.lower().removeprefix("hq-")
+        record = _material_record(ident)
+        form = dict(operation_id=uuid.uuid4().hex, minutes=minutes, stage=stage.lower(),
+                    note="", hourly_cost_pounds="" if rate.lower() == "unknown" else rate[1:rate.index("/")],
+                    earlier_start=start, earlier_end=end, earlier_confirm="yes")
+        fields = validate_time_payload(form)
+        cost_rate = fields["hourly_cost_pence"]
+        rate_summary = ("Internal hourly cost unknown, not zero." if cost_rate is None else
+                        f"Internal rate {_format(Decimal(cost_rate)/100)}/h; "
+                        f"allocated labour cost {_format(Decimal((fields['minutes'] * cost_rate + 30)//60)/100)}.")
+        token = _signer().dumps(dict(kind=_EARLIER_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], form=form))
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    return reply(
+        f'Job HQ-{ident} · {record["customer_name"]} · {record["registration"]}\n'
+        f'Earlier session: {start} to {end}; {minutes} actual minutes · {WORK_STAGES[form["stage"]]}.\n'
+        + rate_summary + "\nConfirm only if breaks and all previously saved labour are excluded, "
+        "including manual entries without recorded intervals. HQ checks recorded interval and timer overlaps at save. "
+        "No selling price, payment or booking changes.",
+        dict(kind=_EARLIER_KIND, token=token, work_id=ident))
+
+
+def _apply_earlier_time(review, actor):
+    ident = review["work_id"]
+    _material_record(ident)
+    append_work_time(ident, review["form"], review["revision"], actor)
+    return dict(reply="Earlier work saved to the existing actual job time ledger. No price, payment or booking changed.",
+                actions_executed=1, action=_EARLIER_KIND, work_id=ident)
 
 
 def _propose_stage(message, sid):
@@ -818,6 +875,9 @@ def propose(message, sid):
     stage = _propose_stage(raw, sid)
     if stage is not None:
         return stage
+    earlier = _propose_earlier_time(raw, sid)
+    if earlier is not None:
+        return earlier
     timer = _propose_timer(raw, sid)
     if timer is not None:
         return timer
@@ -885,7 +945,7 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _QUOTE_PRICE_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _QUOTE_PRICE_KIND:
@@ -906,6 +966,8 @@ def apply(payload, sid, actor):
         return _apply_material(review, actor)
     if review["kind"] == _STAGE_KIND:
         return _apply_stage(review, actor)
+    if review["kind"] == _EARLIER_KIND:
+        return _apply_earlier_time(review, actor)
     if review["kind"] == _TIMER_KIND:
         return _apply_timer(review, actor)
     form = review["form"]
