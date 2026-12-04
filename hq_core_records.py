@@ -370,6 +370,61 @@ def private_job_completion_guard(db, record_id):
     return row
 
 
+def private_handover_evidence(db, record_id):
+    """Latest owner attestation, not an inferred collection date or payment."""
+    event = db.execute("""SELECT after_value,created_at FROM hq_work_audit
+        WHERE work_id=? AND action='physical_handover' ORDER BY revision DESC LIMIT 1""",
+        (record_id,)).fetchone()
+    if event is None:
+        return None
+    return dict(json.loads(event["after_value"]), saved_at=event["created_at"])
+
+
+def private_handover_guard(db, record_id):
+    row = private_job_completion_guard(db, record_id)
+    if row["status"] != "completed":
+        raise ValueError("Complete the internal job before recording physical handover.")
+    from hq_work_timer import tables as timer_tables, _open as open_timer
+    timer_tables(db)
+    if open_timer(db, record_id):
+        raise ValueError("Resolve the open job timer before recording handover.")
+    return row
+
+
+def record_private_handover(record_id, expected_revision, operation_id, attested):
+    """Append an owner-confirmed handover or correction to the existing work audit.
+
+    No status, price, invoice, payment, customer notification or sync change.
+    Reversal retracts an erroneous attestation; it does not record a vehicle return.
+    """
+    if not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{32}", record_id):
+        raise ValueError("Invalid record identifier")
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id):
+        raise ValueError("Invalid handover operation")
+    _validate_revision(expected_revision)
+    if expected_revision is None or type(attested) is not bool:
+        raise ValueError("An exact handover review is required")
+    with connect() as db:
+        _schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = private_handover_guard(db, record_id)
+        prior = private_handover_evidence(db, record_id)
+        before = bool(prior and prior["attested"])
+        if row["revision"] != expected_revision:
+            if (row["revision"] == expected_revision + 1 and prior
+                    and prior["operation_id"] == operation_id and before == attested):
+                return
+            raise StaleWorkRecordError("The job changed since handover review.")
+        if before == attested:
+            raise ValueError("The reviewed handover state is already recorded.")
+        changed = db.execute("""UPDATE hq_work_records SET revision=revision+1
+            WHERE id=? AND revision=?""", (record_id, expected_revision))
+        if changed.rowcount != 1:
+            raise StaleWorkRecordError("The job changed since handover review.")
+        _audit_work(db, record_id, expected_revision + 1, "physical_handover",
+            {"attested": before},
+            {"attested": attested, "operation_id": operation_id, "source": "owner_attestation"})
+
 def change_work_status(record_id, new_status, expected_revision=None, *, assistant_completion_review=False):
     """Owner-reviewed internal state only; never books, messages or charges."""
     if not isinstance(record_id, str) or len(record_id) != 32 or any(
