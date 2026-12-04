@@ -115,29 +115,75 @@ def preview(work_id,form,actor):
     return data
 
 
-def post_preview(data,actor):
-    who=_actor_fingerprint(actor)
+def _post_calculation(db, data, who, expected_revision):
     if data['actor']!=who:raise ValueError('This preview belongs to a different owner session.')
     operation=ident(data['operation']);work_id=ident(data['work_id'])
     payload=json.dumps(data,sort_keys=True)
+    prior=db.execute('SELECT * FROM hq_material_calculated_entries WHERE operation=?',(operation,)).fetchone()
+    if prior:
+        if prior['preview']!=payload or prior['actor']!=who:raise ValueError('This preview was already used for different work.')
+        return prior['entry_id']
+    if data['product']:
+        p=db.execute('SELECT revision FROM hq_material_cost_products WHERE id=?',(data['product'],)).fetchone()
+        if p is None or p['revision']!=data['product_revision']:raise StaleWorkRecordError('Pack price changed. Calculate a fresh preview before saving.')
+    calculated=cost_line(dict(data['basis'],name=data['name'],used_quantity=data['used'],waste_percent='0'))
+    if int(Decimal(calculated['cost'])*100)!=data['cost_pence']:raise ValueError('Cost changed; calculate again.')
+    source_note = (data.get('source_note', 'Owner-entered direct material cost; measured usage.')
+        if data['basis']['method']=='direct' else 'Calculated from saved pack basis; measured usage. No automatic stock movement.')
+    fields=_payload(dict(operation_id=operation,material_name=data['name'],quantity=data['used'],unit=data['unit'],
+        actual_cost_pence=str(data['cost_pence']),source_note=source_note))
+    entry=_append_in_transaction(db,work_id,fields,expected_revision,who,_fingerprint(fields))
+    db.execute('INSERT INTO hq_material_calculated_entries(operation,entry_id,work_id,preview,actor) VALUES(?,?,?,?,?)',(operation,entry,work_id,payload,who))
+    return entry
+
+
+def post_preview(data,actor):
+    who=_actor_fingerprint(actor)
     with connect() as db:
         tables(db);db.execute('BEGIN IMMEDIATE')
-        prior=db.execute('SELECT * FROM hq_material_calculated_entries WHERE operation=?',(operation,)).fetchone()
-        if prior:
-            if prior['preview']!=payload or prior['actor']!=who:raise ValueError('This preview was already used for different work.')
-            return prior['entry_id']
-        if data['product']:
-            p=db.execute('SELECT revision FROM hq_material_cost_products WHERE id=?',(data['product'],)).fetchone()
-            if p is None or p['revision']!=data['product_revision']:raise StaleWorkRecordError('Pack price changed. Calculate a fresh preview before saving.')
-        calculated=cost_line(dict(data['basis'],name=data['name'],used_quantity=data['used'],waste_percent='0'))
-        if int(Decimal(calculated['cost'])*100)!=data['cost_pence']:raise ValueError('Cost changed; calculate again.')
-        source_note = (data.get('source_note', 'Owner-entered direct material cost; measured usage.')
-            if data['basis']['method']=='direct' else 'Calculated from saved pack basis; measured usage. No automatic stock movement.')
-        fields=_payload(dict(operation_id=operation,material_name=data['name'],quantity=data['used'],unit=data['unit'],
-            actual_cost_pence=str(data['cost_pence']),source_note=source_note))
-        entry=_append_in_transaction(db,work_id,fields,data['revision'],who,_fingerprint(fields))
-        db.execute('INSERT INTO hq_material_calculated_entries(operation,entry_id,work_id,preview,actor) VALUES(?,?,?,?,?)',(operation,entry,work_id,payload,who))
-    return entry
+        return _post_calculation(db,data,who,data['revision'])
+
+
+def post_reviewed_batch(calculations,actor):
+    """Atomically post a bounded same-job review using the native material ledger."""
+    if not isinstance(calculations,list) or not 2<=len(calculations)<=4:
+        raise ValueError('Review two to four measured materials together.')
+    who=_actor_fingerprint(actor)
+    work_id=ident(calculations[0]['work_id'])
+    revision=calculations[0]['revision']
+    operations=set()
+    keys=set()
+    for data in calculations:
+        if data['actor']!=who or data['work_id']!=work_id or data['revision']!=revision:
+            raise ValueError('All reviewed materials must belong to the same job and revision.')
+        operation=ident(data['operation'])
+        key=(data['name'].casefold(),data['unit'],int(Decimal(data['used'])*1000))
+        if operation in operations or key in keys:
+            raise ValueError('Duplicate measured material in this review.')
+        operations.add(operation);keys.add(key)
+    with connect() as db:
+        tables(db);db.execute('BEGIN IMMEDIATE')
+        prior=[db.execute('SELECT * FROM hq_material_calculated_entries WHERE operation=?',
+                          (data['operation'],)).fetchone() for data in calculations]
+        if any(prior):
+            if not all(prior):
+                raise ValueError('This review is partially recorded. Check the native ledger.')
+            entries=[]
+            for data,row in zip(calculations,prior):
+                if row['preview']!=json.dumps(data,sort_keys=True) or row['actor']!=who:
+                    raise ValueError('This review was already used for different work.')
+                if not db.execute('SELECT 1 FROM hq_work_material_entries WHERE work_id=? AND entry_id=? AND voided_at IS NULL',
+                                  (work_id,row['entry_id'])).fetchone():
+                    raise ValueError('A reviewed material was reversed or corrected. Check the native ledger.')
+                entries.append(row['entry_id'])
+            return entries
+        for name,unit,quantity in keys:
+            # Check every active entry under the same write lock, including older history.
+            for row in db.execute('SELECT material_name FROM hq_work_material_entries WHERE work_id=? AND unit=? AND quantity_milli=? AND voided_at IS NULL',
+                                  (work_id,unit,quantity)):
+                if row['material_name'].casefold()==name:
+                    raise ValueError('Matching measured usage is already recorded. Check the native ledger.')
+        return [_post_calculation(db,data,who,revision+i) for i,data in enumerate(calculations)]
 
 
 def serializer():return URLSafeTimedSerializer(current_app.secret_key,salt='hq-material-consumption-v1')

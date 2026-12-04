@@ -496,6 +496,64 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
 
+    def material_batch_command(self, ident):
+        return (f"Record measured materials HQ-{ident}: 150 ml of MaxMeyer 8000 7.5 L kit; "
+                "100 ml of Mixed basecoat | actual cost £2.97 | source Mix SYN-001")
+
+    def test_reviewed_material_batch_atomic_save_replay_and_reverse(self):
+        ident = self.material_job()
+        before = material_ledger_snapshot(ident)
+        command = self.material_batch_command(ident)
+        review = self.proposal(command)
+        self.assertIn("£4.97", review["reply"])
+        self.assertIn("Mix SYN-001", review["reply"])
+        self.assertEqual(history(provider_visible_only=True), [])
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = material_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 2)
+        self.assertEqual(after["actual_material_cost_pence"], 497)
+        self.assertEqual(after["revision"], before["revision"] + 2)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertEqual(after["status"], before["status"])
+        self.assertNotIn("action", self.proposal(command))
+        with app.app_context():
+            void_work_material(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 1)
+
+    def test_material_batch_rolls_back_first_line_when_second_pack_is_stale(self):
+        ident = self.material_job()
+        command = (f"Record measured materials HQ-{ident}: "
+                   "100 ml of Mixed basecoat | actual cost £2.97 | source Mix SYN-001; "
+                   "150 ml of MaxMeyer 8000 7.5 L kit")
+        token = self.proposal(command)["action"]["token"]
+        before = material_ledger_snapshot(ident)
+        self.create_kit("MaxMeyer 8000 7.5 L kit", product_id=self.kit, product_revision="1", price="120")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        after = material_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 0)
+        self.assertEqual(after["revision"], before["revision"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_material_calculated_entries WHERE work_id=?", (ident,)).fetchone()[0], 0)
+
+    def test_material_batch_rejects_duplicates_invalid_and_changed_job(self):
+        ident = self.material_job()
+        prefix = f"Record measured materials HQ-{ident}: "
+        line = "150 ml of MaxMeyer 8000 7.5 L kit"
+        for details in (line, line + "; " + line, line + "; 0 ml of Mixed basecoat",
+                        line + "; 100 ml of Mixed basecoat | actual cost £2.97",
+                        line + "; " + line + "; " + line + "; " + line + "; " + line):
+            self.assertNotIn("action", self.proposal(prefix + details))
+        token = self.proposal(self.material_batch_command(ident))["action"]["token"]
+        other = self.proposal(self.material_command(ident))["action"]["token"]
+        self.assertEqual(self.confirm_review(other).status_code, 200)
+        self.assertIn(self.confirm_review(token).status_code, (400, 409))
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 1)
+
     def finished_timer(self, ident):
         with app.app_context(), patch("hq_work_timer.now", return_value=1000):
             timer_transition(ident, "start", -1, uuid.uuid4().hex)
