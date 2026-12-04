@@ -922,6 +922,71 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(second).status_code, 409)
         self.assertEqual(expense_ledger_snapshot(ident)["entry_count"], 1)
 
+    def test_private_expense_correction_preserves_original_and_replays(self):
+        ident = self.material_job()
+        self.assertEqual(self.confirm_review(self.proposal(self.expense_command(ident))["action"]["token"]).status_code, 200)
+        before = expense_ledger_snapshot(ident)
+        original = before["entries"][0]["entry_id"]
+        price = native_work_record(ident)["price_pence"]
+        saved_history = history()
+        listing = self.proposal(f"Review job expenses HQ-{ident}")
+        self.assertIn(original, listing["reply"])
+        self.assertTrue(listing["private_contact_review"])
+        self.assertNotIn("action", listing)
+        command = f"Correct job expense HQ-{ident} entry {original}: £9.25 | Synthetic corrected receipt"
+        review = self.proposal(command)
+        self.assertIn("£12.50 → £9.25", review["reply"])
+        self.assertTrue(review["private_contact_review"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(expense_ledger_snapshot(ident)["revision"], before["revision"])
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        competing = self.proposal(command)["action"]["token"]
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(competing).status_code, 409)
+        after = expense_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["actual_expenses_pence"], 925)
+        self.assertEqual(len(after["entries"]), 2)
+        self.assertIsNotNone(next(e for e in after["entries"] if e["entry_id"] == original)["voided_at"])
+        active = next(e for e in after["entries"] if e["voided_at"] is None)
+        self.assertEqual(active["source_note"], "Synthetic corrected receipt")
+        self.assertEqual(native_work_record(ident)["price_pence"], price)
+        self.assertNotIn("action", self.proposal(command))
+        unknown = self.proposal(f"Correct job expense HQ-{ident} entry {active['entry_id']}: unknown | Receipt not verified")
+        self.assertIn("Unknown / not recorded", unknown["reply"])
+        self.assertEqual(self.confirm_review(unknown["action"]["token"]).status_code, 200)
+        final = expense_ledger_snapshot(ident)
+        self.assertEqual(final["entry_count"], 1)
+        self.assertIsNone(final["actual_expenses_pence"])
+        self.assertEqual(final["unknown_cost_count"], 1)
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(history(), saved_history)
+
+    def test_expense_correction_rejects_wrong_job_no_change_and_stale_revision(self):
+        ident = self.material_job()
+        other = self.material_job()
+        self.assertEqual(self.confirm_review(self.proposal(self.expense_command(ident))["action"]["token"]).status_code, 200)
+        before = expense_ledger_snapshot(ident)
+        entry = before["entries"][0]["entry_id"]
+        for target, item, amount, reason in (
+            (other, entry, "£8.50", "wrong job"),
+            (ident, "f" * 32, "£8.50", "unknown entry"),
+            (ident, entry, "£12.50", "no change"),
+            (ident, entry, "£8.555", "invalid"),
+            (ident, entry, "£8.50", ""),
+        ):
+            result = self.proposal(f"Correct job expense HQ-{target} entry {item}: {amount} | {reason}")
+            self.assertNotIn("action", result)
+            self.assertTrue(result["private_contact_review"])
+        self.assertEqual(expense_ledger_snapshot(ident)["revision"], before["revision"])
+        token = self.proposal(f"Correct job expense HQ-{ident} entry {entry}: £8.50 | corrected evidence")["action"]["token"]
+        self.assertEqual(self.confirm_review(self.proposal(self.expense_command(ident, amount="7.50"))["action"]["token"]).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(expense_ledger_snapshot(ident)["actual_expenses_pence"], 2000)
+
     def test_existing_assistant_pane_loads_confirm_control(self):
         response = self.client.get("/?page=assistant")
         self.assertIn("/static/hq-assistant-actions.js", response.get_data(as_text=True))
