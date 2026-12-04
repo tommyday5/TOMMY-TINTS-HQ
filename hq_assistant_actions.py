@@ -21,7 +21,7 @@ from hq_work_timer import snapshot as timer_snapshot
 from hq_work_expenses import EXPENSE_TYPES, _payload as validate_expense_payload, expense_ledger_snapshot, append_work_expense
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
 from hq_material_usage_calculator import (number, quote_kits, save_product,
-    tables as material_tables, preview as preview_material, post_preview as post_material)
+    tables as material_tables, preview as preview_material, post_preview as post_material, post_reviewed_batch)
 
 _QUOTE_PRICE_KIND = "private_draft_quote_price"
 _QUOTE_PRICE_COMMAND = re.compile(r"(?:please\s+)?set\s+draft\s+quote\s+price\b", re.I)
@@ -389,7 +389,65 @@ def _propose_material(message, sid):
         dict(kind=_MATERIAL_KIND, token=token, work_id=ident))
 
 
+def _propose_material_batch(message, sid):
+    if not re.match(r"(?:please\s+)?record\s+measured\s+materials\b", message, re.I):
+        return None
+    match = re.fullmatch(r"(?:please\s+)?record\s+measured\s+materials\s+((?:HQ-)?[0-9a-f]{32}):\s*(.+)", message, re.I | re.S)
+    usage = ("Use: Record measured materials HQ-WORK-ID: 150 ml of EXACT SAVED PRODUCT; "
+             "100 ml of MIX NAME | actual cost £2.97 | source MIX REFERENCE. "
+             "Separate two to four measured lines with semicolons. Nothing changed.")
+    if not match or len(message)>1200:
+        return _preview_reply(usage)
+    target, lines = match.groups()
+    parts = [line.strip() for line in lines.split(";")]
+    if not 2<=len(parts)<=4 or not all(parts):
+        return _preview_reply(usage)
+    calculations = []
+    keys = set()
+    for part in parts:
+        # Reuse the exact single-line review and its native calculation/duplicate guards.
+        proposed = _propose_material(f"Record measured material {target}: {part}", sid)
+        if not proposed or "action" not in proposed:
+            return _preview_reply("Batch not prepared. " + (proposed["reply"] if proposed else usage))
+        calculation = _signer().loads(proposed["action"]["token"])["calculation"]
+        key = (calculation["name"].casefold(), calculation["unit"],
+               int(Decimal(calculation["used"])*1000))
+        if key in keys:
+            return _preview_reply("Duplicate measured usage in this review. Nothing changed.")
+        keys.add(key)
+        if calculations and calculation["revision"] != calculations[0]["revision"]:
+            return _preview_reply("The job changed during review. Ask again. Nothing changed.")
+        calculations.append(calculation)
+    ident = calculations[0]["work_id"]
+    try:
+        record = _material_record(ident)
+        if record["revision"] != calculations[0]["revision"]:
+            raise ValueError("The job changed during review. Ask again.")
+        token = _signer().dumps(dict(kind=_MATERIAL_KIND, audience=_audience(sid), calculations=calculations))
+        if len(token)>3800:
+            raise ValueError("This review is too large. Split into smaller groups.")
+    except (ValueError, LookupError) as exc:
+        return _preview_reply(str(exc)+" Nothing changed.")
+    lines = [f'Job HQ-{ident} · {record["customer_name"]} · {record["registration"]}']
+    for data in calculations:
+        basis = data.get("source_note", "Saved pack cost; measured consumption")
+        lines.append(f'{data["used"]} {data["unit"]} of {data["name"]} · '
+                     f'{_format(Decimal(data["cost_pence"])/100)} · {basis}')
+    total = sum(data["cost_pence"] for data in calculations)
+    lines.append(f'Combined allocated material cost: {_format(Decimal(total)/100)}')
+    lines.append("Confirm only if every quantity was actually used and not already recorded. "
+                 "All lines save together or none do. No stock deduction, payment or customer charge.")
+    return _preview_reply("\n".join(lines), dict(kind=_MATERIAL_KIND, token=token, work_id=ident))
+
+
 def _apply_material(review, actor):
+    if "calculations" in review:
+        calculations = review["calculations"]
+        ident = calculations[0]["work_id"]
+        _material_record(ident)
+        entries = post_reviewed_batch(calculations, actor)
+        return dict(reply=f"{len(entries)} measured materials saved together to the job ledger. No stock, payment or customer charge changed.",
+                    actions_executed=1, action=_MATERIAL_KIND, work_id=ident)
     calculation = review["calculation"]
     ident = calculation["work_id"]
     _material_record(ident)
@@ -902,6 +960,9 @@ def propose(message, sid):
     expense = _propose_expense(raw, sid)
     if expense is not None:
         return expense
+    batch = _propose_material_batch(raw, sid)
+    if batch is not None:
+        return batch
     material = _propose_material(raw, sid)
     if material is not None:
         return material
