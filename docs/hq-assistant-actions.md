@@ -45,3 +45,6 @@ Earlier actual time (proposed; CI/deployment pending): `Record earlier time HQ-W
 
 
 Direct measured material cost (proposed; CI/deployment pending): `Record measured material HQ-WORK-ID: 150 ml of Octoral mixed basecoat | actual cost £2.97 | source Mix SYN-001`. Explicit total allocated cost (not unit price) and source reference required; no inferred pack price or catalogue creation. Same private review and existing calculator/ledger, quantity and native cost validation, revision, duplicate protection, owner-session confirmation, audit and replay. No stock or payment changes. Synthetic tests only.
+
+
+Reviewed measured materials batch (proposed; CI/deployment pending): `Record measured materials HQ-WORK-ID: 150 ml of EXACT SAVED PRODUCT; 100 ml of Mixed basecoat | actual cost £2.97 | source Mix SYN-001`. Two to four measured lines for the same exact active native job. The local review itemises each cost and combined total, and requires one owner confirmation. Native calculator and ledger write all lines atomically, with per-line audit and rollback if any pack or job revision is stale. Repeated confirmations are idempotent; duplicate or reversed usage is rejected. No inventory deduction, payment or customer price change. Synthetic tests only.
