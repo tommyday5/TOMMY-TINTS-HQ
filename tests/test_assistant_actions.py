@@ -719,6 +719,68 @@ class AssistantActionsTests(unittest.TestCase):
             void_work_time(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
         self.assertEqual(self.confirm_review(token).status_code, 409)
 
+    def test_private_saved_time_corrections_preserve_original_timer_and_cost(self):
+        ident = self.material_job()
+        other = self.material_job()
+        timer_id = self.finished_timer(ident)
+        command = f"Review finished timer HQ-{ident}: repair | £25.50/h internal cost"
+        self.assertEqual(self.confirm_review(self.proposal(command)["action"]["token"]).status_code, 200)
+        before = time_ledger_snapshot(ident)
+        original = before["entries"][0]
+        saved_history = history()
+        listing = self.proposal(f"Review job time HQ-{ident}")
+        self.assertTrue(listing["private_contact_review"])
+        self.assertIn(original["entry_id"], listing["reply"])
+        self.assertNotIn("action", listing)
+        command = f"Correct job time HQ-{ident} entry {original['entry_id']}: 45 min | Synthetic break correction"
+        for bad in (command.replace(ident, other, 1), command.replace("45 min", "63 min"),
+                    command.replace("45 min", "62 min"), command.replace("45 min", "0 min"),
+                    command.replace("45 min", "£70/h selling rate"), command.split("|")[0] + "|"):
+            review = self.proposal(bad)
+            self.assertTrue(review["private_contact_review"])
+            self.assertNotIn("action", review)
+        review = self.proposal(command)
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("62 → 45", review["reply"])
+        self.assertIn("£26.35 → £19.13", review["reply"])
+        self.assertEqual(time_ledger_snapshot(ident)["revision"], before["revision"])
+        self.assertEqual(history(), saved_history)
+        token = review["action"]["token"]
+        competing = self.proposal(command)["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(competing).status_code, 409)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["minutes_total"], 45)
+        self.assertEqual(after["actual_labour_cost_pence"], 1913)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        active = next(e for e in after["entries"] if e["voided_at"] is None)
+        self.assertEqual(active["minutes_corrected_from"], original["entry_id"])
+        self.assertEqual(active["minute_correction_reason"], "Synthetic break correction")
+        self.assertEqual(active["stage"], original["stage"])
+        self.assertEqual(active["hourly_cost_pence"], original["hourly_cost_pence"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM hq_timer_sessions WHERE id=?", (timer_id,)).fetchone()[0], "saved")
+        rate = self.proposal(f"Correct job time HQ-{ident} entry {active['entry_id']}: £30/h internal cost | Verified synthetic rate")
+        self.assertIn("£19.13 → £22.50", rate["reply"])
+        rate_token = rate["action"]["token"]
+        self.assertEqual(self.confirm_review(rate_token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["minutes_total"], 45)
+        self.assertEqual(after["actual_labour_cost_pence"], 2250)
+        active = next(e for e in after["entries"] if e["voided_at"] is None)
+        unknown = self.proposal(f"Correct job time HQ-{ident} entry {active['entry_id']}: unknown | Rate evidence withdrawn")
+        self.assertEqual(self.confirm_review(unknown["action"]["token"]).status_code, 200)
+        self.assertEqual(self.confirm_review(rate_token).status_code, 409)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["minutes_total"], 45)
+        self.assertIsNone(after["actual_labour_cost_pence"])
+        self.assertEqual(history(), saved_history)
+
     def test_finished_timer_review_rejects_missing_invalid_or_changed_record(self):
         ident = self.material_job()
         command = f"Review finished timer HQ-{ident}: paint"
