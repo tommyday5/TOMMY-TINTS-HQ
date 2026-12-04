@@ -491,6 +491,36 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
 
+    def test_finished_timer_explicit_internal_rate_is_reviewed_and_saved_once(self):
+        ident = self.material_job()
+        self.finished_timer(ident)
+        command = f"Review finished timer HQ-{ident}: repair"
+        for suffix in (" | £70/h", " | £70/h selling rate", " | £25.001/h internal cost",
+                       " | £10001/h internal cost"):
+            self.assertNotIn("action", self.proposal(command + suffix))
+        before = native_work_record(ident)
+        review = self.proposal(command + " | £25.50/h internal cost")
+        self.assertIn("£25.50/h", review["reply"])
+        self.assertIn("£26.35", review["reply"])
+        self.assertIn("not the customer selling rate", review["reply"])
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+        competing = self.proposal(command + " | £30/h internal cost")["action"]["token"]
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"),
+                                          headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(competing).status_code, 409)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["minutes_total"], 62)
+        self.assertEqual(after["entries"][0]["hourly_cost_pence"], 2550)
+        self.assertEqual(after["actual_labour_cost_pence"], 2635)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        with app.app_context():
+            void_work_time(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+
     def test_finished_timer_review_rejects_missing_invalid_or_changed_record(self):
         ident = self.material_job()
         command = f"Review finished timer HQ-{ident}: paint"
