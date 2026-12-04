@@ -237,6 +237,39 @@ class GroupedJobPDFTests(unittest.TestCase):
             db.execute("UPDATE hq_work_time_entries SET voided_at='test' WHERE work_id=?",(self.job,))
         self.assertEqual(grouped_snapshot([self.job])[0]['minutes'],0)
 
+    def test_labour_materials_total_is_opt_in_and_separate_from_the_job_price(self):
+        import io
+        from pypdf import PdfReader
+        append_work_time(self.job, {'operation_id': uuid.uuid4().hex, 'minutes': '39',
+            'stage': 'repair', 'hourly_cost_pence': '2400', 'note': 'PRIVATE LABOUR'}, 0, 'owner')
+        payload = dict(operation_id=uuid.uuid4().hex, material_name='Paint', quantity='150',
+                       unit='ml', actual_cost_pence='863', source_note='PRIVATE SUPPLIER')
+        append_work_material(self.job, payload, 1, 'owner')
+
+        def rendered(opt_in):
+            review = self.preview([self.job], materials=opt_in)
+            self.assertEqual(review.status_code, 200)
+            pdf = self.client.post('/hq/jobs/breakdown', data={
+                'csrf': 'test', 'action': 'pdf', 'preview': self.token(review),
+            })
+            self.assertEqual(pdf.mimetype, 'application/pdf')
+            return (review.get_data(as_text=True),
+                    ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.data)).pages))
+
+        for view in rendered(True):
+            for out in ('Labour + materials total', '54.13', '8.63', '550.00'):
+                self.assertIn(out, view)
+            for secret in ('PRIVATE SUPPLIER', 'PRIVATE LABOUR', '15.60'):
+                self.assertNotIn(secret, view)
+        for view in rendered(False):
+            for private in ('Labour + materials total', '54.13', '8.63'):
+                self.assertNotIn(private, view)
+        payload.update(operation_id=uuid.uuid4().hex, material_name='Clearcoat', actual_cost_pence='')
+        append_work_material(self.job, payload, 2, 'owner')
+        for view in rendered(True):
+            self.assertIn('Not available', view)
+            self.assertNotIn('54.13', view)
+
     def test_actual_materials_unknowns_and_no_ledger_writes_on_preview(self):
         from hq_core_records import read_work_record
         payload=dict(operation_id=uuid.uuid4().hex,material_name='Paint',quantity='150',unit='ml',actual_cost_pence='1234',source_note='PRIVATE SUPPLIER')

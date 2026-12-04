@@ -86,7 +86,7 @@ def render(work):
                       amounts([
                           (rate_label, _money(customer["sale_rate_pence"])),
                           ("Labour charge-out value", _money(customer["labour_value_pence"])),
-                          ("Calculated recorded work value", _money(customer["calculated_value_pence"])),
+                          ("Labour + materials total", _money(customer["calculated_value_pence"])),
                           ("Calculated value minus recorded price", _money(customer["difference_pence"])),
                       ]),
                       p("The customer sale rate is separate from internal labour cost. This calculation is not a customer quote.", "muted")])
