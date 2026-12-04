@@ -1311,3 +1311,58 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertNotIn("action", self.proposal(cmd))
         self.assertEqual(self.confirm_review(token).status_code, 400)
         self.assertEqual(native_work_record(ident)["status"], "in_progress")
+
+    def test_private_handover_review_distinguishes_completion_invoices_and_payment(self):
+        from hq_receivables import save as save_invoice
+        ident = self.ready_completion_job()
+        other = self.material_job()
+        before = native_work_record(ident)
+        missing = self.proposal(f"Review job handover HQ-{ident}")
+        self.assertTrue(missing["private_contact_review"])
+        self.assertNotIn("action", missing)
+        self.assertIn("Physical handover: not established", missing["reply"])
+        self.assertIn("Verified receipts and outstanding balance: not established", missing["reply"])
+
+        def invoice(work, ref, status, amount, archived=False):
+            row = native_work_record(work)
+            save_invoice(dict(id=uuid.uuid4().hex, operation_id=uuid.uuid4().hex,
+                customer_id=row["customer_id"], work_id=work, revision=0,
+                invoice_ref=ref, issue_date="2026-11-30", due_date="2026-12-07",
+                amount_pence=amount, status=status, archived=archived, memo="synthetic"))
+        invoice(ident, "SYN-ISSUED", "issued", 35000)
+        invoice(ident, "SYN-DISPUTED", "disputed", 10000)
+        invoice(ident, "SYN-VOID", "void", 20000, True)
+        invoice(ident, "SYN-DRAFT", "draft", 5000)
+        invoice(other, "OTHER-JOB", "issued", 99000)
+        token = self.proposal(f"Review job completion HQ-{ident}")["action"]["token"]
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        completed = native_work_record(ident)
+        response = self.proposal(f"Review job handover HQ-{ident}")
+        self.assertTrue(response["private_contact_review"])
+        self.assertNotIn("action", response)
+        for phrase in ("Internal job status: completed", "Physical handover: not established",
+                       "SYN-ISSUED · issued · £350.00", "SYN-DISPUTED · disputed · £100.00",
+                       "SYN-VOID · void / archived · £200.00", "SYN-DRAFT · draft · £50.00",
+                       "face amounts, not balances", "Verified receipts and outstanding balance: not established"):
+            self.assertIn(phrase, response["reply"])
+        self.assertNotIn("OTHER-JOB", response["reply"])
+        self.assertEqual(history(provider_visible_only=True), [])
+        self.assertEqual(native_work_record(ident), completed)
+        self.assertEqual(completed["price_pence"], before["price_pence"])
+        self.assertEqual(completed["deposit_pence"], before["deposit_pence"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_receivables").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_receivable_events").fetchone()[0], 5)
+
+    def test_handover_review_rejects_ambiguous_or_wrong_record_and_requires_owner(self):
+        quote = self.make_work("quote")
+        for cmd in ("Review job handover ZZ00ZZZ", f"Review job handover HQ-{quote}",
+                    f"Review job handover HQ-{'f' * 32}"):
+            review = self.proposal(cmd)
+            self.assertTrue(review["private_contact_review"])
+            self.assertNotIn("action", review)
+            self.assertIn("Nothing changed", review["reply"])
+        result = app.test_client().post(self.chat, json={"message": f"Review job handover HQ-{quote}"},
+                                        headers=self.headers)
+        self.assertIn(result.status_code, (302, 401, 403))
+        self.assertEqual(history(provider_visible_only=True), [])

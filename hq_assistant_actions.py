@@ -1310,6 +1310,85 @@ def _propose_price(message, sid):
 
 
 
+def _review_handover_evidence(message):
+    """Local, read-only review; invoices and proposed deposits are not receipts."""
+    if not re.match(r"(?:please\s+)?review\s+job\s+handover\b", message, re.I):
+        return None
+
+    def reply(text):
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?review\s+job\s+handover\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Review job handover HQ-WORK-ID. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[1].lower().removeprefix("hq-")
+
+    with connect() as db:
+        db.execute("BEGIN")
+        record = db.execute("""SELECT w.id,w.kind,w.status,w.revision,w.price_pence,
+            w.deposit_pence,w.customer_id,c.name AS customer_name,v.registration
+            FROM hq_work_records w JOIN hq_customers c ON c.id=w.customer_id
+            JOIN hq_vehicles v ON v.id=w.vehicle_id WHERE w.id=?""", (ident,)).fetchone()
+        if not record or record["kind"] != "job":
+            return reply("No matching HQ job. Check the exact job reference. Nothing changed.")
+
+        def exists(table):
+            return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                              (table,)).fetchone() is not None
+
+        stage = None
+        if exists("hq_work_stage_events"):
+            stage = db.execute("""SELECT stage FROM hq_work_stage_events WHERE work_id=?
+                ORDER BY revision DESC LIMIT 1""", (ident,)).fetchone()
+        archived = exists("hq_work_archive_state") and db.execute("""SELECT 1
+            FROM hq_work_archive_state WHERE work_id=? AND is_archived=1""",
+            (ident,)).fetchone()
+        invoices = None
+        mismatched = False
+        if exists("hq_receivables"):
+            mismatched = db.execute("""SELECT 1 FROM hq_receivables
+                WHERE work_id=? AND customer_id<>? LIMIT 1""",
+                (ident, record["customer_id"])).fetchone() is not None
+            invoices = db.execute("""SELECT invoice_ref,status,amount_pence,due_date,archived
+                FROM hq_receivables WHERE work_id=? AND customer_id=?
+                ORDER BY archived,issue_date DESC,id LIMIT 21""",
+                (ident, record["customer_id"])).fetchall()
+
+    lines = [f'Private handover evidence — HQ-{ident} · revision {record["revision"]}',
+             f'{record["customer_name"]} · {record["registration"]}',
+             f'Internal job status: {record["status"]}' + (" (archived)" if archived else ""),
+             "Recorded work stage: " + (WORK_STAGES.get(stage["stage"], "Unrecognised recorded stage")
+                                         if stage else "Not recorded"),
+             "Physical handover: not established by job completion or work-stage evidence."]
+    price_label = ("Agreed customer price: " if record["status"] in ("approved", "in_progress", "completed")
+                   else "Recorded price (not established as agreed): ")
+    lines.append(price_label + _expense_cost_text(record["price_pence"]))
+    lines.append("Recorded proposed deposit (not a receipt): " + _expense_cost_text(record["deposit_pence"]))
+    if invoices is None:
+        lines.append("Native invoice ledger not initialised; invoice evidence unavailable.")
+    elif not invoices:
+        lines.append("No exact linked native invoice found. This is not proof that no invoice exists.")
+    else:
+        lines.append("Exact linked native invoice evidence (face amounts, not balances):")
+        for invoice in invoices[:20]:
+            label = invoice["status"] + (" / archived" if invoice["archived"] else "")
+            lines.append(f'{invoice["invoice_ref"]} · {label} · '
+                         f'{_expense_cost_text(invoice["amount_pence"])} · due {invoice["due_date"]}')
+        if len(invoices) > 20:
+            lines.append("More linked invoices exist; open the native receivables ledger for the full review.")
+    if mismatched:
+        lines.append("A linked invoice has a different customer ID; excluded pending reconciliation.")
+    lines.extend([
+        "Verified receipts and outstanding balance: not established by this review. "
+        "Do not subtract a proposed deposit or infer payment from status, invoice amount or bank settlement.",
+        "Review the native invoice ledger: /hq/finance/receivables",
+        "No handover, invoice, price, payment, booking or notification recorded. Nothing changed.",
+    ])
+    return reply("\n".join(lines))
+
+
 def _review_recorded_job_costs(message):
     """Private local read of the same snapshot used by the native cost report."""
     if not re.match(r"(?:please\s+)?review\s+(?:recorded\s+)?job\s+costs\b", message, re.I):
@@ -1377,6 +1456,9 @@ def propose(message, sid):
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    handover_review = _review_handover_evidence(raw)
+    if handover_review is not None:
+        return handover_review
     cost_review = _review_recorded_job_costs(raw)
     if cost_review is not None:
         return cost_review
