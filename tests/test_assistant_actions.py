@@ -781,6 +781,74 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertIsNone(after["actual_labour_cost_pence"])
         self.assertEqual(history(), saved_history)
 
+    def test_same_length_timer_sessions_identified_by_exact_saved_dates(self):
+        ident = self.material_job()
+        entries = []
+        sessions = []
+        for start, saved_at in ((1000, "2026-11-01T10:00:00+00:00"),
+                                (87400, "2026-11-02T10:00:00+00:00")):
+            with app.app_context(), patch("hq_work_timer.now", return_value=start):
+                timer_transition(ident, "start", -1, uuid.uuid4().hex)
+                timer = timer_snapshot(ident)
+            with app.app_context(), patch("hq_work_timer.now", return_value=start+3725):
+                timer_transition(ident, "finish", timer["revision"], uuid.uuid4().hex, timer["id"])
+            sessions.append(timer["id"])
+            review = self.proposal(f"Review finished timer HQ-{ident}: repair | £25.50/h internal cost")
+            with patch("hq_work_time._now", return_value=saved_at):
+                self.assertEqual(self.confirm_review(review["action"]["token"]).status_code, 200)
+            entries.append(next(e for e in time_ledger_snapshot(ident)["entries"] if e["created_at"] == saved_at))
+        first, second = entries
+        self.assertNotEqual(first["entry_id"], second["entry_id"])
+        self.assertEqual((first["minutes"], first["stage"]), (second["minutes"], second["stage"]))
+        listing = self.proposal(f"Review job time HQ-{ident}")
+        self.assertNotIn("action", listing)
+        for entry, date in ((first, "2026-11-01"), (second, "2026-11-02")):
+            line = next(x for x in listing["reply"].splitlines() if entry["entry_id"] in x)
+            self.assertIn("Entry ID " + entry["entry_id"], line)
+            self.assertIn("Entry saved: " + date + " 10:00:00 UTC", line)
+            self.assertIn("posting time, not work time", line)
+            self.assertIn("Work interval: not recorded in this ledger entry", line)
+        before = time_ledger_snapshot(ident)
+        review = self.proposal(f"Correct job time HQ-{ident} entry {first['entry_id']}: 45 min | Synthetic correction")
+        self.assertIn(first["entry_id"], review["reply"])
+        self.assertIn("2026-11-01 10:00:00 UTC", review["reply"])
+        self.assertNotIn("2026-11-02", review["reply"])
+        self.assertEqual(time_ledger_snapshot(ident)["revision"], before["revision"])
+        with patch("hq_work_time._now", return_value="2026-11-03T10:00:00+00:00"):
+            self.assertEqual(self.confirm_review(review["action"]["token"]).status_code, 200)
+        after = time_ledger_snapshot(ident)
+        active = {e["entry_id"]: e for e in after["entries"] if e["voided_at"] is None}
+        self.assertEqual(active[second["entry_id"]]["minutes"], 62)
+        self.assertNotIn(first["entry_id"], active)
+        replacement = next(e for e in active.values() if e["minutes_corrected_from"] == first["entry_id"])
+        self.assertEqual(replacement["minutes"], 45)
+        self.assertEqual(after["minutes_total"], 107)
+        listing = self.proposal(f"Review job time HQ-{ident}")
+        line = next(x for x in listing["reply"].splitlines() if replacement["entry_id"] in x)
+        self.assertIn("Entry saved: 2026-11-03 10:00:00 UTC (posting time, not work time)", line)
+        self.assertIn("Work interval: not recorded in this ledger entry", line)
+        with connect() as db:
+            for sid in sessions:
+                self.assertEqual(db.execute("SELECT state FROM hq_timer_sessions WHERE id=?", (sid,)).fetchone()[0], "saved")
+
+    def test_saved_time_interval_is_independent_of_posting_and_correction_date(self):
+        ident = self.material_job()
+        command = (f"Record earlier time HQ-{ident}: 2020-01-02T16:55+00:00 | "
+                   "2020-01-02T18:00+00:00 | 60 min | repair | £25.50/h internal cost | nonoverlap")
+        review = self.proposal(command)
+        with patch("hq_work_time._now", return_value="2026-11-01T10:00:00+00:00"):
+            self.assertEqual(self.confirm_review(review["action"]["token"]).status_code, 200)
+        entry = time_ledger_snapshot(ident)["entries"][0]
+        correction = self.proposal(f"Correct job time HQ-{ident} entry {entry['entry_id']}: 45 min | Synthetic correction")
+        interval = "Recorded work interval: 2020-01-02 16:55:00 UTC to 2020-01-02 18:00:00 UTC"
+        self.assertIn(interval, correction["reply"])
+        self.assertIn("Entry saved: 2026-11-01 10:00:00 UTC", correction["reply"])
+        with patch("hq_work_time._now", return_value="2026-11-03T10:00:00+00:00"):
+            self.assertEqual(self.confirm_review(correction["action"]["token"]).status_code, 200)
+        listing = self.proposal(f"Review job time HQ-{ident}")
+        self.assertIn("Entry saved: 2026-11-03 10:00:00 UTC", listing["reply"])
+        self.assertIn(interval, listing["reply"])
+
     def test_finished_timer_review_rejects_missing_invalid_or_changed_record(self):
         ident = self.material_job()
         command = f"Review finished timer HQ-{ident}: paint"
