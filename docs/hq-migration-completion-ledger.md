@@ -3853,3 +3853,10 @@ Proposed: explicit owner-reviewed earlier dated interval with timezone offsets, 
 #503 main `0526acce28a0445bb8f0ec101a2ae96e99a1cdac` passed [post-merge CI 47249142374](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47249142374). Railway `cc86467c-e4a1-469f-8d03-61aaeb47dd1e` SUCCESS at 02:07:55 UTC matches main; original 1024 MB /data volume mounted, no staged work, 48 workbook tabs inspected read-only. No open PR at inspection.
 
 Proposed: direct measured consumption with explicit total GBP cost and source reference, suitable for mixing-system basecoat. Same existing local signed review and native calculator/ledger, no product creation or stock movement. Direct cost source correctly distinguished from saved pack basis. Synthetic tests added; exact-head CI and deployment pending. Owner/mobile, customer acceptance, Google Console project/audience and usage, historical migration/reconciliation not established. No live record, payment, booking, provider or workbook writes.
+
+
+### 4 December 2026 — direct material release verified; measured batch proposed
+
+#504 main `80773bab63b267b01a4a8b44b6f2e846bc75e395` passed [post-merge CI 47263463643](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47263463643) including integration and browser tests. Railway `c43ac9a6-0d73-4328-ae38-a170653e65d6` SUCCESS at 04:01:56 UTC matches main; original 1024 MB /data volume attached, no staged changes. All 48 workbook tabs checked read-only metadata; #472/#473/#474/#477 confirmed merged; no open PR at inspection.
+
+Proposed: bounded two-to-four measured material entries for one exact job in one signed review and atomic native ledger transaction. Existing pack and explicit direct-cost calculation, duplicate, revision, owner-session, replay and audit safeguards retained; any invalid/stale line rolls back all lines. Synthetic HTTP regressions added; CI/deploy pending. No live record or stock changes. Authenticated mobile/customer acceptance, Google Console audience and project usage and historical reconciliation remain unverified.
