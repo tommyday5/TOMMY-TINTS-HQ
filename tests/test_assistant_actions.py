@@ -411,6 +411,56 @@ class AssistantActionsTests(unittest.TestCase):
     def material_command(self, ident, quantity="150", unit="ml", name="MaxMeyer 8000 7.5 L kit"):
         return f"Record measured material HQ-{ident}: {quantity} {unit} of {name}"
 
+    def test_recorded_job_cost_review_is_private_and_distinguishes_missing_costs(self):
+        ident = self.material_job()
+        command = f"Review recorded job costs HQ-{ident}"
+        before = native_work_record(ident)
+        saved_history = history()
+        review = self.proposal(command)
+        self.assertTrue(review["private_contact_review"])
+        self.assertNotIn("action", review)
+        self.assertIn("Combined recorded cost incomplete", review["reply"])
+        self.assertIn("Approved customer price: £550.00", review["reply"])
+        self.assertNotIn("Approved price less recorded allocations:", review["reply"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(native_work_record(ident)["revision"], before["revision"])
+        for invalid in ("ZZ00ZZZ", "f" * 32, ident + " and change price"):
+            rejected = self.proposal("Review job costs " + invalid)
+            self.assertNotIn("action", rejected)
+            self.assertTrue(rejected["private_contact_review"])
+            self.assertNotIn("£550.00", rejected["reply"])
+        quote = self.make_work(kind="quote")
+        self.assertIn("not a job", self.proposal("Review job costs " + quote)["reply"])
+
+    def test_recorded_job_cost_review_matches_native_snapshot_and_excludes_voids(self):
+        ident = self.material_job()
+        self.finished_timer(ident)
+        command = f"Review job costs HQ-{ident}"
+        self.assertIn("unsaved timer", self.proposal(command)["reply"])
+        for entry in (f"Review finished timer HQ-{ident}: repair | £25.50/h internal cost",
+                      self.material_command(ident), self.expense_command(ident)):
+            self.assertEqual(self.confirm_review(self.proposal(entry)["action"]["token"]).status_code, 200)
+        before = native_work_record(ident)
+        saved_history = history()
+        result = self.proposal(command)
+        self.assertNotIn("action", result)
+        self.assertIn("Saved working time: 62 min", result["reply"])
+        self.assertIn("Internal labour: £26.35", result["reply"])
+        self.assertIn("Materials: £2.00", result["reply"])
+        self.assertIn("Other expenses / allocated overhead: £12.50", result["reply"])
+        self.assertIn("Combined recorded allocations: £40.85", result["reply"])
+        self.assertIn("Approved price less recorded allocations: £509.15", result["reply"])
+        self.assertIn("Not final profit", result["reply"])
+        self.assertNotIn("unsaved timer", result["reply"])
+        self.assertEqual(history(), saved_history)
+        self.assertEqual(native_work_record(ident)["revision"], before["revision"])
+        after = material_ledger_snapshot(ident)
+        with app.app_context():
+            void_work_material(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        result = self.proposal(command)
+        self.assertIn("Combined recorded cost incomplete; known costs so far: £38.85", result["reply"])
+        self.assertNotIn("Approved price less recorded allocations:", result["reply"])
+
     def test_measured_material_review_and_confirm_replay_reuses_cost_ledger(self):
         ident = self.material_job()
         before = material_ledger_snapshot(ident)
