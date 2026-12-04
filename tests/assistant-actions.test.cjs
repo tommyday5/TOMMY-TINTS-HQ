@@ -270,3 +270,20 @@ test('saved time correction has explicit approval and exact time ledger', async 
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Time correction saved');
 });
+
+test('private completion requires explicit confirmation and exact cost review link', async () => {
+  const {doc} = setup();
+  const workId = 'f'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'private_job_completion', token:'signed', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'signed', decision:'confirm'}]);
+    return {reply:'Internal job status completed', action:'private_job_completion', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm internal job completion');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/costs');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Internal job status completed');
+});
