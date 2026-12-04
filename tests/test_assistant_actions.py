@@ -1366,3 +1366,52 @@ class AssistantActionsTests(unittest.TestCase):
                                         headers=self.headers)
         self.assertIn(result.status_code, (302, 401, 403))
         self.assertEqual(history(provider_visible_only=True), [])
+
+    def test_physical_handover_confirm_retract_and_replay(self):
+        ident = self.ready_completion_job()
+        cmd = f"Record physical handover HQ-{ident}"
+        self.assertNotIn("action", self.proposal(cmd))
+        self.assertEqual(self.confirm_review(self.proposal(f"Complete job HQ-{ident}")["action"]["token"]).status_code, 200)
+        before = native_work_record(ident)
+        proposal = self.proposal(cmd)
+        self.assertTrue(proposal["private_contact_review"])
+        self.assertIn("not the actual collection time", proposal["reply"])
+        token = proposal["action"]["token"]
+        self.assertEqual(native_work_record(ident), before)
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = native_work_record(ident)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        for field in ("status", "price_pence", "deposit_pence", "customer_id", "vehicle_id"):
+            self.assertEqual(after[field], before[field])
+        self.assertIn("Physical handover: owner-attested", self.proposal(f"Review job handover HQ-{ident}")["reply"])
+        self.assertNotIn("action", self.proposal(cmd))
+        retract = self.proposal(f"Retract physical handover HQ-{ident}")["action"]["token"]
+        self.assertEqual(self.confirm_review(retract).status_code, 200)
+        self.assertEqual(self.confirm_review(retract).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertIn("prior attestation retracted", self.proposal(f"Review job handover HQ-{ident}")["reply"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_audit WHERE work_id=? AND action='physical_handover'", (ident,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_job_sync_outbox WHERE work_id=?", (ident,)).fetchone()[0], 0)
+        self.assertEqual(history(provider_visible_only=True), [])
+
+    def test_physical_handover_stale_or_linked_job_rejected(self):
+        ident = self.ready_completion_job()
+        self.assertEqual(self.confirm_review(self.proposal(f"Complete job HQ-{ident}")["action"]["token"]).status_code, 200)
+        cmd = f"Record physical handover HQ-{ident}"
+        token = self.proposal(cmd)["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        token = self.proposal(cmd)["action"]["token"]
+        from hq_job_sync import schema
+        with connect() as db:
+            schema(db)
+            db.execute("INSERT INTO hq_job_sheet_links VALUES(?,?,?,?)", (ident, "synthetic-workbook", "TEST-JOB", "{}"))
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+        self.assertNotIn("action", self.proposal(cmd))
+        self.assertNotIn("action", self.proposal("Record physical handover ZZ00ZZZ"))
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM hq_work_audit WHERE work_id=? AND action='physical_handover'", (ident,)).fetchone()[0], 0)
