@@ -5,6 +5,7 @@ import re
 import secrets
 import uuid
 from decimal import Decimal, ROUND_CEILING
+from datetime import datetime, timezone
 from flask import current_app, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
@@ -361,6 +362,26 @@ def _apply_expense_correction(review, actor):
 
 
 
+def _saved_time_evidence(entry):
+    """Show posting time separately from any explicitly saved work interval."""
+    try:
+        saved = datetime.fromisoformat(entry["created_at"])
+        if saved.tzinfo is None or saved.utcoffset() is None:
+            raise ValueError("No time zone")
+        saved_text = saved.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (ValueError, TypeError, KeyError, OverflowError):
+        saved_text = "Unknown / not recorded"
+    label = f"Entry saved: {saved_text} (posting time, not work time)"
+    start, end = entry.get("started_at"), entry.get("ended_at")
+    if type(start) is int and type(end) is int and 0 < start < end:
+        try:
+            fmt = lambda value: datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            return label + f" · Recorded work interval: {fmt(start)} to {fmt(end)}"
+        except (ValueError, OSError, OverflowError):
+            pass
+    return label + " · Work interval: not recorded in this ledger entry"
+
+
 def _review_job_time(message):
     if not re.match(r"(?:please\s+)?review\s+job\s+time\b", message, re.I):
         return None
@@ -382,7 +403,7 @@ def _review_job_time(message):
     entries = [row for row in snapshot["entries"] if row["voided_at"] is None][:20]
     lines = [f"Private time review — HQ-{ident} · revision {snapshot['revision']}"]
     for row in entries:
-        lines.append(f"{row['entry_id']} · {row['stage']} · {row['minutes']} min · internal hourly cost {_expense_cost_text(row['hourly_cost_pence'])}")
+        lines.append(f"Entry ID {row['entry_id']} · {row['stage']} · {row['minutes']} min · internal hourly cost {_expense_cost_text(row['hourly_cost_pence'])} · {_saved_time_evidence(row)}")
     if not entries:
         lines.append("No active entries in this recent history window.")
     if snapshot["history_truncated"] or snapshot["entry_count"] > len(entries):
@@ -450,7 +471,8 @@ def _propose_time_correction(message, sid):
 
     return reply(
         f"Job HQ-{ident} · {record['customer_name']} · {record['registration']}\n"
-        f"Time entry {entry_id} · {entry['stage']}\n"
+        f"Time entry ID {entry_id} · {entry['stage']}\n"
+        f"{_saved_time_evidence(entry)}\n"
         f"Saved minutes: {entry['minutes']} → {minutes}\n"
         f"Internal hourly cost (not selling rate): {_expense_cost_text(old_rate)} → {_expense_cost_text(rate)}\n"
         f"Allocated labour cost: {allocated(entry['minutes'], old_rate)} → {allocated(minutes, rate)}\n"
