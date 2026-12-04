@@ -2,9 +2,10 @@
   'use strict';
 
   function show(doc, action, call, onSaved) {
-    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'earlier_job_time', 'internal_work_stage', 'create_native_draft', 'draft_workshop_estimate', 'create_native_contact', 'create_native_vehicle', 'actual_job_expense', 'private_draft_quote_price'].includes(action?.kind) || typeof action.token !== 'string') return;
+    if (!['clearcoat_kit_price', 'draft_work_scope_append', 'measured_material_usage', 'finished_timer_review', 'earlier_job_time', 'internal_work_stage', 'create_native_draft', 'draft_workshop_estimate', 'create_native_contact', 'create_native_vehicle', 'actual_job_expense', 'actual_job_expense_correction', 'private_draft_quote_price'].includes(action?.kind) || typeof action.token !== 'string') return;
     const quotePrice = action.kind === 'private_draft_quote_price';
-    const expense = action.kind === 'actual_job_expense';
+    const expenseCorrection = action.kind === 'actual_job_expense_correction';
+    const expense = action.kind === 'actual_job_expense' || expenseCorrection;
     const vehicle = action.kind === 'create_native_vehicle';
     const contact = action.kind === 'create_native_contact';
     const create = action.kind === 'create_native_draft';
@@ -22,13 +23,13 @@
     const status = doc.createElement('p');
     status.setAttribute('role', 'status');
     for (const button of [approve, dismiss]) button.type = 'button';
-    approve.textContent = quotePrice ? 'Confirm and save private draft price' : expense ? 'Confirm and record allocated job expense' : vehicle ? 'Confirm and create private vehicle' : contact ? 'Confirm and create private customer' : plan ? 'Confirm and save draft estimate' : create ? 'Confirm and create private draft' : stage ? 'Confirm and record work stage' : earlier ? 'Confirm and save earlier actual time' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
+    approve.textContent = quotePrice ? 'Confirm and save private draft price' : expenseCorrection ? 'Confirm and correct allocated job expense' : expense ? 'Confirm and record allocated job expense' : vehicle ? 'Confirm and create private vehicle' : contact ? 'Confirm and create private customer' : plan ? 'Confirm and save draft estimate' : create ? 'Confirm and create private draft' : stage ? 'Confirm and record work stage' : earlier ? 'Confirm and save earlier actual time' : timer ? 'Confirm and save measured time' : material ? 'Confirm measured usage and save cost' : work ? 'Confirm and save draft description' : 'Confirm and save kit price';
     dismiss.textContent = 'Dismiss';
     dismiss.addEventListener('click', () => card.remove());
     approve.addEventListener('click', async () => {
       if (approve.disabled) return;
       approve.disabled = dismiss.disabled = true;
-      status.textContent = quotePrice ? 'Saving private draft price…' : expense ? 'Recording allocated expense…' : vehicle ? 'Creating private vehicle…' : contact ? 'Creating private customer…' : plan ? 'Saving draft estimate…' : create ? 'Creating private draft…' : stage ? 'Recording internal work stage…' : earlier ? 'Saving earlier actual time…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
+      status.textContent = quotePrice ? 'Saving private draft price…' : expenseCorrection ? 'Correcting allocated expense…' : expense ? 'Recording allocated expense…' : vehicle ? 'Creating private vehicle…' : contact ? 'Creating private customer…' : plan ? 'Saving draft estimate…' : create ? 'Creating private draft…' : stage ? 'Recording internal work stage…' : earlier ? 'Saving earlier actual time…' : timer ? 'Saving measured time…' : material ? 'Saving measured usage…' : work ? 'Saving the draft description…' : 'Saving the kit price…';
       let saved;
       try {
         saved = await call('/api/hq/assistant/actions/confirm', 'POST',
