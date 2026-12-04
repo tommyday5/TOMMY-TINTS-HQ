@@ -531,6 +531,56 @@ class AssistantActionsTests(unittest.TestCase):
             void_work_material(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
         self.assertEqual(self.confirm_review(token).status_code, 400)
 
+    def test_private_material_cost_correction_preserves_usage_and_source(self):
+        ident = self.material_job()
+        other = self.material_job()
+        command = f"Record measured material HQ-{ident}: 150 ml of Octoral mixed basecoat | actual cost £2.97 | source Mix SYN-001"
+        self.assertEqual(self.confirm_review(self.proposal(command)["action"]["token"]).status_code, 200)
+        before = material_ledger_snapshot(ident)
+        original = before["entries"][0]
+        saved_history = history()
+        listing = self.proposal(f"Review job materials HQ-{ident}")
+        self.assertTrue(listing["private_contact_review"])
+        self.assertIn(original["entry_id"], listing["reply"])
+        self.assertNotIn("action", listing)
+        correction = f"Correct job material HQ-{ident} entry {original['entry_id']}: £3.25 | Synthetic mixing receipt"
+        for bad in (correction.replace(ident, other, 1), correction.replace("£3.25", "£2.97"),
+                    correction.replace("£3.25", "£3.255"), correction.split("|")[0] + "|"):
+            result = self.proposal(bad)
+            self.assertTrue(result["private_contact_review"])
+            self.assertNotIn("action", result)
+        review = self.proposal(correction)
+        self.assertTrue(review["private_contact_review"])
+        self.assertIn("£2.97 → £3.25", review["reply"])
+        self.assertEqual(material_ledger_snapshot(ident)["revision"], before["revision"])
+        self.assertEqual(history(), saved_history)
+        token = review["action"]["token"]
+        competing = self.proposal(correction)["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post(self.confirm, json=dict(token=token, decision="confirm")).status_code, 403)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(competing).status_code, 409)
+        after = material_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["actual_material_cost_pence"], 325)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertEqual(len(after["entries"]), 2)
+        active = next(e for e in after["entries"] if e["voided_at"] is None)
+        for key in ("material_name", "quantity_milli", "unit", "source_note"):
+            self.assertEqual(active[key], original[key])
+        self.assertEqual(active["corrected_from"], original["entry_id"])
+        self.assertEqual(active["correction_reason"], "Synthetic mixing receipt")
+        self.assertNotIn("action", self.proposal(correction))
+        unknown = self.proposal(f"Correct job material HQ-{ident} entry {active['entry_id']}: unknown | Receipt not verified")
+        self.assertEqual(self.confirm_review(unknown["action"]["token"]).status_code, 200)
+        final = material_ledger_snapshot(ident)
+        self.assertEqual(final["entry_count"], 1)
+        self.assertIsNone(final["actual_material_cost_pence"])
+        self.assertEqual(final["unknown_cost_count"], 1)
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(history(), saved_history)
+
     def test_measured_direct_material_rejects_missing_evidence_and_stale_review(self):
         ident = self.material_job()
         prefix = f"Record measured material HQ-{ident}: "
