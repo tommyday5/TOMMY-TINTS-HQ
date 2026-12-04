@@ -12,7 +12,7 @@ from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
     review_assistant_draft, workshop_plan_for_record, save_workshop_plan, PLAN_STAGES)
-from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard
+from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard, private_job_completion_guard, change_work_status
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
     CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
     VehicleCreationConflict)
@@ -43,6 +43,7 @@ _WORK_KIND = "draft_work_scope_append"
 _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
+_COMPLETION_KIND = "private_job_completion"
 _VEHICLE_KIND = "create_native_vehicle"
 _VEHICLE_COMMAND = re.compile(r"(?:please\s+)?(?:create|add)\s+(?:a\s+)?(?:new\s+)?vehicle\b", re.I)
 _VEHICLE_PATTERN = re.compile(r"(?:please\s+)?create\s+vehicle\s+for\s+([0-9a-f]{32}):\s*([^|\n]{1,60})\|([^|\n]{1,60})\|([^|\n]{0,6})\|([^|\n]{1,20})", re.I)
@@ -909,6 +910,62 @@ def _apply_stage(review, actor):
                 actions_executed=1, action=_STAGE_KIND)
 
 
+def _propose_completion(message, sid):
+    """Private owner review of the internal status transition, never handover/payment."""
+    if not re.match(r"(?:please\s+)?(?:review\s+job\s+completion|complete\s+job)\b", message, re.I):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?(?:review\s+job\s+completion|complete\s+job)\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Review job completion HQ-WORK-ID. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[1].lower().removeprefix("hq-")
+    from hq_work_cost_overview import cost_overview_snapshot
+    try:
+        record = native_work_record(ident)
+        with connect() as db:
+            _schema(db)
+            guard = private_job_completion_guard(db, ident)
+            if guard["status"] != "in_progress":
+                raise ValueError("Only in-progress jobs can be completed here.")
+            if guard["revision"] != record["revision"]:
+                raise StaleWorkRecordError("The job changed. Ask again for a fresh review.")
+        costs = cost_overview_snapshot(ident)
+        if costs["revision"] != record["revision"]:
+            raise StaleWorkRecordError("The job changed. Ask again for a fresh review.")
+        actual = costs["actual_time_costs"]
+        if actual["open_timer_state"]:
+            raise ValueError("Finish and save or correct the open job timer before closing this job.")
+        token = _signer().dumps(dict(kind=_COMPLETION_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"]))
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    lines = [
+        f'Private completion review — HQ-{ident} · revision {record["revision"]}',
+        f'{record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}',
+        'Recorded stage: Ready for collection (internal only)',
+        'Proposed job status: In progress → Completed',
+        'Approved customer price: ' + _expense_cost_text(record["price_pence"]),
+        'Saved working time: ' + (str(actual["saved_minutes"]) + " min" if actual["saved_minutes"] is not None else "Not recorded"),
+        'Recorded combined costs: ' + _expense_cost_text(actual["recorded_cost_pence"]),
+        'No open timer in the reviewed snapshot.',
+        'Missing costs are not zero. Confirm only if the actual work is finished. This does not establish physical handover, payment, invoicing, final profit, collection booking or customer notification.',
+        f'Native cost review: /hq/work/{ident}/costs',
+    ]
+    return reply("\n".join(lines), dict(kind=_COMPLETION_KIND, token=token, work_id=ident))
+
+
+def _apply_completion(review):
+    change_work_status(review["work_id"], "completed", review["revision"],
+                       assistant_completion_review=True)
+    return dict(reply="Internal job status completed. No physical handover, price, payment, invoice, booking or notification recorded.",
+                actions_executed=1, action=_COMPLETION_KIND)
+
+
 def _propose_create(message, sid):
     if not _CREATE_COMMAND.match(message):
         return None
@@ -1322,6 +1379,9 @@ def propose(message, sid):
     work = _propose_work(raw, sid)
     if work is not None:
         return work
+    completion = _propose_completion(raw, sid)
+    if completion is not None:
+        return completion
     stage = _propose_stage(raw, sid)
     if stage is not None:
         return stage
@@ -1416,7 +1476,7 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _TIME_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _TIME_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND, _COMPLETION_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _QUOTE_PRICE_KIND:
@@ -1441,6 +1501,8 @@ def apply(payload, sid, actor):
         return _apply_material_correction(review, actor)
     if review["kind"] == _MATERIAL_KIND:
         return _apply_material(review, actor)
+    if review["kind"] == _COMPLETION_KIND:
+        return _apply_completion(review)
     if review["kind"] == _STAGE_KIND:
         return _apply_stage(review, actor)
     if review["kind"] == _EARLIER_KIND:
