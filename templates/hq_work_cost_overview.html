@@ -110,7 +110,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 <dt>{{ 'Standard Trade rate per hour' if x.sale_rate_source == 'trade_default' else 'Saved customer rate per hour' }}</dt><dd>{{ amount(x.sale_rate_pence) }}</dd>
 <dt>Labour charge-out value</dt><dd>{{ amount(x.labour_value_pence) }}</dd>
 <dt>Recorded materials / consumables combined</dt><dd>{{ amount(x.recorded_direct_pence) }}</dd>
-<dt>Calculated recorded work value</dt><dd><strong>{{ amount(x.calculated_value_pence) }}</strong></dd>
+<dt>Labour + materials total</dt><dd><strong>{{ amount(x.calculated_value_pence) }}</strong></dd>
 <dt>Recorded customer price ({{ 'approved' if work.approved_sale_price is not none else 'not approved' }})</dt><dd>{{ amount(x.recorded_price_pence) }}</dd>
 <dt>Calculated value minus recorded price</dt><dd>{{ amount(x.difference_pence) }}</dd>
 <dt>Recorded price less recorded direct materials</dt><dd>{{ amount(x.contribution_pence) }}</dd>

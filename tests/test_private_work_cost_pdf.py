@@ -58,6 +58,28 @@ class PrivateWorkCostPdfTests(unittest.TestCase):
                 self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
                 self.assertTrue(response.get_data().startswith(b"%PDF-"))
 
+    def test_private_charge_out_subtotal_is_separate_from_internal_labour(self):
+        import io
+        from pypdf import PdfReader
+        from customer_request_store import connect
+        from hq_work_materials import append_work_material
+        from hq_work_time import append_work_time
+
+        with app.app_context():
+            with connect() as database:
+                database.execute("UPDATE hq_work_records SET status='in_progress' WHERE id=?", (self.work_id,))
+            append_work_time(self.work_id, {'operation_id': uuid.uuid4().hex, 'minutes': '39',
+                'stage': 'repair', 'hourly_cost_pence': '2400'}, 0, 'owner')
+            append_work_material(self.work_id, dict(operation_id=uuid.uuid4().hex,
+                material_name='Clearcoat', quantity='150', unit='ml', actual_cost_pence='863'), 1, 'owner')
+        self.login()
+        html = self.client.get(self.page).get_data(as_text=True)
+        response = self.client.get(self.page + '.pdf')
+        text = ' '.join(page.extract_text() for page in PdfReader(io.BytesIO(response.data)).pages)
+        for rendered in (html, text):
+            for expected in ('Labour + materials total', '54.13', '45.50', '15.60'):
+                self.assertIn(expected, rendered)
+
     def test_owner_auth_and_missing_record_are_fail_closed(self):
         path = self.page + ".pdf"
         self.assertEqual(self.client.get(path).status_code, 302)

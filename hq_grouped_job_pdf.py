@@ -71,7 +71,8 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None, disclose_u
             if disclose_materials:
                 item.update(estimated_materials=plan.get('planned_material_pence'),
                     actual_materials=c['material_recorded_total_pence'],
-                    material_entries=c['material_entry_count'], missing_materials=c['material_unknown_count'])
+                    material_entries=c['material_entry_count'], missing_materials=c['material_unknown_count'],
+                    labour_materials_total=c['customer_cost_explanation']['calculated_value_pence'])
             if disclose_usage:
                 lines = db.execute("""SELECT material_name, unit, SUM(quantity_milli) quantity_milli
                     FROM hq_work_material_entries WHERE work_id=? AND voided_at IS NULL
@@ -131,7 +132,9 @@ def pdf_bytes(rows, materials, date):
         if materials:
             recorded = "Incomplete - some costs unknown" if row["missing_materials"] else money(row["actual_materials"])
             values.extend([("Estimated materials", money(row["estimated_materials"])),
-                           ("Recorded material cost", recorded)])
+                           ("Recorded material cost", recorded),
+                           ("Labour + materials total", money(row["labour_materials_total"]) if
+                            row["labour_materials_total"] is not None else "Not available - missing labour or material cost")])
         values.append(("Recorded job price", money(row["price"])))
         block.append(amounts(values, highlight_last=True))
         if row["stages"]:
