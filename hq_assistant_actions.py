@@ -76,8 +76,13 @@ _EARLIER_PATTERN = re.compile(
 _MATERIAL_COMMAND = re.compile(r"(?:please\s+)?record\s+measured\s+material\b", re.I)
 _MATERIAL_PATTERN = re.compile(
     r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
-    r"([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*(ml|g|each|m|sqm)\s+of\s+([^\n:]{1,100})",
+    r"([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*(ml|g|each|m|sqm)\s+of\s+([^\n:|]{1,100})",
     re.I)
+_DIRECT_MATERIAL_PATTERN = re.compile(
+    r"(?:please\s+)?record\s+measured\s+material\s+((?:HQ-)?[0-9a-f]{32}):\s*"
+    r"([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*(ml|g|each|m|sqm)\s+of\s+([^\n:|]{1,100})"
+    r"\s*\|\s*actual cost\s+£([0-9]{1,7}(?:\.[0-9]{1,2})?)"
+    r"\s*\|\s*source\s+([^\x00-\x1f\x7f|]{1,100})", re.I)
 _WORK_COMMAND = re.compile(r"(?:please\s+)?add\s+to\s+draft\s+(job|quote)\b", re.I)
 _WORK_PATTERN = re.compile(r"(?:please\s+)?add\s+to\s+draft\s+(job|quote)\s+([^:\n]{1,40}):\s*(.+)", re.I | re.S)
 _AMOUNT = r"(?P<price>[0-9]{1,9}(?:\.[0-9]{1,2})?)"
@@ -318,34 +323,46 @@ def _apply_expense(review, actor):
 def _propose_material(message, sid):
     if not _MATERIAL_COMMAND.match(message):
         return None
-    parsed = _MATERIAL_PATTERN.fullmatch(message)
+    direct = _DIRECT_MATERIAL_PATTERN.fullmatch(message)
+    parsed = direct or _MATERIAL_PATTERN.fullmatch(message)
     if not parsed or len(message) > 350:
-        return _preview_reply("Use: Record measured material HQ-WORK-ID: 150 ml of EXACT SAVED PRODUCT NAME. Nothing changed.")
+        return _preview_reply("Use: Record measured material HQ-WORK-ID: 150 ml of EXACT SAVED PRODUCT NAME. "
+            "For a measured mix with an explicit total cost, append | actual cost £2.97 | source MIX REFERENCE. Nothing changed.")
     if not storage_ready():
         return _preview_reply("Persistent HQ material storage is unavailable. Nothing changed.")
     try:
-        target, used, unit, name = parsed.groups()
+        target, used, unit, name = parsed.groups()[:4]
+        name = name.strip()
         ident = target.lower().removeprefix("hq-")
         record = _material_record(ident)
         used = number(used, 3, 1000000, True)
         unit = unit.lower()
         if unit == "each" and Decimal(used) != Decimal(used).to_integral_value():
             raise ValueError("Item counts must be whole numbers.")
-        # Exact saved catalogue name; no model, estimates, unit conversion or new product.
-        with closing(connect()) as db, db:
-            material_tables(db)
-            item = db.execute(
-                "SELECT id,name,unit,revision FROM hq_material_cost_products WHERE name_key=?",
-                (name.strip().casefold(),)).fetchone()
-        if item is None:
-            raise ValueError("Use the exact saved product name from the job material calculator.")
-        if unit != item["unit"]:
-            raise ValueError("The measurement unit does not match the saved product.")
         actor = session.get("google_sub")
-        calculation = preview_material(ident, dict(product=item["id"], used=used), actor)
-        if (calculation["revision"] != record["revision"] or calculation["product_revision"] != item["revision"]
-                or calculation["unit"] != unit or calculation["name"] != item["name"]):
-            raise ValueError("The job or product changed. Ask again for a fresh review.")
+        if direct:
+            cost, source = direct.groups()[4:]
+            if not source.strip():
+                raise ValueError("Enter the actual cost source or mixing reference.")
+            calculation = preview_material(ident, dict(entry_method="direct", direct_name=name,
+                direct_unit=unit, direct_cost=cost, direct_source=source.strip(), used=used), actor)
+            if calculation["revision"] != record["revision"]:
+                raise ValueError("The job changed. Ask again for a fresh review.")
+        else:
+            # Exact saved catalogue name; no model, estimates, conversion or new product.
+            with closing(connect()) as db, db:
+                material_tables(db)
+                item = db.execute(
+                    "SELECT id,name,unit,revision FROM hq_material_cost_products WHERE name_key=?",
+                    (name.casefold(),)).fetchone()
+            if item is None:
+                raise ValueError("Use the exact saved product name from the job material calculator.")
+            if unit != item["unit"]:
+                raise ValueError("The measurement unit does not match the saved product.")
+            calculation = preview_material(ident, dict(product=item["id"], used=used), actor)
+            if (calculation["revision"] != record["revision"] or calculation["product_revision"] != item["revision"]
+                    or calculation["unit"] != unit or calculation["name"] != item["name"]):
+                raise ValueError("The job or product changed. Ask again for a fresh review.")
         # A new chat request repeating existing usage is not a retry of the original review.
         # Fail closed for identical active quantity/name/unit; genuine repeated applications
         # can be reviewed explicitly in the existing job material editor.
@@ -365,7 +382,8 @@ def _propose_material(message, sid):
         f'Job · {record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}\n'
         f'HQ-{ident}\nMeasured usage: {calculation["used"]} {unit} of {calculation["name"]}\n'
         f'Allocated material cost: {_format(Decimal(calculation["cost_pence"]) / 100)}\n'
-        'Confirm only if this quantity was actually used and is not already recorded. '
+        + (f'Owner-entered total, not unit price. Source: {calculation["source_note"]}\n' if direct else '')
+        + 'Confirm only if this quantity was actually used and is not already recorded. '
         'This adds one job cost entry, not a stock deduction, cash payment or customer charge. '
         'The actual usage date can be reviewed separately in Finance.',
         dict(kind=_MATERIAL_KIND, token=token, work_id=ident))

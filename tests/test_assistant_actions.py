@@ -456,6 +456,46 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
 
+    def test_measured_direct_material_review_preserves_explicit_total_and_source(self):
+        ident = self.material_job()
+        command = f"Record measured material HQ-{ident}: 150 ml of Octoral mixed basecoat | actual cost £2.97 | source Mix SYN-001"
+        before = material_ledger_snapshot(ident)
+        review = self.proposal(command)
+        self.assertIn("£2.97", review["reply"])
+        self.assertIn("Mix SYN-001", review["reply"])
+        self.assertEqual(history(provider_visible_only=True), [])
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"), headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = material_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["actual_material_cost_pence"], 297)
+        self.assertEqual(after["entries"][0]["quantity_milli"], 150000)
+        self.assertEqual(after["entries"][0]["source_note"], "Owner-entered actual cost: Mix SYN-001")
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertEqual(after["status"], before["status"])
+        self.assertNotIn("action", self.proposal(command))
+        with app.app_context():
+            void_work_material(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 400)
+
+    def test_measured_direct_material_rejects_missing_evidence_and_stale_review(self):
+        ident = self.material_job()
+        prefix = f"Record measured material HQ-{ident}: "
+        for details in ("150 ml of Mixed basecoat | actual cost £2.97",
+                        "150 ml of Mixed basecoat | actual cost £2.971 | source MIX",
+                        "1.5 each of Clip | actual cost £2.97 | source MIX",
+                        "0 ml of Mixed basecoat | actual cost £2.97 | source MIX",
+                        "150 ml of Mixed basecoat | actual cost £2.97 | source   "):
+            self.assertNotIn("action", self.proposal(prefix + details))
+        token = self.proposal(prefix + "150 ml of Mixed basecoat | actual cost £2.97 | source MIX")["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(material_ledger_snapshot(ident)["entry_count"], 0)
+
     def finished_timer(self, ident):
         with app.app_context(), patch("hq_work_timer.now", return_value=1000):
             timer_transition(ident, "start", -1, uuid.uuid4().hex)

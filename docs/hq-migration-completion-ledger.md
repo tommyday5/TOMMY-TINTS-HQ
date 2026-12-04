@@ -3846,3 +3846,10 @@ Proposed: optional explicit owner-entered internal cost rate in existing finishe
 #502 main `1a20a88a2f7061606e950f37132eae61affc13d9` passed [post-merge CI 47232662732](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47232662732). Railway deployment `b1ce5aa4-f798-4bd6-8e7b-6ca69b6d9474` SUCCESS at 00:02:05 UTC matches main; original 1024 MB /data volume retained, no staged changes; 48 workbook tabs inspected read-only. No open PR at inspection.
 
 Proposed: explicit owner-reviewed earlier dated interval with timezone offsets, active minutes, activity and internal rate or unknown. Reuses native time ledger validation, atomic overlap/timer guards, revision, session-bound confirmation, replay and audit. No price or external action. Untimestamped manual entries require owner non-overlap confirmation. Synthetic tests added; CI and deployment pending. Authenticated mobile/customer acceptance, historical reconciliation and Google Console project/audience/usage remain unverified; no production records or workbook writes.
+
+
+### 4 December 2026 — earlier actual working time verified; direct measured material proposed
+
+#503 main `0526acce28a0445bb8f0ec101a2ae96e99a1cdac` passed [post-merge CI 47249142374](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47249142374). Railway `cc86467c-e4a1-469f-8d03-61aaeb47dd1e` SUCCESS at 02:07:55 UTC matches main; original 1024 MB /data volume mounted, no staged work, 48 workbook tabs inspected read-only. No open PR at inspection.
+
+Proposed: direct measured consumption with explicit total GBP cost and source reference, suitable for mixing-system basecoat. Same existing local signed review and native calculator/ledger, no product creation or stock movement. Direct cost source correctly distinguished from saved pack basis. Synthetic tests added; exact-head CI and deployment pending. Owner/mobile, customer acceptance, Google Console project/audience and usage, historical migration/reconciliation not established. No live record, payment, booking, provider or workbook writes.

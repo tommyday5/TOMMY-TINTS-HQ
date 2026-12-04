@@ -42,3 +42,6 @@ Finished timer cost review (proposed): optionally append `| £25.50/h internal c
 
 
 Earlier actual time (proposed; CI/deployment pending): `Record earlier time HQ-WORK-ID: 2026-11-26T16:55+00:00 | 2026-11-26T18:00+00:00 | 60 min | repair | £25/h internal cost | nonoverlap`. Explicit dated offsets, owner-entered whole active minutes and activity, explicit internal rate or `unknown`. Exact active nonhistorical native job, signed session review, native overlap/timer guard at save, revision and operation replay. Exclude breaks and all previously saved labour; un-timestamped manual entries cannot be matched automatically. Local private command, no external AI or speech/history; no selling price, payment or booking. Synthetic tests only.
+
+
+Direct measured material cost (proposed; CI/deployment pending): `Record measured material HQ-WORK-ID: 150 ml of Octoral mixed basecoat | actual cost £2.97 | source Mix SYN-001`. Explicit total allocated cost (not unit price) and source reference required; no inferred pack price or catalogue creation. Same private review and existing calculator/ledger, quantity and native cost validation, revision, duplicate protection, owner-session confirmation, audit and replay. No stock or payment changes. Synthetic tests only.
