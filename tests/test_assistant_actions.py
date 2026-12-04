@@ -539,6 +539,52 @@ class AssistantActionsTests(unittest.TestCase):
         self.assertEqual(self.confirm_review(token).status_code, 409)
         self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
 
+
+    def test_earlier_time_review_confirm_and_overlap_guard(self):
+        ident = self.material_job()
+        before = native_work_record(ident)
+        command = (f"Record earlier time HQ-{ident}: 2020-01-02T16:55+00:00 | "
+                   "2020-01-02T18:00+00:00 | 60 min | repair | £25.50/h internal cost | nonoverlap")
+        for invalid in (command.replace("60 min", "66 min"), command.replace(" | nonoverlap", ""),
+                        command.replace("16:55+00:00", "16:55"),
+                        command.replace("£25.50/h internal cost", "£70/h selling rate")):
+            self.assertNotIn("action", self.proposal(invalid))
+        review = self.proposal(command)
+        self.assertIn("£25.50", review["reply"])
+        self.assertTrue(review["private_contact_review"])
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+        token = review["action"]["token"]
+        self.assertEqual(self.owner().post(self.confirm, json=dict(token=token, decision="confirm"),
+                                          headers=self.headers).status_code, 400)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        self.assertEqual(self.confirm_review(token).status_code, 200)
+        after = time_ledger_snapshot(ident)
+        self.assertEqual(after["entry_count"], 1)
+        self.assertEqual(after["minutes_total"], 60)
+        self.assertEqual(after["actual_labour_cost_pence"], 2550)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertLess(after["entries"][0]["started_at"], after["entries"][0]["ended_at"])
+        duplicate = self.proposal(command)["action"]["token"]
+        self.assertEqual(self.confirm_review(duplicate).status_code, 400)
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 1)
+        with app.app_context():
+            void_work_time(ident, after["entries"][0]["entry_id"], after["revision"], "owner")
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+
+    def test_earlier_time_unknown_rate_and_stale_review(self):
+        ident = self.material_job()
+        command = (f"Record earlier time HQ-{ident}: 2020-01-03T16:55+00:00 | "
+                   "2020-01-03T18:00+00:00 | 60 min | repair | unknown | nonoverlap")
+        review = self.proposal(command)
+        self.assertIn("unknown, not zero", review["reply"])
+        token = review["action"]["token"]
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (ident,))
+        self.assertEqual(self.confirm_review(token).status_code, 409)
+        self.assertEqual(time_ledger_snapshot(ident)["entry_count"], 0)
+        self.assertEqual(self.confirm_review(self.proposal(command)["action"]["token"]).status_code, 200)
+        self.assertIsNone(time_ledger_snapshot(ident)["actual_labour_cost_pence"])
+
     def test_internal_stage_review_confirm_replay_and_stale(self):
         ident = self.material_job()
         command = f"Record work stage HQ-{ident}: paint"
