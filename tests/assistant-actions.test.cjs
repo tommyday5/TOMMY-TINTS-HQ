@@ -216,3 +216,21 @@ test('private draft price requires explicit confirmation and exact review link',
   await card.children[0].handlers.click();
   assert.equal(writes, 1);
 });
+
+
+test('expense correction uses its own confirmation and exact expense ledger link', async () => {
+  const {doc} = setup();
+  const workId = 'e'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'actual_job_expense_correction', token:'signed', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'signed', decision:'confirm'}]);
+    return {reply:'Expense correction saved', action:'actual_job_expense_correction', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and correct allocated job expense');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/expenses');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Expense correction saved');
+});
