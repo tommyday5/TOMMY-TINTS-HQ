@@ -13,7 +13,7 @@ from contextlib import closing
 from customer_request_store import connect, storage_ready
 from hq_native_work import (native_work_record, update_native_work, _tables, create_native_work,
     review_assistant_draft, workshop_plan_for_record, save_workshop_plan, PLAN_STAGES)
-from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard, private_job_completion_guard, change_work_status
+from hq_core_records import _schema, StaleWorkRecordError, set_draft_financials, private_quote_price_guard, private_job_completion_guard, change_work_status, private_handover_guard, private_handover_evidence, record_private_handover
 from hq_customer_directory import (review_standalone_customer, create_standalone_customer,
     CustomerCreationConflict, review_standalone_vehicle, create_standalone_vehicle,
     VehicleCreationConflict)
@@ -45,6 +45,7 @@ _MATERIAL_KIND = "measured_material_usage"
 _TIMER_KIND = "finished_timer_review"
 _STAGE_KIND = "internal_work_stage"
 _COMPLETION_KIND = "private_job_completion"
+_HANDOVER_KIND = "private_physical_handover"
 _VEHICLE_KIND = "create_native_vehicle"
 _VEHICLE_COMMAND = re.compile(r"(?:please\s+)?(?:create|add)\s+(?:a\s+)?(?:new\s+)?vehicle\b", re.I)
 _VEHICLE_PATTERN = re.compile(r"(?:please\s+)?create\s+vehicle\s+for\s+([0-9a-f]{32}):\s*([^|\n]{1,60})\|([^|\n]{1,60})\|([^|\n]{0,6})\|([^|\n]{1,20})", re.I)
@@ -988,6 +989,53 @@ def _apply_completion(review):
                 actions_executed=1, action=_COMPLETION_KIND)
 
 
+def _propose_handover(message, sid):
+    if not re.match(r"(?:please\s+)?(?:record|retract)\s+physical\s+handover\b", message, re.I):
+        return None
+
+    def reply(text, action=None):
+        return dict(_preview_reply(text, action), private_contact_review=True)
+
+    parsed = re.fullmatch(r"(?:please\s+)?(record|retract)\s+physical\s+handover\s+((?:HQ-)?[0-9a-f]{32})[.!]?", message, re.I)
+    if not parsed:
+        return reply("Use: Record physical handover HQ-WORK-ID or Retract physical handover HQ-WORK-ID. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    ident = parsed[2].lower().removeprefix("hq-")
+    attested = parsed[1].lower() == "record"
+    try:
+        record = native_work_record(ident)
+        with connect() as db:
+            _schema(db)
+            guard = private_handover_guard(db, ident)
+            if guard["revision"] != record["revision"]:
+                raise StaleWorkRecordError("The job changed. Ask again for a fresh review.")
+            prior = private_handover_evidence(db, ident)
+            if bool(prior and prior["attested"]) == attested:
+                raise ValueError("The requested handover state is already recorded or no attestation exists.")
+        token = _signer().dumps(dict(kind=_HANDOVER_KIND, audience=_audience(sid),
+            work_id=ident, revision=record["revision"], operation_id=uuid.uuid4().hex, attested=attested))
+    except (ValueError, LookupError) as exc:
+        return reply(str(exc) + " Nothing changed.")
+    lines = [
+        f'Private physical handover review — HQ-{ident} · revision {record["revision"]}',
+        f'{record["customer_name"]} · {record["make"]} {record["model"]} {record["registration"]}',
+        'Proposed: ' + ('Record owner attestation of actual vehicle handover.' if attested else
+            'Retract erroneous handover attestation; original evidence remains. This is not a vehicle return.'),
+        'Confirm only if accurate. Saved time is the attestation posting time, not the actual collection time.',
+        'No change to job status, agreed price, invoices, payment, bookings or customer notifications.',
+    ]
+    return reply("\n".join(lines), dict(kind=_HANDOVER_KIND, token=token, work_id=ident))
+
+
+def _apply_handover(review):
+    record_private_handover(review["work_id"], review["revision"], review["operation_id"], review["attested"])
+    return dict(reply=("Physical handover attestation recorded." if review["attested"] else
+                       "Physical handover attestation retracted; original evidence retained.") +
+                " No price, payment, invoice, booking or notification changed.",
+                actions_executed=1, action=_HANDOVER_KIND)
+
+
 def _propose_create(message, sid):
     if not _CREATE_COMMAND.match(message):
         return None
@@ -1345,6 +1393,7 @@ def _review_handover_evidence(message):
         archived = exists("hq_work_archive_state") and db.execute("""SELECT 1
             FROM hq_work_archive_state WHERE work_id=? AND is_archived=1""",
             (ident,)).fetchone()
+        handover = private_handover_evidence(db, ident) if exists("hq_work_audit") else None
         invoices = None
         mismatched = False
         if exists("hq_receivables"):
@@ -1361,7 +1410,10 @@ def _review_handover_evidence(message):
              f'Internal job status: {record["status"]}' + (" (archived)" if archived else ""),
              "Recorded work stage: " + (WORK_STAGES.get(stage["stage"], "Unrecognised recorded stage")
                                          if stage else "Not recorded"),
-             "Physical handover: not established by job completion or work-stage evidence."]
+             ("Physical handover: owner-attested; saved " + handover["saved_at"] +
+              " (posting time, not collection time)." if handover and handover["attested"] else
+              "Physical handover: prior attestation retracted; not established." if handover else
+              "Physical handover: not established by job completion or work-stage evidence.")]
     price_label = ("Agreed customer price: " if record["status"] in ("approved", "in_progress", "completed")
                    else "Recorded price (not established as agreed): ")
     lines.append(price_label + _expense_cost_text(record["price_pence"]))
@@ -1456,6 +1508,9 @@ def propose(message, sid):
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    handover = _propose_handover(raw, sid)
+    if handover is not None:
+        return handover
     handover_review = _review_handover_evidence(raw)
     if handover_review is not None:
         return handover_review
@@ -1580,7 +1635,7 @@ def apply(payload, sid, actor):
         review = _signer().loads(payload["token"], max_age=600)
     except BadSignature:
         raise ValueError("That review expired or is invalid. Ask again for a fresh review.") from None
-    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _TIME_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND, _COMPLETION_KIND) or
+    if (review.get("kind") not in (_KIND, _WORK_KIND, _MATERIAL_KIND, _TIMER_KIND, _STAGE_KIND, _CREATE_KIND, _PLAN_KIND, _CONTACT_KIND, _VEHICLE_KIND, _EXPENSE_KIND, _EXPENSE_CORRECTION_KIND, _MATERIAL_CORRECTION_KIND, _TIME_CORRECTION_KIND, _QUOTE_PRICE_KIND, _EARLIER_KIND, _COMPLETION_KIND, _HANDOVER_KIND) or
             not secrets.compare_digest(review["audience"], _audience(sid))):
         raise ValueError("That review belongs to another HQ session. Ask again in this session.")
     if review["kind"] == _QUOTE_PRICE_KIND:
@@ -1605,6 +1660,8 @@ def apply(payload, sid, actor):
         return _apply_material_correction(review, actor)
     if review["kind"] == _MATERIAL_KIND:
         return _apply_material(review, actor)
+    if review["kind"] == _HANDOVER_KIND:
+        return _apply_handover(review)
     if review["kind"] == _COMPLETION_KIND:
         return _apply_completion(review)
     if review["kind"] == _STAGE_KIND:
