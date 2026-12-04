@@ -252,3 +252,21 @@ test('material correction uses exact ledger and explicit confirmation', async ()
   assert.equal(writes, 1);
   assert.equal(card.children[2].textContent, 'Material correction saved');
 });
+
+
+test('saved time correction has explicit approval and exact time ledger', async () => {
+  const {doc} = setup();
+  const workId = 'e'.repeat(32);
+  let writes = 0;
+  const card = show(doc, {kind:'actual_job_time_correction', token:'signed', work_id:workId}, async (...args) => {
+    writes++;
+    assert.deepEqual(args, ['/api/hq/assistant/actions/confirm', 'POST', {token:'signed', decision:'confirm'}]);
+    return {reply:'Time correction saved', action:'actual_job_time_correction', actions_executed:1};
+  }, () => {});
+  assert.equal(card.children[0].textContent, 'Confirm and correct saved job time');
+  assert.equal(card.children[3].href, '/hq/work/' + workId + '/time');
+  assert.equal(writes, 0);
+  await card.children[0].handlers.click();
+  assert.equal(writes, 1);
+  assert.equal(card.children[2].textContent, 'Time correction saved');
+});
