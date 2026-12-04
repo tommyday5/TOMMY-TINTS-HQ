@@ -3838,3 +3838,11 @@ Proposed: explicit saved-plan negotiation handoff to existing private draft pric
 #501 merge `0f79b4c71b730e02ecca8543082058a7989c89f8` passed [post-merge CI 47214096240](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47214096240). Railway deployment `adc860bc-5abe-49fa-8ac3-b9659537630e` SUCCESS at 22:08:15 UTC matches main; existing 1024 MB /data volume attached; no pending infrastructure changes. Workbook metadata inspected read-only. No open PR at start. Owner/customer acceptance and migration/reconciliation not established.
 
 Proposed: optional explicit owner-entered internal cost rate in existing finished timer confirmation, measured whole minutes and exact native rounding shown before save; missing rate stays unknown, no inferred selling rate. Same native ledger, revision, timer operation and audit; synthetic coverage for invalid/ambiguous rates, competing reviews, session isolation, reversal and replay. CI/deployment pending. No real records, bookings, payments, Google configuration or workbook writes.
+
+
+
+### 4 December 2026 — explicit timer cost post-merge CI verified; earlier actual time proposed
+
+#502 main `1a20a88a2f7061606e950f37132eae61affc13d9` passed [post-merge CI 47232662732](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47232662732). Railway deployment `b1ce5aa4-f798-4bd6-8e7b-6ca69b6d9474` SUCCESS at 00:02:05 UTC matches main; original 1024 MB /data volume retained, no staged changes; 48 workbook tabs inspected read-only. No open PR at inspection.
+
+Proposed: explicit owner-reviewed earlier dated interval with timezone offsets, active minutes, activity and internal rate or unknown. Reuses native time ledger validation, atomic overlap/timer guards, revision, session-bound confirmation, replay and audit. No price or external action. Untimestamped manual entries require owner non-overlap confirmation. Synthetic tests added; CI and deployment pending. Authenticated mobile/customer acceptance, historical reconciliation and Google Console project/audience/usage remain unverified; no production records or workbook writes.
