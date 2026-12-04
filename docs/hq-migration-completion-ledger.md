@@ -3866,3 +3866,10 @@ Proposed: bounded two-to-four measured material entries for one exact job in one
 #505 exact head `1bdc602dcde35dac30b092234051df8907d8ba5d` and main `8136719813f5125e77ea9f3c443ca6bb4ddb23c6` passed [PR CI](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47271423804) and [post-merge CI](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47278012810). Railway `bf5878e0-aa74-400c-ba60-07d6cc8d5296` SUCCESS at 06:00:58 UTC matches main; original 1024 MB /data volume mounted, no staged work. No open PR at inspection; workbook 48 tabs read-only metadata.
 
 Proposed: local private recorded-cost review of exact HQ job using existing canonical single-snapshot calculation, missing and voided cost handling, approved price comparison and unsaved timer/historical separation. No new write surface. Synthetic HTTP regressions added; CI/deployment pending. Owner/mobile and Customer Bookings acceptance, Google Console usage/audience and historic reconciliation not established in this run.
+
+
+### 4 December 2026 — recorded cost review verified; expense correction proposed
+
+#506 main `e6b40d6d1b1c6b1729fca41ab9b8f8274ba10868` passed [post-merge CI 47294571684](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/47294571684) including integration and browser tests. Railway `381584d8-7d16-4fad-a374-5b66f3a7bf73` SUCCESS at 08:06:17 UTC matches main; original 1024 MB /data volume mounted; no staged changes. All 48 workbook tabs checked via read-only metadata; no open PR at inspection.
+
+Proposed: private local exact expense listing and owner-reviewed expense cost replacement on eligible active native jobs, using existing correction transaction, original evidence/history, signed review and stale revision protection. Synthetic HTTP and browser tests added; CI/deployment pending. No live record changes. Completed-job correction remains native-only; owner/mobile and Customer Bookings acceptance, Google Console audience/usage and historic reconciliation not established.
