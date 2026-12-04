@@ -53,3 +53,6 @@ Recorded job cost review (proposed; CI/deployment pending): `Review recorded job
 
 
 Reviewed expense correction (proposed; CI/deployment pending): `Review job expenses HQ-WORK-ID` lists recent active expense IDs locally and privately. `Correct job expense HQ-WORK-ID entry ENTRY-ID: £9.25 | corrected evidence` previews the exact active allocation, old/new amount and evidence; explicit `unknown` also supported. Only active non-historical approved/in-progress jobs. Signed owner-session review, original history, native atomic replacement, stale revision and replay protections retained. No payment, invoice, bank or customer price changes. Completed/archived job corrections remain in the native workflow.
+
+
+Reviewed material cost correction (proposed; CI/deployment pending): `Review job materials HQ-WORK-ID` lists recent active material IDs privately. `Correct job material HQ-WORK-ID entry ENTRY-ID: £3.25 | corrected evidence` previews the old and new allocated total cost; explicit `unknown` supported. Eligible active non-historical native jobs only. Existing native correction preserves quantity, unit, source, stock link and original history. Signed session-bound confirmation and stale/replay safeguards; no stock movement or customer price changes. Older entries and completed jobs remain in the native ledger.
