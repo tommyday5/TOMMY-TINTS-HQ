@@ -349,7 +349,28 @@ WORK_TRANSITIONS = {
     "cancelled": set(),
 }
 
-def change_work_status(record_id, new_status, expected_revision=None):
+def private_job_completion_guard(db, record_id):
+    """Assistant completion is limited to exact private native jobs."""
+    row = db.execute("SELECT kind,source_request_id,status,revision FROM hq_work_records WHERE id=?",
+                     (record_id,)).fetchone()
+    if not row or row["kind"] != "job" or row["source_request_id"] != "HQ-" + record_id:
+        raise ValueError("Only a private native job can be completed here.")
+    for table in ("hq_historical_created_work", "hq_job_sheet_links", "hq_native_quote_publications"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            if db.execute(f"SELECT 1 FROM {table} WHERE work_id=?", (record_id,)).fetchone():
+                raise ValueError("Historical, workbook-linked or published work requires the native review screen.")
+    if db.execute("SELECT 1 FROM hq_work_archive_state WHERE work_id=? AND is_archived=1", (record_id,)).fetchone():
+        raise ValueError("Archived work cannot be completed here.")
+    from hq_work_progress import _tables as progress_tables
+    progress_tables(db)
+    stage = db.execute("""SELECT stage FROM hq_work_stage_events
+        WHERE work_id=? ORDER BY revision DESC LIMIT 1""", (record_id,)).fetchone()
+    if not stage or stage["stage"] != "ready_for_collection":
+        raise ValueError("Record the actual ready-for-collection stage before reviewing completion.")
+    return row
+
+
+def change_work_status(record_id, new_status, expected_revision=None, *, assistant_completion_review=False):
     """Owner-reviewed internal state only; never books, messages or charges."""
     if not isinstance(record_id, str) or len(record_id) != 32 or any(
         c not in "0123456789abcdef" for c in record_id
@@ -369,6 +390,21 @@ def change_work_status(record_id, new_status, expected_revision=None):
                       (record_id,)).fetchone():
             raise ValueError("Restore this archived record before changing its status")
         old = row["status"]
+        if assistant_completion_review:
+            if new_status != "completed" or expected_revision is None:
+                raise ValueError("An exact completion review is required.")
+            private_job_completion_guard(db, record_id)
+            if old == "completed":
+                audit = db.execute("""SELECT before_value,after_value FROM hq_work_audit
+                    WHERE work_id=? AND revision=? AND action='status'""",
+                    (record_id, expected_revision + 1)).fetchone()
+                if (row["revision"] != expected_revision + 1 or not audit
+                    or json.loads(audit["before_value"]) != {"status": "in_progress", "kind": "job"}
+                    or json.loads(audit["after_value"]) != {"status": "completed", "kind": "job"}):
+                    raise StaleWorkRecordError("The job changed since completion review.")
+                return new_status
+            if old != "in_progress":
+                raise ValueError("Only in-progress jobs can be completed here.")
         if old != new_status and _historical_job_reconciliation_required(db, record_id):
             raise ValueError("Historical job status requires independent reconciliation before promotion.")
         kind = "job" if row["kind"] == "quote" and new_status in ("approved", "in_progress") else row["kind"]
