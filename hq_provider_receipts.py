@@ -312,6 +312,58 @@ def fee_listing(db, allocation=None):
 
 
 
+def invoice_receipt_coverage(db, allocation):
+    """Exact invoice, all active allocations, local point-in-time evidence only."""
+    invoice = db.execute("""SELECT i.id, i.invoice_ref, i.amount_pence, i.status,
+        i.archived, i.work_id FROM hq_receivables i
+        JOIN hq_receivable_allocations a ON a.invoice_id=i.id WHERE a.id=?""",
+        (allocation,)).fetchone()
+    if invoice is None:
+        return None
+    result = dict(invoice)
+    result.update(reported=None, confirmed=None, remainder=None, pending=None,
+                  count=None, unavailable=False)
+    if invoice["status"] != "issued" or invoice["archived"]:
+        return result
+    rows = db.execute("""SELECT id, amount_pence FROM hq_receivable_allocations
+        WHERE invoice_id=? AND status='reported' ORDER BY id LIMIT 1001""",
+        (invoice["id"],)).fetchall()
+    if (len(rows) > 1000 or type(invoice["amount_pence"]) is not int
+            or invoice["amount_pence"] <= 0
+            or any(type(row["amount_pence"]) is not int or row["amount_pence"] <= 0
+                   for row in rows)):
+        result["unavailable"] = True
+        return result
+    reported = sum(row["amount_pence"] for row in rows)
+    if reported > invoice["amount_pence"]:
+        result["unavailable"] = True
+        return result
+    seen = set()
+    confirmed = 0
+    for row in rows:
+        try:
+            receipt = latest(db, row["id"])
+            if not receipt or receipt["state"] != "recognised":
+                continue
+            ctx = context(db, row["id"])
+            if (not scope_matches(ctx) or not recognition_matches(ctx, receipt)
+                    or ctx["invoice_id"] != invoice["id"]
+                    or ctx["amount_pence"] != row["amount_pence"]):
+                continue
+            key = ctx["payment_id"].casefold()
+            if key in seen:
+                result["unavailable"] = True
+                return result
+            seen.add(key)
+            confirmed += row["amount_pence"]
+        except ValueError:
+            continue
+    result.update(reported=reported, count=len(rows), pending=len(rows)-len(seen),
+                  confirmed=confirmed if seen else None,
+                  remainder=invoice["amount_pence"]-confirmed if seen else None)
+    return result
+
+
 def monthly_receipt_report(db, month):
     """Payment-month receipts and separate signed fee-effective-month evidence.
 
@@ -486,6 +538,7 @@ def register(bp):
             with closing(connect()) as db, db:
                 fee_tables(db)
                 db.execute("BEGIN")
+                coverage = invoice_receipt_coverage(db, selected) if selected else None
                 rows = listing(db, selected)
                 fee_rows = fee_listing(db, selected)
                 fee_history = [dict(r) for r in db.execute("""SELECT allocation_id,revision,state,reason,created_at,snapshot
@@ -504,4 +557,4 @@ def register(bp):
             abort(503)
         return render_template("finance_provider_receipts.html", rows=rows, candidates=candidates,
             history=history, proposal=proposal, fee_proposal=fee_proposal, fee_rows=fee_rows,
-            fee_history=fee_history, selected=selected, error=error, csrf=session.get("csrf","")), status, {"Cache-Control":"no-store"}
+            fee_history=fee_history, coverage=coverage, selected=selected, error=error, csrf=session.get("csrf","")), status, {"Cache-Control":"no-store"}
