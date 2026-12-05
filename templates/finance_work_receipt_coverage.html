@@ -16,6 +16,9 @@
 {% if i.unavailable %}<p role="alert">Inconsistent or oversized invoice evidence — coverage withheld.</p>
 {% elif i.reported is none %}<p>Coverage withheld for non-issued or archived invoices.</p>
 {% else %}<p>Active owner-reported allocations: £{{ '%.2f'|format(i.reported/100) }} ({{ i.count }} records)</p>
+<p>Reported payment methods (not independently verified):</p>
+<ul>{% for method, label in [('bank_reported', 'Bank transfer'), ('card_reported', 'Card'), ('cash_reported', 'Cash'), ('other_reported', 'Other')] %}<li>{{ label }}: £{{ '%.2f'|format(i.reported_methods[method].amount_pence/100) }} ({{ i.reported_methods[method].count }} active records)</li>{% endfor %}</ul>
+<p>Zero means no active reported allocations for that method, not proof no payments occurred. These amounts are included in the reported total above, not additional receipts.</p>
 <p>Invoice less owner-reported allocations: £{{ '%.2f'|format((i.amount_pence-i.reported)/100) }} — not verified debt.</p>
 <p>Eligible point-in-time Square receipts: {% if i.confirmed is not none %}£{{ '%.2f'|format(i.confirmed/100) }}{% else %}Unknown{% endif %}</p>
 <p>Invoice less eligible Square receipts: {% if i.remainder is not none %}£{{ '%.2f'|format(i.remainder/100) }}{% else %}Unknown{% endif %}</p>

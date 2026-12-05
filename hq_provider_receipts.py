@@ -15,6 +15,7 @@ from flask import abort, redirect, render_template, request, session, url_for
 from customer_request_store import connect, storage_ready
 from hq_auth import required
 from hq_receivables import HEX
+from hq_receivable_payments import METHODS
 from hq_square_invoice_evidence import (
     DIGEST, digest, load_allocation, observation, provider_check, recheck_history,
     recheck_tables, configured, EvidenceConflict,
@@ -324,24 +325,30 @@ def invoice_receipt_coverage(db, allocation):
 def _invoice_receipt_coverage(db, invoice):
     result = dict(invoice)
     result.update(reported=None, confirmed=None, remainder=None, pending=None,
-                  count=None, unavailable=False)
+                  count=None, reported_methods=None, unavailable=False)
     if type(invoice["amount_pence"]) is not int or invoice["amount_pence"] <= 0:
         result.update(amount_pence=None, unavailable=True)
         return result
     if invoice["status"] != "issued" or invoice["archived"]:
         return result
-    rows = db.execute("""SELECT id, amount_pence FROM hq_receivable_allocations
+    rows = db.execute("""SELECT id, amount_pence, method FROM hq_receivable_allocations
         WHERE invoice_id=? AND status='reported' ORDER BY id LIMIT 1001""",
         (invoice["id"],)).fetchall()
     if (len(rows) > 1000
             or any(type(row["amount_pence"]) is not int or row["amount_pence"] <= 0
-                   for row in rows)):
+                   or row["method"] not in METHODS for row in rows)):
         result["unavailable"] = True
         return result
     reported = sum(row["amount_pence"] for row in rows)
     if reported > invoice["amount_pence"]:
         result["unavailable"] = True
         return result
+    # Separate reported methods without promoting any to verified receipt or cash.
+    by_method = {method: {"amount_pence": 0, "count": 0} for method in METHODS}
+    for row in rows:
+        bucket = by_method[row["method"]]
+        bucket["amount_pence"] += row["amount_pence"]
+        bucket["count"] += 1
     seen = set()
     confirmed = 0
     for row in rows:
@@ -363,6 +370,7 @@ def _invoice_receipt_coverage(db, invoice):
         except ValueError:
             continue
     result.update(reported=reported, count=len(rows), pending=len(rows)-len(seen),
+                  reported_methods=by_method,
                   confirmed=confirmed if seen else None,
                   remainder=invoice["amount_pence"]-confirmed if seen else None)
     return result
