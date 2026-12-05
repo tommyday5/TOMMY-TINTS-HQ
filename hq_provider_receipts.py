@@ -323,13 +323,15 @@ def invoice_receipt_coverage(db, allocation):
     result = dict(invoice)
     result.update(reported=None, confirmed=None, remainder=None, pending=None,
                   count=None, unavailable=False)
+    if type(invoice["amount_pence"]) is not int or invoice["amount_pence"] <= 0:
+        result.update(amount_pence=None, unavailable=True)
+        return result
     if invoice["status"] != "issued" or invoice["archived"]:
         return result
     rows = db.execute("""SELECT id, amount_pence FROM hq_receivable_allocations
         WHERE invoice_id=? AND status='reported' ORDER BY id LIMIT 1001""",
         (invoice["id"],)).fetchall()
-    if (len(rows) > 1000 or type(invoice["amount_pence"]) is not int
-            or invoice["amount_pence"] <= 0
+    if (len(rows) > 1000
             or any(type(row["amount_pence"]) is not int or row["amount_pence"] <= 0
                    for row in rows)):
         result["unavailable"] = True
