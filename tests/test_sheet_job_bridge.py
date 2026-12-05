@@ -175,6 +175,52 @@ class SheetJobBridgeTests(unittest.TestCase):
             self.assertEqual(read.call_count, 2)
             read.assert_called_with("fixture")
 
+    def test_bodywork_reference_counts_only_exact_linked_review_candidates(self):
+        from hq_work_cost_estimates import _tables as estimate_tables
+        from hq_cost_library import _tables as library_tables
+        from hq_sheet_job_bridge import bodywork_link_review
+        service = "Tint front"
+        self.row["status"] = "Completed"
+        with connect() as db:
+            library_tables(db)
+            estimate_tables(db)
+            item_id = uuid.uuid4().hex
+            db.execute("""INSERT INTO hq_cost_library_items
+                (id,service_name,service_key,default_hours_hundredths,material_pence,consumables_pence,
+                 retail_basis_points,trade_basis_points,maintenance_basis_points,insurance_basis_points,
+                 notes,pricing_method,approval_rule,breakdown_note,created_at,updated_at)
+                 VALUES(?,?,?,200,0,0,10000,10000,10000,10000,'','','','','2026-01-01','2026-01-01')""",
+                (item_id,service,service.casefold()))
+            db.execute("UPDATE hq_work_records SET status='completed' WHERE id=?", (self.work,))
+            db.execute("""INSERT INTO hq_work_cost_estimates
+                (work_id,source_item_id,source_item_revision,service_snapshot,hours_hundredths,
+                 material_pence,consumables_pence,note,created_at,updated_at)
+                 VALUES(?,?,0,?,200,0,0,'','2026-01-01','2026-01-01')""",
+                (self.work,item_id,service))
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),1)
+        self.assertEqual(bodywork_link_review(self.jobs,{"J0432":2},service),0)
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,"Different work"),0)
+        self.assertEqual(bodywork_link_review(
+            {"J0432":dict(self.row,sheet_row=6)},self.counts,service),0)
+        self.assertEqual(bodywork_link_review(
+            {"J0432":dict(self.row,vehicle_label="Different vehicle")},self.counts,service),0)
+        client = self.owner_client()
+        with (patch("app._google_connection", return_value=("fixture",float("inf"))),
+              patch("app.read_job_comparison_source",return_value=(self.jobs,self.counts))):
+            url = "/api/quote/bodywork-reference?service=Tint+front"
+            self.assertEqual(app.test_client().get(url).status_code,302)
+            response = client.get(url)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json,dict(sample_count=1,median_hours=None,upper_hours=None,
+                source="worksheet_service_only",native_linked_review_candidates=1))
+            self.assertIn("no-store",response.headers["Cache-Control"])
+            with patch("app.bodywork_link_review",side_effect=sqlite3.OperationalError()):
+                self.assertIsNone(client.get(url).json["native_linked_review_candidates"])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_cost_estimates").fetchone()[0],1)
+            db.execute("UPDATE hq_work_cost_estimates SET is_archived=1 WHERE work_id=?", (self.work,))
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),0)
+
     def test_source_failures_withhold_links_and_leave_job_unchanged(self):
         client = self.owner_client()
         focus = f"/api/hq/work-records/{self.work}/sheet-comparison"

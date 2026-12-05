@@ -42,7 +42,7 @@ def _eligible(db, tables, work_id):
         raise LookupError("Active HQ job not found")
 
 
-def _approved(db, tables, work_id=None):
+def _approved(db, tables, work_id=None, *, limit=None):
     if not _HISTORY_TABLES.issubset(tables):
         return []
     sql = """SELECT h.work_id,h.job_ref,h.sheet_row,h.manifest AS work_manifest,
@@ -65,6 +65,9 @@ def _approved(db, tables, work_id=None):
     if work_id is not None:
         sql += " AND h.work_id=?"
         args.append(work_id)
+    if limit is not None:
+        sql += " ORDER BY h.work_id LIMIT ?"
+        args.append(limit)
     return db.execute(sql, args).fetchall()
 
 
@@ -167,3 +170,40 @@ def compare_sheet_job(work_id, jobs, reference_counts):
         return {"state": "unlinked", "sheet_job": None}
     state, row = _compare(links[0], _index(jobs), reference_counts)
     return {"state": state, "sheet_job": dict(row) if row is not None else None}
+
+
+def bodywork_link_review(jobs, reference_counts, service):
+    """Bounded evidence discovery, not permission to combine native hours.
+
+    A verified worksheet identity and matching saved cost-library label do
+    not establish that the repair scope or original estimate is comparable.
+    Return aggregate candidate counts only, never customer details or times.
+    """
+    if not isinstance(reference_counts, dict) or len(jobs) > 600:
+        return None
+    with _snapshot() as (db, tables):
+        if not _HISTORY_TABLES.issubset(tables) or "hq_work_cost_estimates" not in tables:
+            return 0
+        links = _approved(db, tables, limit=201)
+        if len(links) > 200:
+            return None
+        work_counts = Counter(link["work_id"] for link in links)
+        ref_counts = Counter(link["job_ref"] for link in links)
+        row_counts = Counter(link["sheet_row"] for link in links)
+        index = _index(jobs)
+        candidates = 0
+        for link in links:
+            if (work_counts[link["work_id"]] != 1 or ref_counts[link["job_ref"]] != 1
+                    or row_counts[link["sheet_row"]] != 1):
+                continue
+            state, row = _compare(link, index, reference_counts)
+            if state != "verified" or row.get("services") != [service]:
+                continue
+            evidence = db.execute("""SELECT 1 FROM hq_work_records w
+                JOIN hq_work_cost_estimates e ON e.work_id=w.id
+                WHERE w.id=? AND w.kind='job' AND w.status='completed'
+                AND e.service_snapshot=? AND e.is_archived=0""",
+                (link["work_id"], service)).fetchone()
+            if evidence:
+                candidates += 1
+        return candidates

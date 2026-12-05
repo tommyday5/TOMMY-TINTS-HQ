@@ -56,5 +56,6 @@ class BodyworkQuoteTests(unittest.TestCase):
                     "app.read_job_comparison_source", return_value=({"J1": job("J1", "4.12")}, {"J1": 1})):
                 ref = c.get("/api/quote/bodywork-reference", query_string={"service": SERVICE})
                 self.assertEqual(ref.status_code, 200)
-                self.assertEqual(ref.json, dict(sample_count=1, median_hours=None, upper_hours=None))
+                self.assertEqual(ref.json, dict(sample_count=1, median_hours=None, upper_hours=None,
+                    source="worksheet_service_only", native_linked_review_candidates=0))
                 self.assertIn("no-store", ref.headers["Cache-Control"])

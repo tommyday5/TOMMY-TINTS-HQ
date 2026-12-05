@@ -54,7 +54,7 @@ from hq_customer_portal import customer_portal
 from hq_customer_profile_requests import profile_requests
 from hq_appointment_requests import availability_requests
 from hq_job_directory import job_directory_return_url
-from hq_sheet_job_bridge import compare_sheet_job, enrich_sheet_jobs, sheet_comparison_candidate
+from hq_sheet_job_bridge import compare_sheet_job, enrich_sheet_jobs, sheet_comparison_candidate, bodywork_link_review
 from hq_sheets_live import read_job_comparison_source
 from hq_work_cost_overview import cost_overview_snapshot
 from hq_native_work import native_work
@@ -972,7 +972,14 @@ def quote_bodywork_reference():
         return jsonify(error="Reconnect Google Sheets to compare previous jobs"), 401
     try:
         jobs, counts = read_job_comparison_source(entry[0])
-        result = jsonify(actual_hour_reference(jobs, counts, service))
+        reference = actual_hour_reference(jobs, counts, service)
+        try:
+            candidates = bodywork_link_review(jobs, counts, service)
+        except (sqlite3.Error, ValueError, KeyError, TypeError):
+            # A local evidence problem must not disable the worksheet fallback.
+            candidates = None
+        result = jsonify(**reference, source="worksheet_service_only",
+                         native_linked_review_candidates=candidates)
         result.headers["Cache-Control"] = "private, no-store"
         return result
     except (ValueError, requests.RequestException):
