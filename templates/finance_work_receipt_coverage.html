@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Linked work receipt evidence · Tommy Tints HQ</title><link rel="stylesheet" href="/static/finance-command.css"></head>
+<body><main><header><img src="/static/company-logo-header.webp" alt="Tommy Tints"><a href="/hq/finance/receivables">Back to invoices</a></header>
+<h1>Linked work receipt evidence</h1>
+<p>Only invoices explicitly linked to the exact native HQ work ID are shown. No matching by customer name, vehicle or amount. This view does not establish total job debt, bank settlement or payment status.</p>
+<form method="get"><label>Exact HQ work ID<input name="work" value="{{ work_id }}" maxlength="32" pattern="[0-9a-f]{32}" required autocomplete="off"></label><button>Find linked invoices</button></form>
+{% if report %}
+<p>Native {{ report.kind }} · {{ report.work_id }}</p>
+{% if report.unavailable %}<p role="alert">Inconsistent or oversized work evidence — coverage withheld.</p>
+{% else %}
+{% for i in report.invoices %}
+<article><h2>{{ i.invoice_ref }}</h2><p>Invoice ID {{ i.id }} · {{ i.status }}{% if i.archived %} · Archived{% endif %}</p>
+<p>Face amount: {% if i.amount_pence is not none %}£{{ '%.2f'|format(i.amount_pence/100) }}{% else %}Unknown{% endif %}</p>
+{% if i.unavailable %}<p role="alert">Inconsistent or oversized invoice evidence — coverage withheld.</p>
+{% elif i.reported is none %}<p>Coverage withheld for non-issued or archived invoices.</p>
+{% else %}<p>Active owner-reported allocations: £{{ '%.2f'|format(i.reported/100) }} ({{ i.count }} records)</p>
+<p>Invoice less owner-reported allocations: £{{ '%.2f'|format((i.amount_pence-i.reported)/100) }} — not verified debt.</p>
+<p>Eligible point-in-time Square receipts: {% if i.confirmed is not none %}£{{ '%.2f'|format(i.confirmed/100) }}{% else %}Unknown{% endif %}</p>
+<p>Invoice less eligible Square receipts: {% if i.remainder is not none %}£{{ '%.2f'|format(i.remainder/100) }}{% else %}Unknown{% endif %}</p>
+<p>{{ i.pending }} active allocations without eligible Square receipt evidence.</p>{% endif %}
+</article>
+{% else %}<p>No explicitly linked invoices recorded. Customer balance remains unknown.</p>{% endfor %}
+<p>Invoices are not added together because their billable scope may overlap. Reported allocations do not establish verified payments; other methods, refunds and later provider changes may affect balances. Processing fees and bank settlements remain separate.</p>
+{% endif %}
+{% elif work_id %}<p>No exact native HQ work record found.</p>{% endif %}
+<p><a href="/hq/finance/provider-confirmed-receipts">Private provider receipt register</a></p>
+</main></body></html>
