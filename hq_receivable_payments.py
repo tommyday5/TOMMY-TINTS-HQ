@@ -112,9 +112,13 @@ def save(data):
         existing = db.execute("SELECT * FROM hq_receivable_allocations WHERE id=?", (fields["id"],)).fetchone()
         if (existing and existing["revision"] != fields["revision"]) or (not existing and fields["revision"] != 0):
             raise StaleAllocation("Allocation changed elsewhere; reload before editing")
-        invoice = db.execute("SELECT amount_pence,status FROM hq_receivables WHERE id=?", (fields["invoice_id"],)).fetchone()
+        invoice = db.execute("SELECT amount_pence,status,archived FROM hq_receivables WHERE id=?", (fields["invoice_id"],)).fetchone()
         if not invoice:
             raise ValueError("Choose an existing HQ invoice")
+        # The UI omits archived invoices; enforce the same rule inside the write transaction.
+        # Existing allocation corrections and idempotent retries remain available.
+        if not existing and invoice["archived"]:
+            raise ValueError("Restore the archived invoice before recording another payment allocation")
         if not existing and invoice["status"] not in ("issued", "disputed"):
             raise ValueError("Issue the invoice before recording a payment")
         if existing:
