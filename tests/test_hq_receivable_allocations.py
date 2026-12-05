@@ -538,6 +538,39 @@ class AllocationTests(unittest.TestCase):
                                    (original_manifest, payload["id"]))
             self.assertIn(b"Provider fee evidence recorded at review time", again.get(url).data)
 
+            provider.reset_mock()
+            # Malformed JSON and valid JSON with invalid shapes must not break
+            # private register navigation, leak raw content or enable fee review.
+            for table, column, message in (
+                    ("hq_square_receipt_recognition", "snapshot", b"Malformed retained receipt evidence"),
+                    ("hq_square_fee_reviews", "snapshot", b"Malformed retained fee evidence"),
+                    ("hq_square_invoice_observations", "provider_snapshot", b"Review required")):
+                with connect() as db:
+                    saved = db.execute(
+                        f"SELECT {column} FROM {table} WHERE allocation_id=?",
+                        (payload["id"],)).fetchone()[0]
+                for broken in ('private-invalid-json', 'null', '[]', '{"invoice_ref":"bad","amount_pence":true}'):
+                    with connect() as db:
+                        db.execute(f"UPDATE {table} SET {column}=? WHERE allocation_id=?",
+                                   (broken, payload["id"]))
+                    try:
+                        for target in (url, url+"?allocation="+payload["id"]):
+                            page = again.get(target)
+                            self.assertEqual(page.status_code, 200, page.get_data(as_text=True))
+                            self.assertIn(message, page.data)
+                            self.assertNotIn(b"private-invalid-json", page.data)
+                            self.assertNotIn(b"Provider fee evidence recorded at review time", page.data)
+                            self.assertEqual(page.headers["Cache-Control"], "no-store")
+                        if table != "hq_square_fee_reviews":
+                            self.assertEqual(again.post(url, data=f).status_code, 409)
+                        get.assert_not_called()
+                        provider.assert_not_called()
+                    finally:
+                        with connect() as db:
+                            db.execute(f"UPDATE {table} SET {column}=? WHERE allocation_id=?",
+                                       (saved, payload["id"]))
+            self.assertIn(b"Provider fee evidence recorded at review time", again.get(url).data)
+
             month_url = "/hq/finance/provider-receipt-month"
             self.assertEqual(app.test_client().get(month_url).status_code, 302)
             report = again.get(month_url+"?month=2026-10")

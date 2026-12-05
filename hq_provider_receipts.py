@@ -41,6 +41,15 @@ def latest(db, allocation):
 
 
 def context(db, allocation):
+    # Only retained local evidence is read here. A malformed record must not
+    # become an approval or expose its raw contents in an owner-facing error.
+    try:
+        return _context(db, allocation)
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+        raise EvidenceConflict("Malformed retained payment evidence; review required.") from None
+
+
+def _context(db, allocation):
     row = load_allocation(db, allocation)
     original = observation(db, allocation)
     if (not original or row["status"] != "reported" or row["method"] != "card_reported"
@@ -78,6 +87,36 @@ def scope_matches(ctx):
     return configured() and digest(os.environ["HQ_SQUARE_LOCATION_ID"]) == ctx["scope"]
 
 
+def _display_snapshot(raw, *, fee=False):
+    """Decode only displayable evidence; never substitute zero for missing money."""
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data.get("invoice_ref"), str):
+            return None
+        if fee:
+            if not isinstance(data.get("payment_id"), str):
+                return None
+            for key in ("gross_pence", "fee_pence", "remainder_pence"):
+                if type(data.get(key)) is not int or data[key] < 0:
+                    return None
+            if data["gross_pence"] != data["fee_pence"] + data["remainder_pence"]:
+                return None
+            lines = data.get("fees")
+            if not isinstance(lines, list) or not lines or any(
+                    not isinstance(line, dict)
+                    or not isinstance(line.get("type"), str)
+                    or not isinstance(line.get("effective_at"), str)
+                    or type(line.get("amount_pence")) is not int for line in lines):
+                return None
+            if sum(line["amount_pence"] for line in lines) != data["fee_pence"]:
+                return None
+        elif type(data.get("amount_pence")) is not int or data["amount_pence"] <= 0:
+            return None
+        return data
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def recognition_matches(ctx, receipt):
     """Validate the retained classification, not just its current context."""
     if not receipt or receipt["state"] != "recognised":
@@ -86,7 +125,7 @@ def recognition_matches(ctx, receipt):
     return (receipt["allocation_id"] == ctx["allocation_id"]
             and receipt["payment_id"] == ctx["payment_id"]
             and receipt["context_digest"] == fingerprint
-            and json.loads(receipt["snapshot"]) == ctx
+            and _display_snapshot(receipt["snapshot"]) == ctx
             and type(receipt["revision"]) is int and receipt["revision"] > 0
             and receipt["manifest"] == digest(
                 ["square-receipt-recognition-v1", fingerprint, receipt["revision"]]))
@@ -151,9 +190,9 @@ def listing(db, allocation=None):
     result = []
     for raw in rows:
         item = dict(raw)
-        item["details"] = json.loads(item["snapshot"])
+        item["details"] = _display_snapshot(item["snapshot"])
         item["eligible"] = False
-        if item["state"] == "recognised":
+        if item["state"] == "recognised" and item["details"] is not None:
             try:
                 ctx = context(db, item["allocation_id"])
                 item["eligible"] = scope_matches(ctx) and recognition_matches(ctx, item)
@@ -250,9 +289,9 @@ def fee_listing(db, allocation=None):
     result = []
     for raw in rows:
         item = dict(raw)
-        item["details"] = json.loads(item["snapshot"])
+        item["details"] = _display_snapshot(item["snapshot"], fee=True)
         item["eligible"] = False
-        if item["state"] == "recorded":
+        if item["state"] == "recorded" and item["details"] is not None:
             try:
                 ctx, recognition = fee_context(db, item["allocation_id"])
                 data = item["details"]
@@ -453,7 +492,7 @@ def register(bp):
                     FROM hq_square_fee_reviews WHERE (? IS NULL OR allocation_id=?)
                     ORDER BY created_at DESC,allocation_id LIMIT 200""", (selected, selected))]
                 for event in fee_history:
-                    event["details"] = json.loads(event.pop("snapshot"))
+                    event["details"] = _display_snapshot(event.pop("snapshot"), fee=True)
                 candidates = [dict(r) for r in db.execute("""SELECT o.allocation_id,r.invoice_ref
                     FROM hq_square_invoice_observations o JOIN hq_receivables r ON r.id=o.invoice_id
                     WHERE (? IS NULL OR o.allocation_id=?)
