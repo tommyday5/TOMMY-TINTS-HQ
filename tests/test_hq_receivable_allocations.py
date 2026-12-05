@@ -512,6 +512,32 @@ class AllocationTests(unittest.TestCase):
             self.assertIn("£4.00".encode(), page.data)
             get.assert_not_called()
 
+            # Retained classifications must match their exact approved manifests.
+            # Alter only the isolated synthetic database, then restore the fixture.
+            for table, expected in (
+                    ("hq_square_receipt_recognition", b"Review required"),
+                    ("hq_square_fee_reviews", b"Fee review required")):
+                with connect() as db:
+                    original_manifest = db.execute(
+                        f"SELECT manifest FROM {table} WHERE allocation_id=?",
+                        (payload["id"],)).fetchone()[0]
+                    db.execute(f"UPDATE {table} SET manifest=? WHERE allocation_id=?",
+                               ("0"*64, payload["id"]))
+                try:
+                    changed = again.get(url+"?allocation="+payload["id"])
+                    self.assertEqual(changed.status_code, 200)
+                    self.assertIn(expected, changed.data)
+                    self.assertNotIn(b"Provider fee evidence recorded at review time", changed.data)
+                    if table == "hq_square_receipt_recognition":
+                        self.assertNotIn(b"Provider-confirmed at recorded time", changed.data)
+                        self.assertEqual(again.post(url, data=f).status_code, 409)
+                    get.assert_not_called()
+                finally:
+                    with connect() as db:
+                        db.execute(f"UPDATE {table} SET manifest=? WHERE allocation_id=?",
+                                   (original_manifest, payload["id"]))
+            self.assertIn(b"Provider fee evidence recorded at review time", again.get(url).data)
+
             month_url = "/hq/finance/provider-receipt-month"
             self.assertEqual(app.test_client().get(month_url).status_code, 302)
             report = again.get(month_url+"?month=2026-10")
