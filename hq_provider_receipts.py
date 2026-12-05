@@ -78,6 +78,20 @@ def scope_matches(ctx):
     return configured() and digest(os.environ["HQ_SQUARE_LOCATION_ID"]) == ctx["scope"]
 
 
+def recognition_matches(ctx, receipt):
+    """Validate the retained classification, not just its current context."""
+    if not receipt or receipt["state"] != "recognised":
+        return False
+    fingerprint = digest(ctx)
+    return (receipt["allocation_id"] == ctx["allocation_id"]
+            and receipt["payment_id"] == ctx["payment_id"]
+            and receipt["context_digest"] == fingerprint
+            and json.loads(receipt["snapshot"]) == ctx
+            and type(receipt["revision"]) is int and receipt["revision"] > 0
+            and receipt["manifest"] == digest(
+                ["square-receipt-recognition-v1", fingerprint, receipt["revision"]]))
+
+
 def review(allocation, manifest=None, owner=None):
     with closing(connect()) as db, db:
         tables(db)
@@ -142,7 +156,7 @@ def listing(db, allocation=None):
         if item["state"] == "recognised":
             try:
                 ctx = context(db, item["allocation_id"])
-                item["eligible"] = scope_matches(ctx) and digest(ctx) == item["context_digest"]
+                item["eligible"] = scope_matches(ctx) and recognition_matches(ctx, item)
             except ValueError:
                 pass
         result.append(item)
@@ -170,8 +184,7 @@ def latest_fee(db, allocation):
 def fee_context(db, allocation):
     ctx = context(db, allocation)
     receipt = latest(db, allocation)
-    if (not receipt or receipt["state"] != "recognised"
-            or not scope_matches(ctx) or digest(ctx) != receipt["context_digest"]):
+    if not scope_matches(ctx) or not recognition_matches(ctx, receipt):
         raise EvidenceConflict("An unchanged provider-confirmed receipt is required before fee review.")
     return ctx, receipt["manifest"]
 
@@ -241,8 +254,18 @@ def fee_listing(db, allocation=None):
         item["eligible"] = False
         if item["state"] == "recorded":
             try:
-                _, recognition = fee_context(db, item["allocation_id"])
-                item["eligible"] = recognition == item["recognition_manifest"]
+                ctx, recognition = fee_context(db, item["allocation_id"])
+                data = item["details"]
+                amount = data.get("fee_pence")
+                item["eligible"] = (
+                    recognition == item["recognition_manifest"]
+                    and data.get("allocation_id") == ctx["allocation_id"]
+                    and data.get("payment_id") == ctx["payment_id"]
+                    and data.get("gross_pence") == ctx["amount_pence"]
+                    and data.get("provider_evidence") == ctx["evidence"]
+                    and type(amount) is int and 0 <= amount <= ctx["amount_pence"]
+                    and item["manifest"] == digest(
+                        ["square-processing-fee-v1", recognition, item["revision"], data]))
             except ValueError:
                 pass
         result.append(item)
