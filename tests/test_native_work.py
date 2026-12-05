@@ -140,6 +140,54 @@ class NativeWorkTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivables").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 0)
 
+    def test_job_receipt_coverage_separates_reported_payment_methods(self):
+        from hq_receivables import save as save_invoice
+        from hq_receivable_payments import save as save_allocation
+        self.login()
+        with app.app_context():
+            job = native_work_record(create_native_work(dict(self.payload, kind="job")))
+        invoice = uuid.uuid4().hex
+        with patch("hq_receivables.storage_ready", return_value=True):
+            save_invoice(dict(id=invoice, operation_id=uuid.uuid4().hex,
+                customer_id=job["customer_id"], work_id=job["id"], revision=0,
+                invoice_ref="SYN-SPLIT-METHODS", issue_date="2026-12-01", due_date="2026-12-10",
+                amount_pence=35000, status="issued", memo="", archived=False))
+        def allocation(method, amount):
+            return dict(id=uuid.uuid4().hex, invoice_id=invoice, operation_id=uuid.uuid4().hex,
+                        revision=0, amount_pence=amount, received_on="2026-12-02",
+                        method=method, evidence_ref="", memo="", status="reported")
+        rows = [allocation("bank_reported", 12000), allocation("card_reported", 10000),
+                allocation("cash_reported", 5000), allocation("cash_reported", 2000),
+                allocation("other_reported", 1000)]
+        with patch("hq_receivable_payments.storage_ready", return_value=True):
+            for row in rows:
+                self.assertEqual(save_allocation(row), 1)
+            self.assertEqual(save_allocation(dict(rows[3], revision=1,
+                operation_id=uuid.uuid4().hex, status="reversed")), 2)
+        target = "/hq/finance/work-receipt-coverage?work=" + job["id"]
+        exact = "/hq/finance/provider-confirmed-receipts?allocation=" + rows[0]["id"]
+        with patch("hq_provider_receipts.storage_ready", return_value=True), \
+                patch("requests.get") as provider_get, patch("requests.post") as provider_post:
+            for url in (target, exact):
+                self.assertEqual(app.test_client().get(url).status_code, 302)
+                page = self.client.get(url)
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.headers["Cache-Control"], "no-store")
+                for expected in ("Bank transfer: £120.00 (1 active records)",
+                                 "Card: £100.00 (1 active records)",
+                                 "Cash: £50.00 (1 active records)",
+                                 "Other: £10.00 (1 active records)",
+                                 "Active owner-reported allocations: £280.00",
+                                 "Eligible point-in-time Square receipts: Unknown"):
+                    self.assertIn(expected, page.get_data(as_text=True))
+            self.assertIn("Invoice less owner-reported allocations: £70.00",
+                          self.client.get(target).get_data(as_text=True))
+            provider_get.assert_not_called()
+            provider_post.assert_not_called()
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocation_events").fetchone()[0], 6)
+
     def test_job_vehicle_prefill_requires_exact_customer_and_internal_return(self):
         self.login()
         with app.app_context():
