@@ -7,6 +7,9 @@
 {% if coverage.unavailable %}<p role="alert">Inconsistent or oversized allocation evidence — totals withheld.</p>
 {% elif coverage.reported is none %}<p>Coverage withheld for non-issued or archived invoices.</p>
 {% else %}<p>Active owner-reported allocations: £{{ '%.2f'|format(coverage.reported/100) }} ({{ coverage.count }} records). {{ coverage.pending }} active allocations without eligible Square receipt evidence.</p>
+<p>Reported payment methods (not independently verified):</p>
+<ul>{% for method, label in [('bank_reported', 'Bank transfer'), ('card_reported', 'Card'), ('cash_reported', 'Cash'), ('other_reported', 'Other')] %}<li>{{ label }}: £{{ '%.2f'|format(coverage.reported_methods[method].amount_pence/100) }} ({{ coverage.reported_methods[method].count }} active records)</li>{% endfor %}</ul>
+<p>Zero means no active reported allocations for that method, not proof no payments occurred. These amounts are included in the reported total above, not additional receipts.</p>
 <p>Eligible point-in-time Square receipts: {% if coverage.confirmed is not none %}£{{ '%.2f'|format(coverage.confirmed/100) }}{% else %}Unknown — no eligible receipt evidence{% endif %}.</p>
 <p>Invoice less eligible Square receipts: {% if coverage.remainder is not none %}£{{ '%.2f'|format(coverage.remainder/100) }}{% else %}Unknown{% endif %}.</p>
 <p>This difference is not a verified customer balance: other payment methods, refunds or later changes may affect it. Fees and bank settlements are separate and do not reduce gross customer receipt evidence.</p>{% endif %}
