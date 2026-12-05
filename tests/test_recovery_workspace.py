@@ -40,6 +40,29 @@ class RecoveryWorkspaceTests(unittest.TestCase):
             sess.update(hq_sid=issue_session(db, "synthetic-owner"),
                         google_sub="synthetic-owner", csrf="recovery-csrf")
 
+    def test_recovery_coverage_is_private_and_does_not_claim_live_inventory(self):
+        anonymous = self.client.get(self.url)
+        self.assertEqual(anonymous.status_code, 302)
+        self.assertNotIn(b"Separate stores excluded", anonymous.data)
+        self.login()
+        with patch.dict(app.extensions, {"hq_sheets_connection":
+                lambda: self.fail("Coverage must not call Sheets")}):
+            page = self.client.get(self.url)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        for label in (
+            b"source-code coverage checklist",
+            b"Separate stores excluded from this archive",
+            b"Assistant conversation history and assistant tasks",
+            b"Legacy job material logs and revision history",
+            b"Original email attachments",
+            b"live inventory is not verified",
+            b"Synthetic sign-in, passkey and Google grant tests are not real-device",
+            b"A same-volume snapshot is not independent recovery",
+        ):
+            self.assertIn(label, page.data)
+        self.assertEqual(list_snapshots(), [])
+
     def test_owner_can_save_reload_and_export_without_any_staged_job(self):
         form = dict(csrf="recovery-csrf", action="private_backup",
                     operation_id="a"*32, confirm_backup="yes")
