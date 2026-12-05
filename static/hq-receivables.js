@@ -31,6 +31,11 @@ async function load(){
       (r.work_id?' · HQ work '+r.work_id.slice(0,8):' · no linked job')),
     node('small','Owner-entered · receipts unverified · outstanding balance unknown'));
   const button=node('button','Edit / archive');button.type='button';button.onclick=()=>edit(r);card.append(button);
+  if(r.work_id&&/^[0-9a-f]{32}$/.test(r.work_id)){
+   const link=node('a','Review linked work receipt evidence');
+   link.href='/hq/finance/work-receipt-coverage?work='+encodeURIComponent(r.work_id);
+   card.append(link);
+  }
   records.append(card);
  }
  if(!state.receivables.length)records.append(node('p','No receivables recorded in HQ yet.'));

@@ -318,8 +318,10 @@ def invoice_receipt_coverage(db, allocation):
         i.archived, i.work_id FROM hq_receivables i
         JOIN hq_receivable_allocations a ON a.invoice_id=i.id WHERE a.id=?""",
         (allocation,)).fetchone()
-    if invoice is None:
-        return None
+    return _invoice_receipt_coverage(db, invoice) if invoice is not None else None
+
+
+def _invoice_receipt_coverage(db, invoice):
     result = dict(invoice)
     result.update(reported=None, confirmed=None, remainder=None, pending=None,
                   count=None, unavailable=False)
@@ -363,6 +365,32 @@ def invoice_receipt_coverage(db, allocation):
     result.update(reported=reported, count=len(rows), pending=len(rows)-len(seen),
                   confirmed=confirmed if seen else None,
                   remainder=invoice["amount_pence"]-confirmed if seen else None)
+    return result
+
+
+def work_receipt_coverage(db, work_id):
+    """Read only exact native work links; do not sum potentially overlapping invoices."""
+    work = db.execute("SELECT id, customer_id, kind FROM hq_work_records WHERE id=?",
+                      (work_id,)).fetchone()
+    if work is None:
+        return None
+    result = dict(work_id=work["id"], kind=work["kind"], invoices=[], unavailable=False)
+    invoices = db.execute("""SELECT id, invoice_ref, amount_pence, status, archived, work_id, customer_id
+        FROM hq_receivables WHERE work_id=? ORDER BY issue_date,id LIMIT 51""",
+        (work_id,)).fetchall()
+    if len(invoices) > 50 or any(i["customer_id"] != work["customer_id"] for i in invoices):
+        result["unavailable"] = True
+        return result
+    allocations = db.execute("""SELECT a.id FROM hq_receivable_allocations a
+        JOIN hq_receivables i ON i.id=a.invoice_id
+        WHERE i.work_id=? AND a.status='reported' LIMIT 1001""", (work_id,)).fetchall()
+    if len(allocations) > 1000:
+        result["unavailable"] = True
+        return result
+    for invoice in invoices:
+        item = _invoice_receipt_coverage(db, invoice)
+        item.pop("customer_id", None)
+        result["invoices"].append(item)
     return result
 
 
@@ -461,6 +489,26 @@ def monthly_receipt_report(db, month):
                 unknown_fee_dates=unknown_fee_dates)
 
 def register(bp):
+
+    @bp.get("/hq/finance/work-receipt-coverage")
+    @required
+    def work_receipt_coverage_page():
+        if not storage_ready():
+            abort(503)
+        work_id = request.args.get("work", "")
+        if work_id and not HEX.fullmatch(work_id):
+            abort(400)
+        report = None
+        if work_id:
+            try:
+                with closing(connect()) as db, db:
+                    fee_tables(db)
+                    db.execute("BEGIN")
+                    report = work_receipt_coverage(db, work_id)
+            except (sqlite3.Error, OSError, RuntimeError):
+                abort(503)
+        return render_template("finance_work_receipt_coverage.html", work_id=work_id,
+            report=report), 200, {"Cache-Control": "no-store"}
 
     @bp.route("/hq/finance/provider-receipt-month", methods=["GET"])
     @required

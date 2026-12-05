@@ -489,6 +489,57 @@ class AllocationTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 3)
             self.assertEqual(db.execute("SELECT SUM(amount_pence) FROM hq_receivable_allocations").fetchone()[0], 35000)
 
+    def test_exact_work_receipt_coverage_includes_unallocated_and_excludes_other_work(self):
+        self.login()
+        url = "/hq/finance/work-receipt-coverage"
+        work, other, vehicle = (uuid.uuid4().hex for _ in range(3))
+        with connect() as db:
+            db.execute("INSERT INTO hq_vehicles VALUES(?,?,?,?,?,?,?)",
+                (vehicle, self.customer, "Synthetic", "Car", "", "", "2026-11-22"))
+            for wid in (work, other):
+                db.execute("""INSERT INTO hq_work_records
+                    (id,source_request_id,customer_id,vehicle_id,kind,service,notes,
+                    preferred_date,preferred_time,status,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (wid, uuid.uuid4().hex, self.customer, vehicle, "job", "Synthetic repair",
+                     "", "", "", "draft", "2026-11-22"))
+        self.assertEqual(save_invoice(dict(self.invoice, work_id=work, revision=1,
+            operation_id=uuid.uuid4().hex)), 2)
+        for ref, wid, status in (("LINKED-EMPTY", work, "issued"),
+                                 ("LINKED-DRAFT", work, "draft"),
+                                 ("OTHER-WORK", other, "issued"),
+                                 ("NO-WORK", None, "issued")):
+            self.assertEqual(save_invoice(dict(self.invoice, id=uuid.uuid4().hex,
+                operation_id=uuid.uuid4().hex, work_id=wid, invoice_ref=ref,
+                status=status, amount_pence=10000)), 1)
+        self.assertEqual(self.post(self.payload(amount_pence=15000)).status_code, 200)
+        focused = url + "?work=" + work
+        self.assertEqual(app.test_client().get(focused).status_code, 302)
+        with patch("hq_provider_receipts.storage_ready", return_value=True), \
+                patch("requests.get") as provider_get, patch("requests.post") as provider_post:
+            page = self.client.get(focused)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers["Cache-Control"], "no-store")
+            for phrase in ("TEST-ALLOCATION-001", "LINKED-EMPTY", "LINKED-DRAFT",
+                           "Active owner-reported allocations: £150.00 (1 records)",
+                           "Invoice less owner-reported allocations: £200.00",
+                           "Active owner-reported allocations: £0.00 (0 records)",
+                           "Coverage withheld for non-issued or archived invoices",
+                           "Eligible point-in-time Square receipts: Unknown",
+                           "Invoices are not added together"):
+                self.assertIn(phrase.encode(), page.data)
+            self.assertNotIn(b"OTHER-WORK", page.data)
+            self.assertNotIn(b"NO-WORK", page.data)
+            self.assertIn(b"No exact native HQ work record found",
+                self.client.get(url + "?work=" + uuid.uuid4().hex).data)
+            self.assertEqual(self.client.get(url + "?work=invalid").status_code, 400)
+            self.assertEqual(self.client.post(focused).status_code, 405)
+            provider_get.assert_not_called()
+            provider_post.assert_not_called()
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivables").fetchone()[0], 5)
+
     def test_provider_processing_fee_review_exact_signed_and_reversible(self):
         import re
         url = "/hq/finance/provider-confirmed-receipts"
