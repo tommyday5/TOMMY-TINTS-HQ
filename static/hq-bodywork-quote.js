@@ -50,7 +50,7 @@
           warnings.push('Quick Quote is using less time than your stage estimate.');
         }
         if (guide != null && result.total < guide) {
-          warnings.push('Your stage estimate is lower than the recorded median. Check whether the jobs are comparable.');
+          warnings.push('Your stage estimate is lower than the worksheet service-only median. Check repair and blending scope before comparing.');
         }
         get('bqEstimate').textContent = 'Reviewed stage total: ' + result.total.toFixed(2) + ' hours. ' + warnings.join(' ');
         get('bqCustomerScope').value = result.customerScope;
@@ -92,7 +92,14 @@
         get('bqReference').textContent = data.median_hours == null
           ? data.sample_count + ' matching job(s) with recorded time. No benchmark shown with fewer than 3 jobs.'
           : data.sample_count + ' matching jobs: ' + data.median_hours + 'h median, up to ' + data.upper_hours
-            + 'h (rounded up to 15 minutes). Check scope before using these as a guide.';
+            + 'h historical maximum (rounded up to 15 minutes). Check scope before using these as a guide.';
+        get('bqReference').textContent += ' Source: Jobs worksheet, exact single service only; repair and blending scope not verified. Native timer hours are not combined.';
+        if (Number.isInteger(data.native_linked_review_candidates)) {
+          get('bqReference').textContent += ' ' + data.native_linked_review_candidates
+            + ' completed HQ job(s) with a verified worksheet link and matching saved Cost Library label for further review; not additional samples.';
+        } else {
+          get('bqReference').textContent += ' Native link review unavailable.';
+        }
         render();
       } catch (error) {
         if (revision === latest) get('bqReference').textContent = error.message;
