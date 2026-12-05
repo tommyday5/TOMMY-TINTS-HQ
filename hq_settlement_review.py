@@ -63,22 +63,31 @@ def payment_member(db, allocation_id, entry):
     if not original or row["status"] != "reported" or row["method"] != "card_reported" or row["invoice_status"] != "issued" or row["invoice_archived"]:
         raise ValueError("An active issued invoice with retained Square payment evidence is required.")
     if (row["revision"] != original["allocation_revision"] or
-            row["invoice_revision"] != original["invoice_revision"]):
+            row["invoice_revision"] != original["invoice_revision"] or
+            row["invoice_id"] != original["invoice_id"] or
+            row["evidence_ref"] != original["payment_id"]):
         raise ValueError("Invoice or allocation changed after the original observation.")
     checks = recheck_history(db, original["payment_id"])
     latest = checks[0] if checks else None
     evidence = latest["evidence"] if latest else json.loads(original["provider_snapshot"])
+    if latest and (latest["allocation_revision"] != row["revision"] or
+            latest["invoice_revision"] != row["invoice_revision"] or
+            digest(evidence) != latest["evidence_digest"]):
+        raise ValueError("Retained Square recheck does not match the current allocation or evidence.")
     gross = row["amount_pence"]
-    if (evidence["id"] != original["payment_id"] or evidence["currency"] != "GBP" or
+    if (type(gross) is not int or gross <= 0 or
+            evidence["id"] != original["payment_id"] or evidence["currency"] != "GBP" or
             evidence["status"] != "COMPLETED" or type(evidence["refunded_minor"]) is not int or
-            evidence["refunded_minor"] != 0 or evidence["total_minor"] != gross):
+            evidence["refunded_minor"] != 0 or type(evidence["total_minor"]) is not int or
+            evidence["total_minor"] != gross):
         raise ValueError("Only an unchanged completed GBP payment with explicit zero refunds is supported.")
     if entry["day"] < datetime.fromisoformat(evidence["created_at"]).date().isoformat():
         raise ValueError("Deposit predates the payment observation.")
     return dict(allocation_id=allocation_id, invoice_ref=row["invoice_ref"],
                 allocation_revision=row["revision"], invoice_revision=row["invoice_revision"],
                 payment_id=original["payment_id"], observation_manifest=original["manifest"],
-                recheck_id=latest["id"] if latest else None, gross=gross)
+                recheck_id=latest["id"] if latest else None,
+                evidence_digest=digest(evidence), gross=gross)
 
 def check_source(db, entry, allocations):
     from hq_creditor_transaction_matches import require_no_match
