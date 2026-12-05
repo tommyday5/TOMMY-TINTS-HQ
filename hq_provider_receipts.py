@@ -370,11 +370,12 @@ def _invoice_receipt_coverage(db, invoice):
 
 def work_receipt_coverage(db, work_id):
     """Read only exact native work links; do not sum potentially overlapping invoices."""
-    work = db.execute("SELECT id, customer_id, kind FROM hq_work_records WHERE id=?",
+    work = db.execute("SELECT id, customer_id, kind, source_request_id FROM hq_work_records WHERE id=?",
                       (work_id,)).fetchone()
     if work is None:
         return None
-    result = dict(work_id=work["id"], kind=work["kind"], invoices=[], unavailable=False)
+    result = dict(work_id=work["id"], kind=work["kind"], invoices=[], unavailable=False,
+                  native_job=(work["kind"] == "job" and work["source_request_id"] == "HQ-" + work["id"]))
     invoices = db.execute("""SELECT id, invoice_ref, amount_pence, status, archived, work_id, customer_id
         FROM hq_receivables WHERE work_id=? ORDER BY issue_date,id LIMIT 51""",
         (work_id,)).fetchall()
