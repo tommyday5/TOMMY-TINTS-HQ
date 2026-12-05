@@ -100,14 +100,18 @@ class NativeWorkTests(unittest.TestCase):
         self.login()
         with app.app_context():
             job = native_work_record(create_native_work(dict(self.payload, kind="job")))
-            other = native_work_record(create_native_work(dict(self.payload,
+            other = native_work_record(create_native_work(dict(
                 operation_id=uuid.uuid4().hex, kind="job",
-                customer_id=job["customer_id"], vehicle_id=job["vehicle_id"])))
-        for record, ref in ((job, "SYN-JOB-INVOICE"), (other, "SYN-OTHER-INVOICE")):
-            save_invoice(dict(id=uuid.uuid4().hex, operation_id=uuid.uuid4().hex,
-                customer_id=record["customer_id"], work_id=record["id"], revision=0,
-                invoice_ref=ref, issue_date="2026-12-01", due_date="2026-12-10",
-                amount_pence=35000, status="issued", memo="", archived=False))
+                customer_id=job["customer_id"], vehicle_id=job["vehicle_id"],
+                customer_tier="retail", service="Bodywork & Paint",
+                notes="Separate synthetic work on the same vehicle")))
+        # Follow the finance suite's isolated persistent-storage fixture.
+        with patch("hq_receivables.storage_ready", return_value=True):
+            for record, ref in ((job, "SYN-JOB-INVOICE"), (other, "SYN-OTHER-INVOICE")):
+                self.assertEqual(save_invoice(dict(id=uuid.uuid4().hex, operation_id=uuid.uuid4().hex,
+                    customer_id=record["customer_id"], work_id=record["id"], revision=0,
+                    invoice_ref=ref, issue_date="2026-12-01", due_date="2026-12-10",
+                    amount_pence=35000, status="issued", memo="", archived=False)), 1)
         work = job["id"]
         edit = "/hq/work/" + work + "/edit"
         costs = "/hq/work/" + work + "/costs"
