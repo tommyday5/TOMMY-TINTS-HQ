@@ -40,7 +40,51 @@ def latest(db, allocation):
     return dict(row) if row else None
 
 
+def retained_snapshot(raw):
+    """Decode retained evidence without exposing malformed raw content."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise EvidenceConflict("Malformed retained evidence; review required.") from None
+    if not isinstance(data, dict):
+        raise EvidenceConflict("Malformed retained evidence; review required.")
+    return data
+
+
+def display_snapshot(raw, fee=False):
+    """Only expose structurally safe amounts to the private register template."""
+    def minor(value, signed=False):
+        return type(value) is int and (-2**63 if signed else 0) <= value < 2**63
+
+    try:
+        data = retained_snapshot(raw)
+        if not isinstance(data.get("invoice_ref"), str):
+            return None
+        if not fee:
+            return data if minor(data.get("amount_pence")) else None
+        if (not isinstance(data.get("payment_id"), str)
+                or not all(minor(data.get(k)) for k in
+                           ("fee_pence", "gross_pence", "remainder_pence"))
+                or not isinstance(data.get("fees"), list)):
+            return None
+        for line in data["fees"]:
+            if (not isinstance(line, dict) or not isinstance(line.get("type"), str)
+                    or not isinstance(line.get("effective_at"), str)
+                    or not minor(line.get("amount_pence"), signed=True)):
+                return None
+        return data
+    except EvidenceConflict:
+        return None
+
+
 def context(db, allocation):
+    try:
+        return _context(db, allocation)
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        raise EvidenceConflict("Malformed retained provider evidence; review required.") from None
+
+
+def _context(db, allocation):
     row = load_allocation(db, allocation)
     original = observation(db, allocation)
     if (not original or row["status"] != "reported" or row["method"] != "card_reported"
@@ -56,7 +100,7 @@ def context(db, allocation):
         raise EvidenceConflict("Another allocation uses this payment reference.")
     history = recheck_history(db, original["payment_id"])
     event = history[0] if history else None
-    evidence = event["evidence"] if event else json.loads(original["provider_snapshot"])
+    evidence = event["evidence"] if event else retained_snapshot(original["provider_snapshot"])
     if event and (event["allocation_revision"] != row["revision"]
             or event["invoice_revision"] != row["invoice_revision"]
             or digest(evidence) != event["evidence_digest"]):
@@ -82,11 +126,14 @@ def recognition_matches(ctx, receipt):
     """Validate the retained classification, not just its current context."""
     if not receipt or receipt["state"] != "recognised":
         return False
+    saved = display_snapshot(receipt["snapshot"])
+    if saved is None:
+        return False
     fingerprint = digest(ctx)
     return (receipt["allocation_id"] == ctx["allocation_id"]
             and receipt["payment_id"] == ctx["payment_id"]
             and receipt["context_digest"] == fingerprint
-            and json.loads(receipt["snapshot"]) == ctx
+            and saved == ctx
             and type(receipt["revision"]) is int and receipt["revision"] > 0
             and receipt["manifest"] == digest(
                 ["square-receipt-recognition-v1", fingerprint, receipt["revision"]]))
@@ -151,9 +198,9 @@ def listing(db, allocation=None):
     result = []
     for raw in rows:
         item = dict(raw)
-        item["details"] = json.loads(item["snapshot"])
+        item["details"] = display_snapshot(item["snapshot"])
         item["eligible"] = False
-        if item["state"] == "recognised":
+        if item["state"] == "recognised" and item["details"] is not None:
             try:
                 ctx = context(db, item["allocation_id"])
                 item["eligible"] = scope_matches(ctx) and recognition_matches(ctx, item)
@@ -250,9 +297,9 @@ def fee_listing(db, allocation=None):
     result = []
     for raw in rows:
         item = dict(raw)
-        item["details"] = json.loads(item["snapshot"])
+        item["details"] = display_snapshot(item["snapshot"], fee=True)
         item["eligible"] = False
-        if item["state"] == "recorded":
+        if item["state"] == "recorded" and item["details"] is not None:
             try:
                 ctx, recognition = fee_context(db, item["allocation_id"])
                 data = item["details"]
@@ -293,7 +340,7 @@ def monthly_receipt_report(db, month):
     unknown_fee_dates = 0
     for raw in records:
         row = dict(raw)
-        snap = json.loads(row["snapshot"])
+        snap = retained_snapshot(row["snapshot"])
         created = datetime.fromisoformat(snap["evidence"]["created_at"])
         if created.tzinfo is None:
             raise ValueError("Stored payment date has no timezone; report withheld.")
@@ -324,7 +371,7 @@ def monthly_receipt_report(db, month):
         item.update(gross=ctx["amount_pence"], state="recognised")
         fee = latest_fee(db, row["allocation_id"])
         if fee and fee["state"] == "recorded" and fee["recognition_manifest"] == recognition:
-            data = json.loads(fee["snapshot"])
+            data = retained_snapshot(fee["snapshot"])
             amount = data.get("fee_pence")
             if (data.get("allocation_id") == row["allocation_id"]
                     and data.get("payment_id") == ctx["payment_id"]
@@ -381,7 +428,7 @@ def register(bp):
                 fee_tables(db)
                 db.execute("BEGIN")
                 report = monthly_receipt_report(db, month)
-        except (ValueError, KeyError, TypeError, OverflowError):
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             error, status = "Invalid month or inconsistent/oversized evidence. No partial totals shown.", 409
         except (sqlite3.Error, OSError, RuntimeError):
             error, status = "Persistent storage unavailable; no totals shown.", 503
@@ -453,7 +500,7 @@ def register(bp):
                     FROM hq_square_fee_reviews WHERE (? IS NULL OR allocation_id=?)
                     ORDER BY created_at DESC,allocation_id LIMIT 200""", (selected, selected))]
                 for event in fee_history:
-                    event["details"] = json.loads(event.pop("snapshot"))
+                    event["details"] = display_snapshot(event.pop("snapshot"), fee=True)
                 candidates = [dict(r) for r in db.execute("""SELECT o.allocation_id,r.invoice_ref
                     FROM hq_square_invoice_observations o JOIN hq_receivables r ON r.id=o.invoice_id
                     WHERE (? IS NULL OR o.allocation_id=?)
