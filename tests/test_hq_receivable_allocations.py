@@ -925,11 +925,39 @@ class AllocationTests(unittest.TestCase):
             source.assert_not_called()
             self.assertEqual(self.client.post(url, data=dict(form, csrf="bad")).status_code, 403)
             self.assertEqual(self.client.post(url, data=dict(form, fee="4")).status_code, 409)
+            # A retained recheck must be bound to this invoice/allocation revision
+            # and its exact evidence. Synthetic malformed storage must fail closed.
+            import json
+            from hq_square_invoice_evidence import digest
+            fresh = dict(evidence, updated_at="2026-11-22T10:02:00+00:00")
+            with connect() as db:
+                event_id = db.execute("""INSERT INTO hq_square_invoice_rechecks
+                    (payment_id,allocation_revision,invoice_revision,provider_snapshot,evidence_digest,observed_at)
+                    VALUES(?,?,?,?,?,?)""",
+                    (evidence["id"], 99, 1, json.dumps(fresh), digest(fresh), fresh["updated_at"])).lastrowid
+            self.assertEqual(self.client.post(url, data=form).status_code, 409)
+            with connect() as db:
+                db.execute("UPDATE hq_square_invoice_rechecks SET allocation_revision=1,evidence_digest=? WHERE id=?",
+                           ("0"*64, event_id))
+            self.assertEqual(self.client.post(url, data=form).status_code, 409)
+            with connect() as db:
+                db.execute("UPDATE hq_square_invoice_rechecks SET evidence_digest=? WHERE id=?",
+                           (digest(fresh), event_id))
             review = self.client.post(url, data=form)
             self.assertEqual(review.status_code, 200, review.get_data(as_text=True))
             self.assertIn("£195.00".encode(), review.data)
             manifest = re.search(rb'name="manifest" value="([0-9a-f]{64})"', review.data)[1].decode()
             approval = dict(form, action="save", confirm="yes", manifest=manifest)
+            # Even coherent but altered evidence must invalidate the earlier preview.
+            changed = dict(fresh, updated_at="2026-11-22T10:03:00+00:00")
+            with connect() as db:
+                db.execute("UPDATE hq_square_invoice_rechecks SET provider_snapshot=?,evidence_digest=? WHERE id=?",
+                           (json.dumps(changed), digest(changed), event_id))
+            self.assertEqual(self.client.post(url, data=approval).status_code, 409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_square_settlement_reviews").fetchone()[0], 0)
+                db.execute("UPDATE hq_square_invoice_rechecks SET provider_snapshot=?,evidence_digest=? WHERE id=?",
+                           (json.dumps(fresh), digest(fresh), event_id))
             self.assertEqual(self.client.post(url, data=dict(approval, confirm="")).status_code, 409)
             source.return_value = dict(entry, evidence="c"*64)
             self.assertEqual(self.client.post(url, data=approval).status_code, 409)
@@ -1072,6 +1100,21 @@ class AllocationTests(unittest.TestCase):
             self.assertEqual(self.client.post(url, data=dict(form,csrf="bad")).status_code, 403)
             self.assertEqual(self.client.post(url, data=dict(form,fee="6.99")).status_code, 409)
             self.assertEqual(self.client.post(url, data=dict(form,allocations=payments[0]["id"]+" "+payments[0]["id"])).status_code, 409)
+            # One inconsistent member must block the entire combined review.
+            import json
+            from hq_square_invoice_evidence import digest
+            with connect() as db:
+                original = db.execute("SELECT provider_snapshot FROM hq_square_invoice_observations WHERE allocation_id=?",
+                                      (payments[0]["id"],)).fetchone()[0]
+                fresh = dict(json.loads(original), updated_at="2026-11-22T10:02:00+00:00")
+                recheck_id = db.execute("""INSERT INTO hq_square_invoice_rechecks
+                    (payment_id,allocation_revision,invoice_revision,provider_snapshot,evidence_digest,observed_at)
+                    VALUES(?,?,?,?,?,?)""",
+                    (fresh["id"], 1, 99, json.dumps(fresh), digest(fresh), fresh["updated_at"])).lastrowid
+            self.assertEqual(self.client.post(url, data=form).status_code, 409)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_square_batch_reviews").fetchone()[0], 0)
+                db.execute("UPDATE hq_square_invoice_rechecks SET invoice_revision=1 WHERE id=?", (recheck_id,))
             review = self.client.post(url, data=form)
             self.assertEqual(review.status_code, 200, review.get_data(as_text=True))
             self.assertIn("£293.00".encode(), review.data)
