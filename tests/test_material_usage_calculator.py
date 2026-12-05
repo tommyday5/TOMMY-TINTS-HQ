@@ -38,6 +38,43 @@ class MaterialUsageCalculatorTests(unittest.TestCase):
         self.assertEqual(ledger['entries'][0]['quantity_milli'],150000)
         self.assertEqual(cost_overview_snapshot(self.job)['material_recorded_total_pence'],200)
         self.assertEqual(grouped_snapshot([self.job],True)[0]['actual_materials'],200)
+    def test_historical_mixed_kit_basis_reconciliation_is_preview_only(self):
+        # Synthetic J0083 arithmetic fixture, not the actual imported job or kit.
+        # The historical denominator is represented as a generic 5 L pack;
+        # the proposed complete kit is 5 L clear plus 2.5 L hardener.
+        p=self.product(method='quantity',pack='5000')
+        original=self.data(p,'600')
+        self.assertEqual(original['cost_pence'],1200)
+        clear_entry=post_preview(original,'owner')
+        base=preview(self.job,dict(entry_method='direct',
+            direct_name='Synthetic basecoat',used='100',direct_cost='26.51'),'owner')
+        post_preview(base,'owner')
+        before=material_ledger_snapshot(self.job)
+        self.assertEqual(before['known_cost_subtotal_pence'],3851)
+        # No filler measurement was supplied: do not manufacture a filler entry
+        # or claim the known subtotal is the complete historical materials bill.
+        self.assertEqual(before['entry_count'],2)
+        self.product(product_id=p,product_revision='1')
+        proposed=self.data(p,'600')
+        self.assertEqual(proposed['cost_pence'],800)
+        self.assertEqual(proposed['cost_pence']+base['cost_pence'],3451)
+        self.assertEqual(original['cost_pence']-proposed['cost_pence'],400)
+        # Changing the catalogue and previewing a possible correction must
+        # leave the saved usage, original basis, price and payment evidence alone.
+        after=material_ledger_snapshot(self.job)
+        self.assertEqual(after['known_cost_subtotal_pence'],3851)
+        self.assertEqual(after['entry_count'],2)
+        self.assertEqual(before['entries'],after['entries'])
+        self.assertFalse(after['payment_verified'])
+        with connect() as db:
+            saved=json.loads(db.execute(
+                'SELECT preview FROM hq_material_calculated_entries WHERE entry_id=?',
+                (clear_entry,)).fetchone()[0])
+            self.assertEqual(saved['basis'],original['basis'])
+            self.assertEqual(saved['cost_pence'],1200)
+            self.assertEqual(db.execute(
+                'SELECT price_pence FROM hq_work_records WHERE id=?',
+                (self.job,)).fetchone()[0],55000)
     def test_pack_unit_costs_direct_mixing_and_unknowns(self):
         p=self.product(name='Synthetic primer',method='quantity',pack='5000',price='65')
         self.assertEqual(self.data(p,'150')['cost_pence'],195)
