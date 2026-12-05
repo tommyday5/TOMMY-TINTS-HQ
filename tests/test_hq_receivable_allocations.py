@@ -437,6 +437,58 @@ class AllocationTests(unittest.TestCase):
         self.assertNotIn(b"square-recognition-test", app.test_client().get("/book").data)
 
 
+    def test_exact_invoice_receipt_coverage_includes_all_active_allocations(self):
+        import re
+        self.login()
+        url = "/hq/finance/provider-confirmed-receipts"
+        evidence_url = "/hq/finance/square-invoice-evidence"
+        first = self.payload(method="card_reported", evidence_ref="coverage-first")
+        second = self.payload(method="card_reported", evidence_ref="coverage-second", amount_pence=10000)
+        third = self.payload(method="cash_reported", evidence_ref="", amount_pence=5000)
+        for payload in (first, second, third):
+            self.assertEqual(self.post(payload).status_code, 200)
+        focused = url + "?allocation=" + first["id"]
+        with patch.dict(os.environ, {"HQ_SQUARE_READ_TOKEN":"test", "HQ_SQUARE_LOCATION_ID":"test-loc"}), \
+                patch("hq_square_invoice_evidence.storage_ready", return_value=True), \
+                patch("hq_provider_receipts.storage_ready", return_value=True), \
+                patch("hq_square_invoice_evidence.inspect_exact_payment") as provider:
+            self.assertEqual(app.test_client().get(focused).status_code, 302)
+            empty = self.client.get(focused)
+            self.assertIn(b"Unknown", empty.data)
+            provider.assert_not_called()
+            for payload in (first, second):
+                provider.return_value = dict(id=payload["evidence_ref"], status="COMPLETED",
+                    total_minor=payload["amount_pence"], refunded_minor=0, currency="GBP",
+                    created_at="2026-11-22T10:00:00+00:00",
+                    updated_at="2026-11-22T10:01:00+00:00")
+                form = dict(allocation=payload["id"], csrf="test")
+                for route, action, expected in ((evidence_url, "review", 200), (url, "preview", 303)):
+                    page = self.client.post(route, data=dict(form, action=action))
+                    self.assertEqual(page.status_code, 200)
+                    manifest = re.search(rb'name="manifest" value="([0-9a-f]{64})"', page.data)[1].decode()
+                    self.assertEqual(self.client.post(route, data=dict(form, action="save",
+                        manifest=manifest, confirm="yes")).status_code, expected)
+            provider.reset_mock()
+            page = self.client.get(focused)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers["Cache-Control"], "no-store")
+            self.assertIn("Active owner-reported allocations: £350.00 (3 records)".encode(), page.data)
+            self.assertIn(b"1 active allocations without eligible", page.data)
+            self.assertIn("Eligible point-in-time Square receipts: £300.00".encode(), page.data)
+            self.assertIn("Invoice less eligible Square receipts: £50.00".encode(), page.data)
+            self.assertIn(b"not a verified customer balance", page.data)
+            self.assertNotIn(b"Exact invoice receipt coverage", self.client.get(url+"?allocation="+uuid.uuid4().hex).data)
+            self.assertEqual(self.client.post(url, data=dict(allocation=second["id"], csrf="test",
+                action="withdraw", revision="1", reason="Synthetic withdrawal", confirm="yes")).status_code, 303)
+            page = self.client.get(focused)
+            self.assertIn("Eligible point-in-time Square receipts: £200.00".encode(), page.data)
+            self.assertIn("Invoice less eligible Square receipts: £150.00".encode(), page.data)
+            self.assertIn(b"2 active allocations without eligible", page.data)
+            provider.assert_not_called()
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT SUM(amount_pence) FROM hq_receivable_allocations").fetchone()[0], 35000)
+
     def test_provider_processing_fee_review_exact_signed_and_reversible(self):
         import re
         url = "/hq/finance/provider-confirmed-receipts"
