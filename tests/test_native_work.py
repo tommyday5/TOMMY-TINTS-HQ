@@ -95,6 +95,51 @@ class NativeWorkTests(unittest.TestCase):
         self.assertEqual(edit.status_code, 200)
         self.assertIn(f'href="{back}">← Back to grouped jobs', unescape(edit.get_data(as_text=True)))
 
+    def test_job_receipt_navigation_is_exact_private_and_read_only(self):
+        from hq_receivables import save as save_invoice
+        self.login()
+        with app.app_context():
+            job = native_work_record(create_native_work(dict(self.payload, kind="job")))
+            other = native_work_record(create_native_work(dict(
+                operation_id=uuid.uuid4().hex, kind="job",
+                customer_id=job["customer_id"], vehicle_id=job["vehicle_id"],
+                customer_tier="retail", service="Bodywork & Paint",
+                notes="Separate synthetic work on the same vehicle")))
+        # Follow the finance suite's isolated persistent-storage fixture.
+        with patch("hq_receivables.storage_ready", return_value=True):
+            for record, ref in ((job, "SYN-JOB-INVOICE"), (other, "SYN-OTHER-INVOICE")):
+                self.assertEqual(save_invoice(dict(id=uuid.uuid4().hex, operation_id=uuid.uuid4().hex,
+                    customer_id=record["customer_id"], work_id=record["id"], revision=0,
+                    invoice_ref=ref, issue_date="2026-12-01", due_date="2026-12-10",
+                    amount_pence=35000, status="issued", memo="", archived=False)), 1)
+        work = job["id"]
+        edit = "/hq/work/" + work + "/edit"
+        costs = "/hq/work/" + work + "/costs"
+        target = "/hq/finance/work-receipt-coverage?work=" + work
+        before = native_work_record(work)
+        with patch("hq_provider_receipts.storage_ready", return_value=True), \
+                patch("requests.get") as provider_get, patch("requests.post") as provider_post:
+            for url in (edit, costs):
+                self.assertEqual(app.test_client().get(url).status_code, 302)
+                page = self.client.get(url)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(('href="' + target + '"').encode(), page.data)
+            self.assertEqual(app.test_client().get(target).status_code, 302)
+            page = self.client.get(target)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers["Cache-Control"], "no-store")
+            self.assertIn(b"SYN-JOB-INVOICE", page.data)
+            self.assertNotIn(b"SYN-OTHER-INVOICE", page.data)
+            self.assertIn(b"Eligible point-in-time Square receipts: Unknown", page.data)
+            for url in (edit, costs):
+                self.assertIn(('href="' + url + '"').encode(), page.data)
+            provider_get.assert_not_called()
+            provider_post.assert_not_called()
+        self.assertEqual(native_work_record(work), before)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivables").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 0)
+
     def test_job_vehicle_prefill_requires_exact_customer_and_internal_return(self):
         self.login()
         with app.app_context():

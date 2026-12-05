@@ -26,7 +26,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 @media print{body{background:white;color:black;padding:0}.panel{background:white;color:black;border:1px solid #555;break-inside:avoid}.number{color:black}p,.hint{color:#333}.no-print{display:none}.notice{background:white;color:black;border-color:#888}}
 </style><script defer src="/static/hq-document-print.js"></script></head><body><main>
 <header class="cost-brand"><img src="/static/company-logo-approved.webp" alt="Tommy Tints"><span class="cost-classification">Private · Internal costs</span></header>
-<nav class="no-print cost-nav"><a href="/?page=jobs&amp;job_id={{ work.id }}">← Job card</a><a href="/hq/work/{{ work.id }}/time">Job timer</a></nav>
+<nav class="no-print cost-nav"><a href="/?page=jobs&amp;job_id={{ work.id }}">← Job card</a><a href="/hq/work/{{ work.id }}/time">Job timer</a>{% if work.kind == "job" %}<a href="/hq/finance/work-receipt-coverage?work={{ work.id }}">Review linked invoice and receipt evidence</a>{% endif %}</nav>
 <h1 id="actual-time-costs">Recorded job costs</h1>
 <p class="cost-subtitle"><strong>{{ work.make }} {{ work.model }}{% if work.registration %} · {{ work.registration }}{% endif %}</strong><br>{{ work.customer_name }} · {{ work.service }}</p>
 <nav class="no-print cost-nav" aria-label="Jump to cost review section">

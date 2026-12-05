@@ -7,6 +7,7 @@
 <form method="get"><label>Exact HQ work ID<input name="work" value="{{ work_id }}" maxlength="32" pattern="[0-9a-f]{32}" required autocomplete="off"></label><button>Find linked invoices</button></form>
 {% if report %}
 <p>Native {{ report.kind }} · {{ report.work_id }}</p>
+{% if report.native_job %}<p><a href="/hq/work/{{ report.work_id }}/edit">Back to exact HQ job</a> · <a href="/hq/work/{{ report.work_id }}/costs">Back to recorded job costs</a></p>{% endif %}
 {% if report.unavailable %}<p role="alert">Inconsistent or oversized work evidence — coverage withheld.</p>
 {% else %}
 {% for i in report.invoices %}
