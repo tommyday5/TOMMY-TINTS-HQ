@@ -3,7 +3,7 @@
 <article><h2>Find a specific saved allocation</h2><form method="get"><label>HQ allocation ID<input name="allocation" value="{{ selected or '' }}" maxlength="32" pattern="[0-9a-f]{32}" required autocomplete="off"></label><button>Find allocation and its evidence</button></form><a href="{{ url_for('.provider_confirmed_receipts') }}">Show recent records</a>{% if selected %}<p>Showing only allocation {{ selected }}. If it has no retained Square observation, return to <a href="/hq/finance/square-invoice-evidence?allocation={{ selected }}">exact Square evidence review</a>.</p>{% endif %}</article>
 {% if coverage %}<article><h2>Exact invoice receipt coverage · {{ coverage.invoice_ref }}</h2>
 <p>Invoice ID {{ coverage.id }}{% if coverage.work_id %} · Linked native job ID {{ coverage.work_id }}{% endif %}</p>
-<p>Invoice status: {{ coverage.status }}{% if coverage.archived %} · Archived{% endif %}. Face amount £{{ '%.2f'|format(coverage.amount_pence/100) }}.</p>
+<p>Invoice status: {{ coverage.status }}{% if coverage.archived %} · Archived{% endif %}. Face amount {% if coverage.amount_pence is not none %}£{{ '%.2f'|format(coverage.amount_pence/100) }}{% else %}Unknown{% endif %}.</p>
 {% if coverage.unavailable %}<p role="alert">Inconsistent or oversized allocation evidence — totals withheld.</p>
 {% elif coverage.reported is none %}<p>Coverage withheld for non-issued or archived invoices.</p>
 {% else %}<p>Active owner-reported allocations: £{{ '%.2f'|format(coverage.reported/100) }} ({{ coverage.count }} records). {{ coverage.pending }} active allocations without eligible Square receipt evidence.</p>
