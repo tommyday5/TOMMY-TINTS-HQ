@@ -38,6 +38,22 @@ code{overflow-wrap:anywhere}li{margin:8px 0}small{color:#c1c9d3}button:focus-vis
 {% else %}<p>Save a checked snapshot first.</p>{% endif %}
 <p><small>Downloading does not prove independent retention or successful offline verification. This covers the canonical SQLite database only, not attachments, separate databases, the workbook, or provider credentials. No live restore control is available.</small></p>
 </section>
+<section><h2>Recovery coverage and outstanding evidence</h2>
+<p>This is a source-code coverage checklist, not a scan of your live storage or proof of a current backup. A successful canonical restore does not mean the whole business is recoverable.</p>
+<h3>Included in the canonical archive</h3>
+<ul><li>Native work, customers, vehicles, saved timer and material entries, invoice and reported allocation records in the canonical database.</li><li>Saved customer-facing descriptions and contract review references in that database; references are not the original documents.</li></ul>
+<h3>Separate stores excluded from this archive</h3>
+<ul>
+<li>Owner security and Google grants: establish authorised sign-in, fresh passkeys and provider consent in a clean environment; never reuse old sessions or copy live credentials.</li>
+<li>Integration health: re-establish current provider evidence; old observations are not proof of a working connection.</li>
+<li>Commerce: separate shop, reservation and stock evidence needs its own authorised backup and restore test.</li>
+<li>Assistant conversation history and assistant tasks: separate private stores need independent recovery coverage.</li>
+<li>Legacy job material logs and revision history: separate storage needs independent recovery coverage and reconciliation with native materials.</li>
+</ul>
+<h3>Other recovery evidence required</h3>
+<p>Original email attachments and external documents, the Google workbook and formulas, deployment configuration and independent key custody are not included. Case PDF previews are transient; retain original documents separately. Other stores or attachments may exist; live inventory is not verified.</p>
+<p>Before any authority cutover: verify an independently retained encrypted archive offline, rehearse detached restoration and authorised owner re-entry, confirm exact job/time/material/invoice links, cover the excluded stores and reconcile source data. Synthetic sign-in, passkey and Google grant tests are not real-device or provider acceptance. A same-volume snapshot is not independent recovery.</p>
+</section>
 <section><h2>4. Prepare historical migration separately</h2><p>Recovery approval is not import approval. Review source identities and exact field mappings first; create a fresh snapshot after the required review if the import manifest requires it.</p>
 <p><a href="/hq/migration/customers/create-batch">Create missing historical customers (reviewed batch)</a> · <a href="/hq/migration/job-batches">Historical Jobs review batches</a></p></section>
 </main></body></html>
