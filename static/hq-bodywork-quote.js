@@ -97,6 +97,10 @@
         if (Number.isInteger(data.native_linked_review_candidates)) {
           get('bqReference').textContent += ' ' + data.native_linked_review_candidates
             + ' completed HQ job(s) with a verified worksheet link and matching saved Cost Library label for further review; not additional samples.';
+          if (Number.isInteger(data.native_direct_saved_timer_candidates)) {
+            get('bqReference').textContent += ' Of these, ' + data.native_direct_saved_timer_candidates
+              + ' have intact directly linked saved timer evidence for all active entries. Manual or adjusted entries need separate review; original approved estimate and comparable scope are not verified.';
+          }
         } else {
           get('bqReference').textContent += ' Native link review unavailable.';
         }
