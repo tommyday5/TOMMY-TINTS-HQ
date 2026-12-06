@@ -32,9 +32,126 @@
     const customerScope = (work.length ? 'Included: ' + work.join('; ') + '. ' : '') + scopeLine;
     return {total: totalHundredths / 100, lines, customerScope};
   }
+  const photoLimit = 4;
+  const photoBytes = 10 * 1024 * 1024;
+  function photoKind(bytes) {
+    if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
+    if ([137,80,78,71,13,10,26,10].every((v,i) => bytes[i] === v)) return 'image/png';
+    if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0,4)) === 'RIFF'
+        && String.fromCharCode(...bytes.slice(8,12)) === 'WEBP') return 'image/webp';
+    return null;
+  }
+  async function validatePhoto(file) {
+    if (!file || !Number.isFinite(file.size) || file.size < 12 || file.size > photoBytes)
+      throw Error('Choose a non-empty image no larger than 10 MB.');
+    const kind = photoKind(new Uint8Array(await file.slice(0,12).arrayBuffer()));
+    if (!kind || (file.type && file.type.toLowerCase() !== kind))
+      throw Error('Choose a genuine JPEG, PNG or WebP image.');
+    return kind;
+  }
+  function previewDimensions(width, height) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+        || width > 12000 || height > 12000 || width * height > 50000000)
+      throw Error('Image dimensions are too large or invalid.');
+    if (Math.min(width,height) < 240) throw Error('Image is too small for a useful damage review.');
+    const scale = Math.min(1, 1600 / Math.max(width,height));
+    return [Math.round(width*scale), Math.round(height*scale)];
+  }
+  function photoPrompt(value) {
+    return ({
+      scuff: 'Consider repair/prep and refinish/finish; get a close-up in daylight to check the visible extent. Colour match and blend still require review.',
+      second: 'Do not include the second panel yet. Get a whole-panel photo showing the join and inspect whether the wing is actually affected.',
+      sensor: 'Inspect the obscured area in person before assigning repair stages. Do not assume sensor, mounting or safety scope from a photo.'
+    })[value] || 'Review the whole panel and damage before choosing stages.';
+  }
+  async function drawPhoto(doc, view, file) {
+    const kind = await validatePhoto(file);
+    // Decode a locally constructed blob, never a remote URL. Only pixels reach the canvas;
+    // the original file name, EXIF and other metadata are not copied or retained by HQ.
+    const url = view.URL.createObjectURL(new view.Blob([file], {type: kind}));
+    const img = new view.Image();
+    try {
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(Error('Image could not be decoded. Try another photo.'));
+        img.src = url;
+      });
+      const [width,height] = previewDimensions(img.naturalWidth,img.naturalHeight);
+      const canvas = doc.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      canvas.style.maxWidth = '100%';
+      canvas.style.height = 'auto';
+      canvas.setAttribute('role','img');
+      canvas.setAttribute('aria-label','Private damage photo preview');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw Error('Photo preview is unavailable on this device.');
+      ctx.drawImage(img,0,0,width,height);
+      return canvas;
+    } finally {
+      img.onload = null; img.onerror = null;
+      img.removeAttribute('src');
+      view.URL.revokeObjectURL(url);
+    }
+  }
+  function mountPhotos(doc, view, decode = drawPhoto) {
+    const get = id => doc.getElementById(id);
+    const gallery = get('bqPhotoGallery');
+    if (!gallery || !view) return;
+    const camera = get('bqPhotoCamera'), previews = get('bqPhotoPreviews');
+    const status = get('bqPhotoStatus'), observation = get('bqPhotoObservation');
+    const prompt = get('bqPhotoPrompt');
+    let revision = 0, busy = false;
+    function clear() {
+      ++revision;
+      previews.replaceChildren();
+      camera.value = gallery.value = observation.value = '';
+      prompt.textContent = photoPrompt('');
+      status.textContent = 'Photos cleared. Nothing uploaded or saved.';
+    }
+    async function add(input) {
+      const files = Array.from(input.files || []).slice(0,photoLimit+1);
+      input.value = '';
+      if (!files.length) return;
+      if (busy) { status.textContent = 'Wait for the current local review to finish.'; return; }
+      if (files.length + previews.children.length > photoLimit) {
+        status.textContent = 'Maximum 4 photos. Clear the previous selection to start again.';
+        return;
+      }
+      busy = true;
+      const current = revision;
+      let count = 0, errors = [];
+      status.textContent = 'Checking photos locally…';
+      try {
+        for (const file of files) {
+          if (current !== revision) break;
+          try {
+            const canvas = await decode(doc,view,file);
+            if (current !== revision) break;
+            previews.appendChild(canvas);
+            count++;
+          } catch (err) {
+            errors.push(err.message || 'Photo could not be reviewed.');
+          }
+        }
+        if (current === revision) status.textContent = count + ' photo(s) added locally. Nothing uploaded or saved. ' + errors.join(' ');
+      } finally { busy = false; }
+    }
+    gallery.addEventListener('change', () => add(gallery));
+    camera.addEventListener('change', () => add(camera));
+    observation.addEventListener('change', () => { prompt.textContent = photoPrompt(observation.value); });
+    get('bqPhotoClear').addEventListener('click',clear);
+    view.addEventListener('pagehide',clear);
+    // HQ uses an in-page shell. Clear photo pixels when leaving the calculator, including locking HQ.
+    const pane = get('calculator');
+    if (pane && view.MutationObserver) {
+      const observer = new view.MutationObserver(() => { if (pane.classList.contains('hidden')) clear(); });
+      observer.observe(pane,{attributes:true,attributeFilter:['class']});
+    }
+  }
   function mount(doc, fetchReference) {
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
+    mountPhotos(doc, doc.defaultView);
     const read = id => get(id).value;
     let latest = 0;
     let reference = null;
@@ -138,6 +255,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
