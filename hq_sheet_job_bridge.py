@@ -172,6 +172,52 @@ def compare_sheet_job(work_id, jobs, reference_counts):
     return {"state": state, "sheet_job": dict(row) if row is not None else None}
 
 
+def _replay_saved_timer(db, row, work_id):
+    """Replay bounded original events; aggregate counters alone are insufficient."""
+    events = db.execute("""SELECT work_id,action,expected_revision,occurred_at
+        FROM hq_timer_events WHERE session_id=?
+        ORDER BY expected_revision,operation_id LIMIT 201""",
+        (row["session_id"],)).fetchall()
+    if not 2 <= len(events) <= 200 or row["timer_revision"] != len(events):
+        return None
+    state = "new"
+    active = breaks = 0
+    started = previous = None
+    for i, event in enumerate(events):
+        action, stamp = event["action"], event["occurred_at"]
+        if (event["work_id"] != work_id or type(event["expected_revision"]) is not int
+                or event["expected_revision"] != i - 1 or type(stamp) is not int or stamp <= 0
+                or (previous is not None and stamp < previous)):
+            return None
+        if state == "new":
+            if action != "start":
+                return None
+            started = stamp
+            state = "running"
+        elif state in ("running", "paused"):
+            if state == "running":
+                active += stamp - previous
+            else:
+                breaks += stamp - previous
+            if action == "pause" and state == "running":
+                state = "paused"
+            elif action == "resume" and state == "paused":
+                state = "running"
+            elif action == "finish":
+                state = "finished"
+            elif action not in ("allowance", "clear_allowance"):
+                return None
+        else:
+            # No event after finish: corrected or discarded sessions require review.
+            return None
+        previous = stamp
+    if (state != "finished" or started >= previous or row["changed_at"] != previous
+            or active != row["active_seconds"] or breaks != row["break_seconds"]
+            or active // 60 != row["minutes"]):
+        return None
+    return started, previous
+
+
 def _direct_saved_timer_evidence(db, tables, work_id):
     """Conservative readiness check, not a comparable or final labour total.
 
@@ -185,15 +231,7 @@ def _direct_saved_timer_evidence(db, tables, work_id):
         AND state IN ('running','paused','review') LIMIT 1""", (work_id,)).fetchone():
         return False
     rows = db.execute("""SELECT e.entry_id,e.minutes,t.id AS session_id,
-        t.active_seconds,t.break_seconds,
-        (SELECT COUNT(*) FROM hq_timer_events x WHERE x.session_id=t.id
-            AND x.work_id=t.work_id AND x.action='start') AS starts,
-        (SELECT COUNT(*) FROM hq_timer_events x WHERE x.session_id=t.id
-            AND x.work_id=t.work_id AND x.action='finish') AS finishes,
-        (SELECT MIN(x.occurred_at) FROM hq_timer_events x WHERE x.session_id=t.id
-            AND x.work_id=t.work_id AND x.action='start') AS started,
-        (SELECT MIN(x.occurred_at) FROM hq_timer_events x WHERE x.session_id=t.id
-            AND x.work_id=t.work_id AND x.action='finish') AS finished
+        t.active_seconds,t.break_seconds,t.revision AS timer_revision,t.changed_at
         FROM hq_work_time_entries e LEFT JOIN hq_timer_sessions t
           ON t.id=e.operation_id AND t.entry_id=e.entry_id
           AND t.work_id=e.work_id AND t.state='saved'
@@ -203,17 +241,16 @@ def _direct_saved_timer_evidence(db, tables, work_id):
         return False
     intervals = []
     for row in rows:
-        if (not row["session_id"] or row["starts"] != 1 or row["finishes"] != 1
-                or any(type(row[k]) is not int for k in
-                       ("minutes", "active_seconds", "break_seconds", "started", "finished"))
-                or row["minutes"] <= 0 or row["active_seconds"] // 60 != row["minutes"]
-                or row["break_seconds"] < 0 or not 0 < row["started"] < row["finished"]
-                or row["active_seconds"] + row["break_seconds"] != row["finished"] - row["started"]):
+        if (not row["session_id"] or any(type(row[k]) is not int for k in
+                ("minutes", "active_seconds", "break_seconds", "timer_revision", "changed_at"))
+                or row["minutes"] <= 0 or row["active_seconds"] < 0 or row["break_seconds"] < 0):
             return False
-        intervals.append((row["started"], row["finished"]))
+        interval = _replay_saved_timer(db, row, work_id)
+        if interval is None:
+            return False
+        intervals.append(interval)
     intervals.sort()
     return all(left[1] <= right[0] for left, right in zip(intervals, intervals[1:]))
-
 
 def bodywork_link_review(jobs, reference_counts, service, *, include_timer_evidence=False):
     """Bounded evidence discovery, not permission to combine native hours.
