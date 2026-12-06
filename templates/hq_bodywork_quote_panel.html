@@ -1,6 +1,27 @@
 <details class="card" id="bodyworkQuote">
 <summary><strong>Bodywork time &amp; paint scope</strong></summary>
 <p>Break the work into active stages before pricing. Don't add waiting or curing time unless it needs active labour. Include each stage once.</p>
+<details id="bqPhotoReview">
+<summary><strong>Photo Quick Quote — private visual review</strong></summary>
+<p>First step: review photos on this device. No AI analysis, upload, saved attachment or automatic estimate yet. Use only synthetic or permissioned photos; avoid number plates, faces and location details. Photos are not included in the quote draft.</p>
+<label for="bqPhotoCamera">Take a damage photo</label>
+<input id="bqPhotoCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment">
+<label for="bqPhotoGallery">Choose damage photos</label>
+<input id="bqPhotoGallery" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+<p class="muted">Up to 4 photos, 10 MB each. JPEG, PNG or WebP; if HEIC is rejected, use a JPEG export. Estimate subject to inspection.</p>
+<button type="button" id="bqPhotoClear">Clear photos</button>
+<p id="bqPhotoStatus" role="status"></p>
+<div id="bqPhotoPreviews" class="grid"></div>
+<label for="bqPhotoObservation">Your visible observation (not AI)</label>
+<select id="bqPhotoObservation">
+<option value="">Choose after visual review</option>
+<option value="scuff">Visible surface scuff</option>
+<option value="second">Possible second panel / wing involvement</option>
+<option value="sensor">Obscured bumper / sensor area</option>
+</select>
+<p id="bqPhotoPrompt" role="status">Review the whole panel and damage before choosing stages.</p>
+<p class="muted">Photos cannot confirm hidden damage, safety, mountings, sensor work or blending. Enter your own reviewed active stage hours and costs below; no automatic price or original estimate approval.</p>
+</details>
 <div class="grid">
 <div><label for="bqRepair">Panel repair and prep hours</label><input id="bqRepair" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
 <div><label for="bqLines">Extra body-line reconstruction hours</label><input id="bqLines" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
