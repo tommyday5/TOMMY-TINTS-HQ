@@ -234,7 +234,8 @@ class SheetJobBridgeTests(unittest.TestCase):
             response = client.get(url)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json,dict(sample_count=1,median_hours=None,upper_hours=None,
-                source="worksheet_service_only",native_linked_review_candidates=1))
+                source="worksheet_service_only",native_linked_review_candidates=1,
+                native_direct_saved_timer_candidates=0))
             self.assertIn("no-store",response.headers["Cache-Control"])
             with patch("app.bodywork_link_review",side_effect=sqlite3.OperationalError()):
                 self.assertIsNone(client.get(url).json["native_linked_review_candidates"])
