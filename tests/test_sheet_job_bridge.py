@@ -302,6 +302,42 @@ class SheetJobBridgeTests(unittest.TestCase):
             db.execute("UPDATE hq_work_cost_estimates SET is_archived=1 WHERE work_id=?", (self.work,))
         self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),0)
 
+    def test_ambiguous_native_join_withholds_focused_and_listing_links(self):
+        # Start with an actual reviewed synthetic import; inject competing
+        # read-side join rows rather than bypassing production write guards.
+        from hq_sheet_job_bridge import _approved, _snapshot
+        with _snapshot() as (db, tables):
+            original = dict(_approved(db, tables)[0])
+        other = "f" * 32
+        collisions = (
+            [original, original],
+            [original, dict(original, work_id=other, sheet_row=6)],
+            [original, dict(original, work_id=other, job_ref="J0433")],
+            [original, dict(original, job_ref="J0433", sheet_row=6)],
+            [original] * 601,
+        )
+        client = self.owner_client()
+        focus = f"/api/hq/work-records/{self.work}/sheet-comparison"
+        with (patch("app._google_connection", return_value=("fixture", float("inf"))),
+              patch("app.read_job_comparison_source", return_value=(self.jobs, self.counts))):
+            for rows in collisions:
+                with self.subTest(rows=len(rows), collision=rows[1]["job_ref"]), patch(
+                        "hq_sheet_job_bridge._approved", return_value=rows):
+                    listing = client.get("/api/hq/sheet-jobs")
+                    self.assertEqual(listing.status_code, 200)
+                    self.assertEqual(listing.json["jobs"]["J0432"]["native_link"],
+                                     {"state": "unverified"})
+                    result = client.get(focus)
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual(result.json, {"state": "unverified", "sheet_job": None})
+                    self.assertIn("no-store", result.headers["Cache-Control"])
+            # Unrelated links must not suppress the exact valid match.
+            with patch("hq_sheet_job_bridge._approved", return_value=[
+                    original, dict(original, work_id=other, job_ref="J0433", sheet_row=6)]):
+                self.assertEqual(client.get(focus).json["state"], "verified")
+                self.assertEqual(client.get("/api/hq/sheet-jobs").json["jobs"]["J0432"]["native_link"],
+                                 {"state": "verified", "work_id": self.work})
+
     def test_source_failures_withhold_links_and_leave_job_unchanged(self):
         client = self.owner_client()
         focus = f"/api/hq/work-records/{self.work}/sheet-comparison"
