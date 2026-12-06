@@ -95,3 +95,55 @@ test('original HEIC/HEIF receives a local JPEG fallback without accepting the fo
   assert.equal(await validatePhoto(fixture(jpeg,'image/jpeg')), 'image/jpeg');
   await assert.rejects(validatePhoto(fixture(jpeg,'image/heic')), /genuine/);
 });
+
+const {rangePlan, mountRange} = require('../static/hq-bodywork-quote.js');
+const bounds = values => rangePlan(id => values[id] ?? '');
+const rangeFixture = {bqScope:'panel',bqRepair:'1.25',bqRepairLow:'1',bqRepairHigh:'1.50',
+  bqPaint:'2',bqPaintLow:'1.75',bqPaintHigh:'2.25'};
+test('optional stage ranges use exact hundredths and never change reviewed hours or customer scope', () => {
+  assert.equal(bounds({bqScope:'panel',bqRepair:'1'}),null);
+  const original=estimate(rangeFixture);
+  const result=bounds({...rangeFixture,bqBlendLow:'10',bqBlendHigh:'20'});
+  assert.equal(result.low,2.75);
+  assert.equal(result.high,3.75);
+  assert.deepEqual(result.unreviewed,[]);
+  assert.deepEqual(estimate(rangeFixture),original);
+  assert.equal(original.total,3.25);
+  assert.doesNotMatch(original.customerScope,/range|minimum|maximum/);
+});
+test('range withholds incomplete, inverted, excessive and unscoped bounds', () => {
+  assert.throws(()=>bounds({...rangeFixture,bqRepairLow:''}),/both bounds/);
+  assert.throws(()=>bounds({...rangeFixture,bqMatch:'.5'}),/both bounds/);
+  assert.throws(()=>bounds({...rangeFixture,bqPaintLow:'3'}),/exceeds maximum/);
+  assert.throws(()=>bounds({...rangeFixture,bqPaintHigh:'500'}),/exceeds 500/);
+  assert.throws(()=>bounds({...rangeFixture,bqPaintHigh:'2.555'}),/decimal places/);
+  assert.throws(()=>bounds({...rangeFixture,bqScope:''}),/paint scope/);
+  assert.throws(()=>bounds({bqScope:'panel',bqReserveLow:'0',bqReserveHigh:'1'}),/work stage/);
+});
+test('range excludes unchecked blend, needs named approved scope inputs, and flags unreviewed stages', () => {
+  const blend={...rangeFixture,bqBlendLow:'.5',bqBlendHigh:'1.25',bqBlend:'1'};
+  assert.equal(bounds({...blend,bqScope:'check'}).high,3.75);
+  assert.throws(()=>bounds({...blend,bqScope:'blend'}),/adjacent panels/);
+  assert.throws(()=>bounds({...blend,bqScope:'blend',bqPanels:'wing',bqBlendLow:'0'}),/positive minimum/);
+  assert.equal(bounds({...blend,bqScope:'blend',bqPanels:'wing'}).high,5);
+  assert.deepEqual(bounds({...rangeFixture,bqRepair:'2',bqPaint:''}).unreviewed,
+    ['Panel repair and preparation','Refinish and finishing']);
+  assert.deepEqual(bounds({...rangeFixture,bqLines:'0',bqLinesLow:'0',bqLinesHigh:'0'}).unreviewed,[]);
+});
+test('range input changes update only private preview, not existing stage or quote values', () => {
+  const ids=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve'];
+  const all=[...ids.flatMap(id=>[id,id+'Low',id+'High']),'bqScope','bqPanels','bqRangeStatus','bqRangeBlend','hours'];
+  const elements=Object.fromEntries(all.map(id=>[id,{value:rangeFixture[id]??'',events:{},
+    addEventListener(name,fn){this.events[name]=fn;}}]));
+  elements.hours.value='9';
+  mountRange({getElementById:id=>elements[id]});
+  assert.match(elements.bqRangeStatus.textContent,/2.75–3.75 active hours/);
+  assert.equal(elements.bqRangeBlend.hidden,true);
+  elements.bqRepairHigh.value='2'; elements.bqRepairHigh.events.input();
+  assert.match(elements.bqRangeStatus.textContent,/2.75–4.25 active hours/);
+  assert.equal(elements.bqRepair.value,'1.25');
+  assert.equal(elements.hours.value,'9');
+  elements.bqPaintLow.value=''; elements.bqPaintLow.events.change();
+  assert.match(elements.bqRangeStatus.textContent,/both bounds/);
+  assert.equal(elements.hours.value,'9');
+});

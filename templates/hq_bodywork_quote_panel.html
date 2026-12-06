@@ -41,6 +41,28 @@
 </div>
 <label for="bqReserve">Extra active time for uncertain work (hours)</label>
 <input id="bqReserve" type="number" min="0" max="500" step=".01" inputmode="decimal">
+<details id="bqStageRange">
+<summary><strong>Optional labour range — private planning</strong></summary>
+<p>Enter your own minimum and maximum active hours for each included stage. These bounds are not AI estimates, historical actuals or approved hours. Blank stages are not confirmed as zero; enter 0 explicitly if a reviewed bound is zero. Choose the reviewed hours separately in the existing stage fields above before using them in Quick Quote.</p>
+<div class="grid">
+<div><label for="bqRepairLow">Repair and prep — minimum hours</label><input id="bqRepairLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqRepairHigh">Repair and prep — maximum hours</label><input id="bqRepairHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqLinesLow">Body-line reconstruction — minimum hours</label><input id="bqLinesLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqLinesHigh">Body-line reconstruction — maximum hours</label><input id="bqLinesHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqMatchLow">Colour matching and spray-out — minimum hours</label><input id="bqMatchLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqMatchHigh">Colour matching and spray-out — maximum hours</label><input id="bqMatchHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqPaintLow">Refinish and finish — minimum hours</label><input id="bqPaintLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqPaintHigh">Refinish and finish — maximum hours</label><input id="bqPaintHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqReserveLow">Extra active time allowance — minimum hours</label><input id="bqReserveLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqReserveHigh">Extra active time allowance — maximum hours</label><input id="bqReserveHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+</div>
+<div id="bqRangeBlend" hidden><div class="grid">
+<div><label for="bqBlendLow">Adjacent blending — minimum hours</label><input id="bqBlendLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+<div><label for="bqBlendHigh">Adjacent blending — maximum hours</label><input id="bqBlendHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
+</div></div>
+<p id="bqRangeStatus" role="status"></p>
+<p class="muted">This range stays in the current page only; it does not change or save reviewed hours, pricing, customer scope or the quote draft. No extra panels are inferred. Estimate subject to inspection.</p>
+</details>
 <p id="bqEstimate" role="status"></p>
 <button type="button" id="bqHistory">Check actual times for this service</button>
 <p id="bqReference" role="status">Select the closest Cost Library service above to compare. Matching jobs are not identical repairs.</p>
