@@ -44,7 +44,14 @@
   async function validatePhoto(file) {
     if (!file || !Number.isFinite(file.size) || file.size < 12 || file.size > photoBytes)
       throw Error('Choose a non-empty image no larger than 10 MB.');
-    const kind = photoKind(new Uint8Array(await file.slice(0,12).arrayBuffer()));
+    const bytes = new Uint8Array(await file.slice(0,12).arrayBuffer());
+    const kind = photoKind(bytes);
+    // A format hint only, never proof of a valid or decodable HEIF image.
+    const declared = String(file.type || '').toLowerCase();
+    const heifBrand = bytes.length >= 12 && String.fromCharCode(...bytes.slice(4,8)) === 'ftyp'
+      && ['heic','heix','hevc','hevx','heim','heis','hevm','hevs','mif1','msf1'].includes(String.fromCharCode(...bytes.slice(8,12)));
+    if (!kind && (heifBrand || /^image\/(heic|heif)(-sequence)?$/.test(declared)))
+      throw Error('Original HEIC/HEIF is not supported here yet. Choose a JPEG export of this photo; no camera setting change is needed.');
     if (!kind || (file.type && file.type.toLowerCase() !== kind))
       throw Error('Choose a genuine JPEG, PNG or WebP image.');
     return kind;
@@ -73,7 +80,7 @@
     try {
       await new Promise((resolve, reject) => {
         img.onload = resolve;
-        img.onerror = () => reject(Error('Image could not be decoded. Try another photo.'));
+        img.onerror = () => reject(Error('Image could not be decoded. Try a JPEG export of this photo.'));
         img.src = url;
       });
       const [width,height] = previewDimensions(img.naturalWidth,img.naturalHeight);
@@ -122,7 +129,7 @@
       let count = 0, errors = [];
       status.textContent = 'Checking photos locally…';
       try {
-        for (const file of files) {
+        for (const [index, file] of files.entries()) {
           if (current !== revision) break;
           try {
             const canvas = await decode(doc,view,file);
@@ -130,7 +137,17 @@
             previews.appendChild(canvas);
             count++;
           } catch (err) {
-            errors.push(err.message || 'Photo could not be reviewed.');
+            // Never echo browser errors, file names or paths into the UI.
+            const safeMessages = ['Choose a non-empty image no larger than 10 MB.',
+              'Choose a genuine JPEG, PNG or WebP image.',
+              'Original HEIC/HEIF is not supported here yet. Choose a JPEG export of this photo; no camera setting change is needed.',
+              'Image could not be decoded. Try a JPEG export of this photo.',
+              'Image dimensions are too large or invalid.',
+              'Image is too small for a useful damage review.',
+              'Photo preview is unavailable on this device.'];
+            const message = safeMessages.includes(err?.message) ? err.message
+              : 'Photo could not be reviewed. Try a JPEG export of this photo.';
+            errors.push('Photo ' + (index + 1) + ' of this selection: ' + message);
           }
         }
         if (current === revision) status.textContent = count + ' photo(s) added locally. Nothing uploaded or saved. ' + errors.join(' ');
