@@ -253,16 +253,27 @@ def quote_clearcoat_kit():
                 raise ValueError('Choose an existing clearcoat kit or add a new one.')
             pid = save_product(dict(data, unit='ml', method='clearcoat_kit'), session.get('google_sub'))
             payload, status = {'kits': quote_kits(), 'selected': pid}, 200
-        elif data.get('action') == 'estimate':
+        elif data.get('action') in ('estimate', 'estimate_range'):
             pid = ident(data.get('product'))
             kit = next((p for p in quote_kits() if p['id'] == pid), None)
             if kit is None:
                 raise ValueError('Choose a saved clearcoat kit.')
             if type(data.get('revision')) is not int or data['revision'] != kit['revision']:
                 raise StaleWorkRecordError('The kit price changed. Reload the pack price and calculate again.')
-            used = number(data.get('used'), 3, 1000000, True)
-            line = cost_line(dict(kit['basis'], name=kit['name'], used_quantity=used, waste_percent='0'))
-            payload, status = {'cost_pence': int(Decimal(line['cost']) * 100)}, 200
+            def estimate_cost(used):
+                if Decimal(used) == 0:
+                    return 0
+                line = cost_line(dict(kit['basis'], name=kit['name'], used_quantity=used, waste_percent='0'))
+                return int(Decimal(line['cost']) * 100)
+            if data['action'] == 'estimate':
+                used = number(data.get('used'), 3, 1000000, True)
+                payload, status = {'cost_pence': estimate_cost(used)}, 200
+            else:
+                low = number(data.get('low'), 3, 1000000)
+                high = number(data.get('high'), 3, 1000000)
+                if Decimal(low) > Decimal(high):
+                    raise ValueError('Minimum mixed usage exceeds maximum.')
+                payload, status = {'low_pence': estimate_cost(low), 'high_pence': estimate_cost(high)}, 200
         else:
             payload, status = {'error': 'Choose a kit action.'}, 400
     except StaleWorkRecordError as exc:
