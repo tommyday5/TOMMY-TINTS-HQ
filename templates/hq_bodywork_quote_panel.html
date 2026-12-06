@@ -43,7 +43,7 @@
 <input id="bqReserve" type="number" min="0" max="500" step=".01" inputmode="decimal">
 <details id="bqStageRange">
 <summary><strong>Optional labour range — private planning</strong></summary>
-<p>Enter your own minimum and maximum active hours for each included stage. These bounds are not AI estimates, historical actuals or approved hours. Blank stages are not confirmed as zero; enter 0 explicitly if a reviewed bound is zero. Choose the reviewed hours separately in the existing stage fields above before using them in Quick Quote.</p>
+<p>Enter your own minimum and maximum active hours for each included stage. These bounds are not AI estimates, historical actuals or approved hours. A whole selected-scope labour range requires both bounds for every applicable stage, including explicit 0–0 for a reviewed unused stage. Blank stages are pending, not zero. A check-first paint scope excludes any still-undecided blending. Choose the reviewed hours separately in the existing stage fields above before using them in Quick Quote.</p>
 <div class="grid">
 <div><label for="bqRepairLow">Repair and prep — minimum hours</label><input id="bqRepairLow" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
 <div><label for="bqRepairHigh">Repair and prep — maximum hours</label><input id="bqRepairHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
