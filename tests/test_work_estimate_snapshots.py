@@ -322,6 +322,42 @@ class WorkEstimateTests(unittest.TestCase):
         self.assertIn(b"No uniquely verified original approved labour estimate", page.data)
         self.assertNotIn(b"Original explicitly approved Cost Library estimate", page.data)
 
+    def test_private_original_labour_extra_marker_is_not_scope_approval(self):
+        self.save()
+        with app.app_context():
+            set_draft_financials(self.work_id, 20000, 0, expected_revision=0)
+            change_work_status(self.work_id, "ready_for_review", expected_revision=1)
+        root = "/hq/work/" + self.work_id
+        self.assertEqual(self.owner.post(root + "/review", data={
+            "csrf": self.csrf, "revision": "2", "action": "approve",
+            "confirm": "yes", "confirm_labour_estimate": "yes",
+            "estimate_revision": "0"}).status_code, 303)
+        self.assertIn(b"No recorded extra-charge review found", self.owner.get(root + "/costs").data)
+        for revision, state, label in ((0, "proposed", b"Proposed"),
+                                       (1, "disputed", b"Disputed"),
+                                       (2, "closed", b"Closed for review")):
+            form = {"csrf": self.csrf, "intent": "extra",
+                    "operation": uuid.uuid4().hex, "work_revision": "3",
+                    "extra_revision": str(revision), "confirm_extra": "yes",
+                    "extra_state": state, "extra_amount": "50.00",
+                    "paid_amount": "", "extra_basis": "Synthetic private extra basis"}
+            self.assertEqual(self.other.post(root + "/price-resolution", data=form).status_code, 302)
+            response = self.owner.post(root + "/price-resolution", data=form)
+            self.assertEqual(response.status_code, 303, response.data[:300])
+            page = self.owner.get(root + "/costs")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Extra-charge review recorded: <strong>" + label, page.data)
+            self.assertIn(b"not evidence of approved additional labour", page.data)
+            self.assertIn(b"comparison withheld", page.data)
+            self.assertNotIn(b"Synthetic private extra basis", page.data)
+        self.assertEqual(self.other.get(root + "/costs").status_code, 302)
+        with app.app_context(), connect() as db:
+            row = db.execute("SELECT price_pence,deposit_pence,revision FROM hq_work_records WHERE id=?",
+                             (self.work_id,)).fetchone()
+            self.assertEqual(tuple(row), (20000, 0, 3))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_job_extra_reviews WHERE work_id=?",
+                                        (self.work_id,)).fetchone()[0], 3)
+
     def test_explicit_current_revision_rebaseline_does_not_silently_reprice(self):
         self.save()
         with app.app_context():
