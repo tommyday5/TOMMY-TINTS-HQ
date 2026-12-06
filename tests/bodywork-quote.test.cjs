@@ -62,14 +62,19 @@ test('local photo selection appends up to four, reports decode failure and clear
   const view = {addEventListener:(name,fn)=>{events[name]=fn;}};
   let release;
   mountPhotos(doc,view,async (_doc,_view,file)=>{
-    if(file==='bad') throw Error('Image could not be decoded.');
+    if(file==='bad') throw Error('Image could not be decoded. Try a JPEG export of this photo.');
+    if(file==='private') throw Error('customer-private-filename.jpg');
     if(file==='pending') return new Promise(resolve=>{release=resolve;});
     return file;
   });
   const gallery=elements.bqPhotoGallery, camera=elements.bqPhotoCamera, previews=elements.bqPhotoPreviews;
   gallery.files=['one','two','bad']; await gallery.events.change();
   assert.deepEqual(previews.children,['one','two']);
-  assert.match(elements.bqPhotoStatus.textContent,/could not be decoded/);
+  assert.match(elements.bqPhotoStatus.textContent,/Photo 3 of this selection: Image could not be decoded.*JPEG export/);
+  gallery.files=['private']; await gallery.events.change();
+  assert.match(elements.bqPhotoStatus.textContent,/Photo 1 of this selection: Photo could not be reviewed/);
+  assert.doesNotMatch(elements.bqPhotoStatus.textContent,/customer-private-filename/);
+  assert.deepEqual(previews.children,['one','two']);
   camera.files=['three']; await camera.events.change();
   assert.equal(previews.children.length,3);
   gallery.files=['four','five']; await gallery.events.change();
@@ -78,4 +83,15 @@ test('local photo selection appends up to four, reports decode failure and clear
   events.pagehide(); release('late'); await pending;
   assert.deepEqual(previews.children,[]);
   assert.match(elements.bqPhotoStatus.textContent,/cleared/);
+});
+
+test('original HEIC/HEIF receives a local JPEG fallback without accepting the format', async () => {
+  const heic = Uint8Array.from([0,0,0,24,102,116,121,112,104,101,105,99]);
+  assert.equal(photoKind(heic), null);
+  for (const type of ['image/heic','image/heif','','application/octet-stream']) {
+    await assert.rejects(validatePhoto(fixture(heic,type)), /HEIC\/HEIF.*JPEG export.*no camera setting change/);
+  }
+  await assert.rejects(validatePhoto(fixture(new Uint8Array(12),'image/heic')), /JPEG export/);
+  assert.equal(await validatePhoto(fixture(jpeg,'image/jpeg')), 'image/jpeg');
+  await assert.rejects(validatePhoto(fixture(jpeg,'image/heic')), /genuine/);
 });
