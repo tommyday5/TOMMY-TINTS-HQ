@@ -250,11 +250,13 @@ class SheetJobBridgeTests(unittest.TestCase):
                     db.execute("UPDATE hq_work_records SET status=? WHERE id=?", (value,self.work))
                     return db.execute("SELECT revision FROM hq_work_records WHERE id=?", (self.work,)).fetchone()[0]
             revision = status("in_progress")
-            with patch("hq_work_timer.now",side_effect=[100,3700]):
+            with patch("hq_work_timer.now",side_effect=[100,1900,2500,4300]):
                 transition(self.work,"start",-1,uuid.uuid4().hex)
                 with connect() as db:
                     timer = db.execute("SELECT id,revision FROM hq_timer_sessions WHERE work_id=?", (self.work,)).fetchone()
-                transition(self.work,"finish",timer["revision"],uuid.uuid4().hex,timer["id"])
+                transition(self.work,"pause",timer["revision"],uuid.uuid4().hex,timer["id"])
+                transition(self.work,"resume",timer["revision"]+1,uuid.uuid4().hex,timer["id"])
+                transition(self.work,"finish",timer["revision"]+2,uuid.uuid4().hex,timer["id"])
             payload = dict(operation_id=timer["id"],minutes="60",stage="repair")
             measured = append_work_time(self.work,payload,revision,"owner")
             status("completed")
@@ -262,6 +264,18 @@ class SheetJobBridgeTests(unittest.TestCase):
             self.assertEqual(verified["native_direct_saved_timer_candidates"],1)
             self.assertEqual(verified["sample_count"],1)
             self.assertIsNone(verified["median_hours"])
+            # The saved total and start/finish remain unchanged, but a shifted
+            # pause changes measured active vs break time. Do not trust totals alone.
+            with connect() as db:
+                db.execute("UPDATE hq_timer_events SET occurred_at=1960 WHERE session_id=? AND action='pause'", (timer["id"],))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("UPDATE hq_timer_events SET occurred_at=1900 WHERE session_id=? AND action='pause'", (timer["id"],))
+                db.execute("UPDATE hq_timer_events SET expected_revision=9 WHERE session_id=? AND action='resume'", (timer["id"],))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("UPDATE hq_timer_events SET expected_revision=1 WHERE session_id=? AND action='resume'", (timer["id"],))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
             # Duplicate finish evidence is ambiguous, even with a saved entry.
             duplicate = uuid.uuid4().hex
             with connect() as db:
