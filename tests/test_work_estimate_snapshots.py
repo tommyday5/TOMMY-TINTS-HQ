@@ -246,6 +246,58 @@ class WorkEstimateTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_audit WHERE work_id=? AND action='status' AND revision=3",
                                         (self.work_id,)).fetchone()[0], 1)
 
+    def test_private_original_labour_review_withholds_comparison_and_ambiguous_approval(self):
+        self.save()
+        from hq_work_timer import transition
+        from hq_work_time import append_work_time
+        path = "/hq/work/" + self.work_id + "/costs"
+        with app.app_context():
+            set_draft_financials(self.work_id, 20000, 0, expected_revision=0)
+            change_work_status(self.work_id, "ready_for_review", expected_revision=1)
+        self.assertEqual(self.other.get(path).status_code, 302)
+        form = {"csrf": self.csrf, "revision": "2", "action": "approve",
+                "confirm": "yes", "confirm_labour_estimate": "yes", "estimate_revision": "0"}
+        self.assertEqual(self.owner.post("/hq/work/" + self.work_id + "/review", data=form).status_code, 303)
+        page = self.owner.get(path)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertIn(b"Original explicitly approved Cost Library estimate", page.data)
+        self.assertIn(b"2.75 hours", page.data)
+        self.assertIn(b"Final labour evidence is not available", page.data)
+        self.assertIn(b"comparison withheld", page.data)
+        with app.app_context():
+            change_work_status(self.work_id, "in_progress", expected_revision=3)
+            with patch("hq_work_timer.now", side_effect=[100, 1900, 2500, 4300]):
+                transition(self.work_id, "start", -1, uuid.uuid4().hex)
+                with connect() as db:
+                    timer = db.execute("SELECT id,revision FROM hq_timer_sessions WHERE work_id=?",
+                                       (self.work_id,)).fetchone()
+                transition(self.work_id, "pause", timer["revision"], uuid.uuid4().hex, timer["id"])
+                transition(self.work_id, "resume", timer["revision"] + 1, uuid.uuid4().hex, timer["id"])
+                transition(self.work_id, "finish", timer["revision"] + 2, uuid.uuid4().hex, timer["id"])
+            with connect() as db:
+                revision = db.execute("SELECT revision FROM hq_work_records WHERE id=?",
+                                      (self.work_id,)).fetchone()[0]
+            append_work_time(self.work_id, dict(operation_id=timer["id"], minutes="60", stage="repair"),
+                             revision, "synthetic-owner")
+            change_work_status(self.work_id, "completed")
+        page = self.owner.get(path)
+        self.assertIn(b"saved active labour has intact direct timer event evidence", page.data)
+        self.assertIn(b"Breaks are excluded", page.data)
+        self.assertIn(b"comparison withheld", page.data)
+        with app.app_context(), connect() as db:
+            db.execute("UPDATE hq_timer_events SET occurred_at=1960 WHERE session_id=? AND action='pause'",
+                       (timer["id"],))
+        self.assertIn(b"Final direct timer evidence not verified", self.owner.get(path).data)
+        with app.app_context(), connect() as db:
+            db.execute("""INSERT INTO hq_work_audit
+                SELECT ?,work_id,revision,action,before_value,after_value,created_at
+                FROM hq_work_audit WHERE work_id=? AND action='status' AND revision=3""",
+                (uuid.uuid4().hex, self.work_id))
+        page = self.owner.get(path)
+        self.assertIn(b"No uniquely verified original approved labour estimate", page.data)
+        self.assertNotIn(b"Original explicitly approved Cost Library estimate", page.data)
+
     def test_explicit_current_revision_rebaseline_does_not_silently_reprice(self):
         self.save()
         with app.app_context():
