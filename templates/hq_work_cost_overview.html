@@ -90,6 +90,17 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 {% if evidence.estimate %}
 <p>Original explicitly approved Cost Library estimate: <strong>{{ '%.2f'|format(evidence.estimate.hours_hundredths/100) }} hours</strong> · {{ evidence.estimate.service_snapshot }}.</p>
 <p>Approval revision {{ evidence.estimate.approval_revision }} · saved estimate revision {{ evidence.estimate.estimate_revision }} · Cost Library source revision {{ evidence.estimate.source_item_revision }}.</p>
+{% if evidence.estimate_journal_verified %}
+<p>Exact saved estimate revision matches its journal.</p>
+{% if evidence.original_estimate_note %}
+<p>Original saved estimate note (private): {{ evidence.original_estimate_note }}</p>
+{% else %}
+<p>No scope note was saved with this estimate.</p>
+{% endif %}
+{% else %}
+<p>Original estimate journal not verified; scope note withheld.</p>
+{% endif %}
+<p>Saved notes are context for owner review, not proof of equivalent completed scope or approved additions.</p>
 {% else %}
 <p>No uniquely verified original approved labour estimate. A saved planning estimate is not original approval evidence.</p>
 {% endif %}
