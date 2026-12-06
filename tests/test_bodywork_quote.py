@@ -57,5 +57,6 @@ class BodyworkQuoteTests(unittest.TestCase):
                 ref = c.get("/api/quote/bodywork-reference", query_string={"service": SERVICE})
                 self.assertEqual(ref.status_code, 200)
                 self.assertEqual(ref.json, dict(sample_count=1, median_hours=None, upper_hours=None,
-                    source="worksheet_service_only", native_linked_review_candidates=0))
+                    source="worksheet_service_only", native_linked_review_candidates=0,
+                    native_direct_saved_timer_candidates=0))
                 self.assertIn("no-store", ref.headers["Cache-Control"])

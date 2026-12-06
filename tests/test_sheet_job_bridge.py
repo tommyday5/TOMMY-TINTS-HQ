@@ -234,10 +234,55 @@ class SheetJobBridgeTests(unittest.TestCase):
             response = client.get(url)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json,dict(sample_count=1,median_hours=None,upper_hours=None,
-                source="worksheet_service_only",native_linked_review_candidates=1))
+                source="worksheet_service_only",native_linked_review_candidates=1,
+                native_direct_saved_timer_candidates=0))
             self.assertIn("no-store",response.headers["Cache-Control"])
             with patch("app.bodywork_link_review",side_effect=sqlite3.OperationalError()):
-                self.assertIsNone(client.get(url).json["native_linked_review_candidates"])
+                unavailable = client.get(url).json
+                self.assertIsNone(unavailable["native_linked_review_candidates"])
+                self.assertIsNone(unavailable["native_direct_saved_timer_candidates"])
+            # Synthetic linked record only: use the real timer and labour
+            # posting functions before marking the fixture completed again.
+            from hq_work_timer import transition
+            from hq_work_time import append_work_time, void_work_time
+            def status(value):
+                with connect() as db:
+                    db.execute("UPDATE hq_work_records SET status=? WHERE id=?", (value,self.work))
+                    return db.execute("SELECT revision FROM hq_work_records WHERE id=?", (self.work,)).fetchone()[0]
+            revision = status("in_progress")
+            with patch("hq_work_timer.now",side_effect=[100,3700]):
+                transition(self.work,"start",-1,uuid.uuid4().hex)
+                with connect() as db:
+                    timer = db.execute("SELECT id,revision FROM hq_timer_sessions WHERE work_id=?", (self.work,)).fetchone()
+                transition(self.work,"finish",timer["revision"],uuid.uuid4().hex,timer["id"])
+            payload = dict(operation_id=timer["id"],minutes="60",stage="repair")
+            measured = append_work_time(self.work,payload,revision,"owner")
+            status("completed")
+            verified = client.get(url).json
+            self.assertEqual(verified["native_direct_saved_timer_candidates"],1)
+            self.assertEqual(verified["sample_count"],1)
+            self.assertIsNone(verified["median_hours"])
+            # Duplicate finish evidence is ambiguous, even with a saved entry.
+            duplicate = uuid.uuid4().hex
+            with connect() as db:
+                db.execute("""INSERT INTO hq_timer_events
+                    SELECT ?,session_id,work_id,action,expected_revision,occurred_at,detail
+                    FROM hq_timer_events WHERE session_id=? AND action='finish'""",(duplicate,timer["id"]))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("DELETE FROM hq_timer_events WHERE operation_id=?", (duplicate,))
+            revision = status("in_progress")
+            manual = append_work_time(self.work,dict(payload,operation_id=uuid.uuid4().hex),revision,"owner")
+            status("completed")
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            revision = status("in_progress")
+            void_work_time(self.work,manual,revision,"owner")
+            status("completed")
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
+            revision = status("in_progress")
+            void_work_time(self.work,measured,revision,"owner")
+            status("completed")
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_cost_estimates").fetchone()[0],1)
             db.execute("UPDATE hq_work_cost_estimates SET is_archived=1 WHERE work_id=?", (self.work,))

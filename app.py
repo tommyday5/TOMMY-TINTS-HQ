@@ -974,12 +974,13 @@ def quote_bodywork_reference():
         jobs, counts = read_job_comparison_source(entry[0])
         reference = actual_hour_reference(jobs, counts, service)
         try:
-            candidates = bodywork_link_review(jobs, counts, service)
+            candidates = bodywork_link_review(jobs, counts, service, include_timer_evidence=True)
         except (sqlite3.Error, ValueError, KeyError, TypeError):
             # A local evidence problem must not disable the worksheet fallback.
             candidates = None
         result = jsonify(**reference, source="worksheet_service_only",
-                         native_linked_review_candidates=candidates)
+                         native_linked_review_candidates=candidates["candidates"] if candidates is not None else None,
+                         native_direct_saved_timer_candidates=candidates["direct_saved_timer_candidates"] if candidates is not None else None)
         result.headers["Cache-Control"] = "private, no-store"
         return result
     except (ValueError, requests.RequestException):
