@@ -147,3 +147,15 @@ test('range input changes update only private preview, not existing stage or quo
   assert.match(elements.bqRangeStatus.textContent,/both bounds/);
   assert.equal(elements.hours.value,'9');
 });
+
+
+test('whole selected-scope coverage requires explicit bounds including reviewed unused stages', () => {
+  const partial=bounds(rangeFixture);
+  assert.equal(partial.complete,false);
+  assert.deepEqual(partial.pending,['Body-line reconstruction','Colour matching and spray-out','Extra time allowance']);
+  const complete={...rangeFixture,bqLinesLow:'0',bqLinesHigh:'0',bqMatchLow:'0',bqMatchHigh:'0',bqReserveLow:'0',bqReserveHigh:'0'};
+  assert.equal(bounds(complete).complete,true);
+  assert.deepEqual(bounds(complete).pending,[]);
+  assert.equal(bounds({...complete,bqScope:'check'}).scope,'check');
+  assert.equal(bounds({...complete,bqReserveLow:'',bqReserveHigh:''}).complete,false);
+});
