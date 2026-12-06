@@ -17,7 +17,7 @@ from flask import Blueprint, abort, current_app, jsonify, redirect, render_templ
 from customer_request_store import SERVICES, connect
 from hq_auth import required
 from hq_core_records import (_audit_work, _schema, StaleWorkRecordError,
-                             set_draft_financials, change_work_status)
+                             set_draft_financials, change_work_status, approval_estimate_evidence)
 from hq_work_progress import WORK_STAGES, work_progress_snapshot, record_work_progress
 from hq_work_time import time_ledger_snapshot, append_work_time, void_work_time, restore_voided_work_time, correct_work_time_rate, correct_work_time_minutes, TimeEntryAlreadyUsedError
 from hq_work_timer import snapshot as timer_snapshot, transition as timer_transition, history as timer_history, open_timer_jobs, live_status as timer_live_status
@@ -694,7 +694,14 @@ def review_native_draft(work_id):
             elif action == "approve":
                 if record["status"] != "ready_for_review" or request.form.get("confirm") != "yes":
                     raise ValueError("Review the saved amounts and explicitly confirm internal approval")
-                change_work_status(work_id, "approved", int(raw))
+                estimate_revision = None
+                if request.form.get("confirm_labour_estimate") == "yes":
+                    raw_estimate = request.form.get("estimate_revision", "")
+                    if not re.fullmatch(r"[0-9]{1,18}", raw_estimate):
+                        raise ValueError("Reload the exact labour estimate before approval")
+                    estimate_revision = int(raw_estimate)
+                change_work_status(work_id, "approved", int(raw),
+                                   approved_estimate_revision=estimate_revision)
             else:
                 abort(400)
             return redirect(url_for(".review_native_draft", work_id=work_id), 303)
@@ -708,8 +715,14 @@ def review_native_draft(work_id):
         record = native_work_record(work_id)
     guide = native_price_guidance(record, session.get("google_sub")) if (
         not record["is_archived"] and record["status"] in ("draft", "ready_for_review")) else None
+    approval_estimate = None
+    if (not record["is_archived"] and record["status"] == "ready_for_review"
+            and record["service"] == "Bodywork & Paint" and not record.get("historical_job_ref")):
+        with connect() as db:
+            approval_estimate = approval_estimate_evidence(db, work_id)
     return render_template("native_draft_review.html", record=record, guide=guide,
-                           csrf=session["csrf"], error=error, plan_stages=PLAN_STAGES), status
+                           csrf=session["csrf"], error=error, plan_stages=PLAN_STAGES,
+                           approval_estimate=approval_estimate), status
 
 
 # Vehicle details are edited in their own versioned operation, rather than

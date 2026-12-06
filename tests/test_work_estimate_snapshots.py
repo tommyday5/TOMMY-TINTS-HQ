@@ -1,4 +1,5 @@
 """Synthetic regression tests for owner-editable, frozen HQ Cost Library job plans."""
+import json
 import os
 import tempfile
 import unittest
@@ -198,6 +199,52 @@ class WorkEstimateTests(unittest.TestCase):
                 self.assertEqual(db.execute(
                     "SELECT COUNT(*) FROM hq_work_cost_estimates"
                 ).fetchone()[0], 1)
+                approved = db.execute("SELECT after_value FROM hq_work_audit WHERE work_id=? AND action='status' AND revision=3",
+                                      (self.work_id,)).fetchone()
+                self.assertNotIn("approved_labour_estimate_v1", json.loads(approved[0]))
+
+    def test_explicit_approval_captures_exact_labour_estimate_and_rejects_stale_preview(self):
+        self.save()
+        review = "/hq/work/" + self.work_id + "/review"
+        with app.app_context():
+            set_draft_financials(self.work_id, 20000, 0, expected_revision=0)
+            change_work_status(self.work_id, "ready_for_review", expected_revision=1)
+        page = self.owner.get(review)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"2.75 hours", page.data)
+        self.assertIn(b'confirm_labour_estimate', page.data)
+        form = {"csrf": self.csrf, "revision": "2", "action": "approve",
+                "confirm": "yes", "confirm_labour_estimate": "yes", "estimate_revision": "0"}
+        self.assertEqual(self.other.post(review, data=form).status_code, 302)
+        self.assertEqual(self.owner.post(review, data={**form, "csrf": "bad"}).status_code, 403)
+        revised = {**self.form, "work_revision": "2", "operation_id": uuid.uuid4().hex,
+                   "hours": "3.25"}
+        self.assertEqual(self.owner.post(self.path, data=revised).status_code, 303)
+        self.assertEqual(self.owner.post(review, data=form).status_code, 409)
+        with app.app_context(), connect() as db:
+            row = db.execute("SELECT status,revision FROM hq_work_records WHERE id=?",
+                             (self.work_id,)).fetchone()
+            self.assertEqual(tuple(row), ("ready_for_review", 2))
+        self.assertEqual(self.owner.post(review, data={**form, "estimate_revision": "1"}).status_code, 303)
+        with app.app_context(), connect() as db:
+            row = db.execute("SELECT status,kind,price_pence,deposit_pence,revision FROM hq_work_records WHERE id=?",
+                             (self.work_id,)).fetchone()
+            self.assertEqual(tuple(row), ("approved", "job", 20000, 0, 3))
+            events = db.execute("SELECT after_value FROM hq_work_audit WHERE work_id=? AND action='status' AND revision=3",
+                                (self.work_id,)).fetchall()
+            self.assertEqual(len(events), 1)
+            evidence = json.loads(events[0][0])["approved_labour_estimate_v1"]
+            self.assertEqual(evidence, {"source_item_id": self.item_id, "source_item_revision": 0,
+                "service_snapshot": self.library["service_name"], "hours_hundredths": 325,
+                "estimate_revision": 1})
+            self.assertNotIn("note", evidence)
+        with app.app_context():
+            with self.assertRaises(ValueError):
+                change_work_status(self.work_id, "approved", expected_revision=3, approved_estimate_revision=1)
+        self.assertEqual(self.owner.post(review, data={**form, "estimate_revision": "1"}).status_code, 400)
+        with app.app_context(), connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_audit WHERE work_id=? AND action='status' AND revision=3",
+                                        (self.work_id,)).fetchone()[0], 1)
 
     def test_explicit_current_revision_rebaseline_does_not_silently_reprice(self):
         self.save()

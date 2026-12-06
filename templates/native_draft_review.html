@@ -58,7 +58,13 @@
 <section><h2>Internal review</h2><form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ record.revision }}">
 {% if record.status == 'draft' %}<input type="hidden" name="action" value="review"><button>Mark ready for review</button>
-{% else %}<input type="hidden" name="action" value="approve"><label><input type="checkbox" name="confirm" value="yes" required> I confirm the saved price and scope are approved for internal work.</label><button>{% if record.kind == 'quote' %}Approve quote into same job{% else %}Approve job{% endif %}</button>{% endif %}
+{% else %}<input type="hidden" name="action" value="approve"><label><input type="checkbox" name="confirm" value="yes" required> I confirm the saved price and scope are approved for internal work.</label>
+{% if approval_estimate %}
+<p>Saved Cost Library labour estimate: <strong>{{ approval_estimate.service_snapshot }} — {{ '%.2f'|format(approval_estimate.hours_hundredths/100) }} hours</strong> (estimate revision {{ approval_estimate.estimate_revision }}). This is separate from the workshop plan above.</p>
+<input type="hidden" name="estimate_revision" value="{{ approval_estimate.estimate_revision }}">
+<label><input type="checkbox" name="confirm_labour_estimate" value="yes"> I also approve this exact Cost Library labour estimate as the original internal estimate for this job.</label>
+<p class="notice">Optional. If selected, HQ retains the estimate identity and hours at approval. This is not recorded labour, customer acceptance, comparable repair scope or a price change.</p>
+{% endif %}<button>{% if record.kind == 'quote' %}Approve quote into same job{% else %}Approve job{% endif %}</button>{% endif %}
 </form><p class="notice">Internal approval does not send a quote, book an appointment, collect a payment or start the timer.</p></section>
 {% endif %}
 {% elif not record.is_archived and record.kind == 'job' and record.status in ('approved','in_progress') %}

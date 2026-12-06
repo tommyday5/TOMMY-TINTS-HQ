@@ -425,7 +425,28 @@ def record_private_handover(record_id, expected_revision, operation_id, attested
             {"attested": before},
             {"attested": attested, "operation_id": operation_id, "source": "owner_attestation"})
 
-def change_work_status(record_id, new_status, expected_revision=None, *, assistant_completion_review=False):
+def approval_estimate_evidence(db, record_id):
+    """Read exact active Cost Library labour plan; not approval or actual time."""
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+        AND name='hq_work_cost_estimates'""").fetchone():
+        return None
+    row = db.execute("""SELECT source_item_id,source_item_revision,service_snapshot,
+        hours_hundredths,revision AS estimate_revision FROM hq_work_cost_estimates
+        WHERE work_id=? AND is_archived=0""", (record_id,)).fetchone()
+    if not row:
+        return None
+    if (not isinstance(row["source_item_id"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", row["source_item_id"])
+            or not isinstance(row["service_snapshot"], str) or not row["service_snapshot"].strip()
+            or any(type(row[k]) is not int or row[k] < 0 for k in
+                   ("source_item_revision", "estimate_revision", "hours_hundredths"))
+            or not 0 < row["hours_hundredths"] <= 20000):
+        return None
+    return dict(row)
+
+
+def change_work_status(record_id, new_status, expected_revision=None, *, assistant_completion_review=False,
+                       approved_estimate_revision=None):
     """Owner-reviewed internal state only; never books, messages or charges."""
     if not isinstance(record_id, str) or len(record_id) != 32 or any(
         c not in "0123456789abcdef" for c in record_id
@@ -434,10 +455,14 @@ def change_work_status(record_id, new_status, expected_revision=None, *, assista
     if not isinstance(new_status, str) or new_status not in WORK_TRANSITIONS:
         raise ValueError("Invalid work status")
     _validate_revision(expected_revision)
+    if approved_estimate_revision is not None:
+        _validate_revision(approved_estimate_revision)
+        if new_status != "approved" or expected_revision is None:
+            raise ValueError("An exact internal approval is required for labour estimate evidence")
     with connect() as db:
         _schema(db)
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("""SELECT status,kind,price_pence,revision
+        row = db.execute("""SELECT status,kind,price_pence,revision,service,source_request_id
             FROM hq_work_records WHERE id=?""", (record_id,)).fetchone()
         if row is None:
             raise LookupError("Work record not found")
@@ -470,6 +495,15 @@ def change_work_status(record_id, new_status, expected_revision=None, *, assista
             raise ValueError("Invalid status transition")
         if old != new_status and new_status == "approved" and row["price_pence"] is None:
             raise ValueError("Set and review a draft price before approval")
+        estimate_evidence = None
+        if approved_estimate_revision is not None:
+            if (unchanged or old != "ready_for_review" or row["service"] != "Bodywork & Paint"
+                    or row["source_request_id"] != "HQ-" + record_id):
+                raise ValueError("Labour estimate evidence requires a new native bodywork approval")
+            estimate_evidence = approval_estimate_evidence(db, record_id)
+            if (estimate_evidence is None
+                    or estimate_evidence["estimate_revision"] != approved_estimate_revision):
+                raise StaleWorkRecordError("The labour estimate changed. Reload and review it before approval.")
         if not unchanged:
             if new_status == "approved" and row["kind"] == "quote" and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_native_quote_publications'").fetchone():
@@ -496,8 +530,12 @@ def change_work_status(record_id, new_status, expected_revision=None, *, assista
                 (new_status, kind, record_id, row["revision"]))
             if changed.rowcount != 1:
                 raise StaleWorkRecordError("This work record changed. Refresh it before updating status.")
+            after_status = {"status": new_status, "kind": kind}
+            if estimate_evidence is not None:
+                # Append only at the explicit approval transition, never backfill.
+                after_status["approved_labour_estimate_v1"] = estimate_evidence
             _audit_work(db, record_id, row["revision"] + 1, "status",
-                {"status": old, "kind": row["kind"]}, {"status": new_status, "kind": kind})
+                {"status": old, "kind": row["kind"]}, after_status)
             enqueue_sheet_sync(db,record_id,row["revision"] + 1)
     return new_status
 
