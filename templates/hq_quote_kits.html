@@ -10,6 +10,15 @@
     <p class="muted">This replaces the current Materials total with the kit cost plus the other materials above. It does not add the kit to a standard service allowance or save the quote.</p>
     <button id="qKitApply" type="button">Use this materials total in Quick Quote</button>
   </div>
+  <details id="qKitRange"><summary>Private mixed-kit materials range</summary>
+    <p class="muted">Use the same saved complete kit above. Enter estimated mixed clear + hardener before thinner. A range is planning only, not measured usage or a customer price.</p>
+    <label for="qKitRangeLow">Minimum mixed ml</label><input id="qKitRangeLow" type="number" min="0" max="1000000" step=".001" inputmode="decimal">
+    <label for="qKitRangeHigh">Maximum mixed ml</label><input id="qKitRangeHigh" type="number" min="0" max="1000000" step=".001" inputmode="decimal">
+    <label for="qKitRangeOther">All other estimated materials (£), excluding this kit</label><input id="qKitRangeOther" type="number" min="0" max="1000000" step=".01" inputmode="decimal" placeholder="Blank if unknown; 0 if reviewed none">
+    <p class="muted">Other materials use a single owner-entered amount. Leave blank for a clearcoat-only partial range. Never add this range to a prior allowance; use the existing reviewed single-quantity calculator to replace the Materials total once.</p>
+    <button type="button" id="qKitRangePreview" disabled>Check private materials range</button>
+    <p id="qKitRangeResult" role="status"></p>
+  </details>
   <details id="qKitSetup"><summary>Set up or update a kit</summary>
     <form id="qKitSave">
       <label for="qKitEdit">Kit to set up</label><select id="qKitEdit"><option value="">New kit</option></select>

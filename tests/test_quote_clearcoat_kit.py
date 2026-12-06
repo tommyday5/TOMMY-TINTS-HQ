@@ -78,3 +78,20 @@ class QuoteKitTests(unittest.TestCase):
         self.assertIn('id="qKitOther"', page)
         self.assertIn('Estimated mixed usage (ml)', page)
         self.assertIn('id="quoteMaterials"', page)
+
+
+    def test_range_uses_one_saved_revision_and_never_posts_usage(self):
+        pid = self.save().json['selected']
+        job = create_test_job()
+        def bounds(low, high, revision=1):
+            return self.post(action='estimate_range', product=pid, revision=revision, low=low, high=high)
+        self.assertEqual(bounds('300', '600').json, {'low_pence': 400, 'high_pence': 800})
+        self.assertEqual(bounds('0', '0').json, {'low_pence': 0, 'high_pence': 0})
+        for low, high in (('', '600'), ('700', '600'), ('-1', '600'), ('300', '600.0001'), (300, '600')):
+            self.assertEqual(bounds(low, high).status_code, 400)
+        self.assertEqual(self.save(product_id=pid, product_revision='1', price='125.00').status_code, 200)
+        self.assertEqual(bounds('300', '600').status_code, 409)
+        self.assertEqual(bounds('300', '600', 2).json, {'low_pence': 500, 'high_pence': 1000})
+        self.assertEqual(material_ledger_snapshot(job)['entry_count'], 0)
+        with app.test_client() as visitor:
+            self.assertEqual(visitor.post(self.path, json=dict(action='estimate_range')).status_code, 302)
