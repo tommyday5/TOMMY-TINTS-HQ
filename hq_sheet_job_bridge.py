@@ -177,12 +177,14 @@ def bodywork_link_review(jobs, reference_counts, service):
 
     A verified worksheet identity and matching saved cost-library label do
     not establish that the repair scope or original estimate is comparable.
-    Return aggregate candidate counts only, never customer details or times.
+    Require the same active library item identity and label; a renamed or
+    archived source item is not evidence of the current service. Return
+    aggregate candidate counts only, never customer details or times.
     """
     if not isinstance(reference_counts, dict) or len(jobs) > 600:
         return None
     with _snapshot() as (db, tables):
-        if not _HISTORY_TABLES.issubset(tables) or "hq_work_cost_estimates" not in tables:
+        if not (_HISTORY_TABLES | {"hq_work_cost_estimates", "hq_cost_library_items"}).issubset(tables):
             return 0
         links = _approved(db, tables, limit=201)
         if len(links) > 200:
@@ -201,8 +203,11 @@ def bodywork_link_review(jobs, reference_counts, service):
                 continue
             evidence = db.execute("""SELECT 1 FROM hq_work_records w
                 JOIN hq_work_cost_estimates e ON e.work_id=w.id
+                JOIN hq_cost_library_items l ON l.id=e.source_item_id
                 WHERE w.id=? AND w.kind='job' AND w.status='completed'
-                AND e.service_snapshot=? AND e.is_archived=0""",
+                AND e.service_snapshot=? AND e.is_archived=0
+                AND l.service_name=e.service_snapshot AND l.is_archived=0
+                AND e.source_item_revision BETWEEN 0 AND l.revision""",
                 (link["work_id"], service)).fetchone()
             if evidence:
                 candidates += 1

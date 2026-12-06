@@ -200,6 +200,28 @@ class SheetJobBridgeTests(unittest.TestCase):
         self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),1)
         self.assertEqual(bodywork_link_review(self.jobs,{"J0432":2},service),0)
         self.assertEqual(bodywork_link_review(self.jobs,self.counts,"Different work"),0)
+        # A saved label is not an exact current catalogue identity if the
+        # original item was archived or renamed, even when a new item reuses it.
+        with connect() as db:
+            db.execute("UPDATE hq_cost_library_items SET is_archived=1 WHERE id=?", (item_id,))
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),0)
+        with connect() as db:
+            db.execute("""UPDATE hq_cost_library_items
+                SET is_archived=0,service_name='Renamed service',service_key='renamed service',revision=1
+                WHERE id=?""", (item_id,))
+            db.execute("""INSERT INTO hq_cost_library_items
+                SELECT ?,?, ?,default_hours_hundredths,material_pence,consumables_pence,
+                retail_basis_points,trade_basis_points,maintenance_basis_points,insurance_basis_points,
+                notes,pricing_method,approval_rule,breakdown_note,0,0,created_at,updated_at
+                FROM hq_cost_library_items WHERE id=?""",
+                (uuid.uuid4().hex,service,service.casefold(),item_id))
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),0)
+        with connect() as db:
+            db.execute("DELETE FROM hq_cost_library_items WHERE service_key=?", (service.casefold(),))
+            db.execute("""UPDATE hq_cost_library_items
+                SET service_name=?,service_key=?,revision=2 WHERE id=?""",
+                (service,service.casefold(),item_id))
+        self.assertEqual(bodywork_link_review(self.jobs,self.counts,service),1)
         self.assertEqual(bodywork_link_review(
             {"J0432":dict(self.row,sheet_row=6)},self.counts,service),0)
         self.assertEqual(bodywork_link_review(
