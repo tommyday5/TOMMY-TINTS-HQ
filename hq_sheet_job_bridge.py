@@ -172,7 +172,50 @@ def compare_sheet_job(work_id, jobs, reference_counts):
     return {"state": state, "sheet_job": dict(row) if row is not None else None}
 
 
-def bodywork_link_review(jobs, reference_counts, service):
+def _direct_saved_timer_evidence(db, tables, work_id):
+    """Conservative readiness check, not a comparable or final labour total.
+
+    Only intact, directly linked saved sessions qualify here. Manual entries
+    and corrected replacements need separate provenance review; a voided
+    entry is never counted. No time interval or amount is exposed to quoting.
+    """
+    if not {"hq_work_time_entries", "hq_timer_sessions", "hq_timer_events"}.issubset(tables):
+        return False
+    if db.execute("""SELECT 1 FROM hq_timer_sessions WHERE work_id=?
+        AND state IN ('running','paused','review') LIMIT 1""", (work_id,)).fetchone():
+        return False
+    rows = db.execute("""SELECT e.entry_id,e.minutes,t.id AS session_id,
+        t.active_seconds,t.break_seconds,
+        (SELECT COUNT(*) FROM hq_timer_events x WHERE x.session_id=t.id
+            AND x.work_id=t.work_id AND x.action='start') AS starts,
+        (SELECT COUNT(*) FROM hq_timer_events x WHERE x.session_id=t.id
+            AND x.work_id=t.work_id AND x.action='finish') AS finishes,
+        (SELECT MIN(x.occurred_at) FROM hq_timer_events x WHERE x.session_id=t.id
+            AND x.work_id=t.work_id AND x.action='start') AS started,
+        (SELECT MIN(x.occurred_at) FROM hq_timer_events x WHERE x.session_id=t.id
+            AND x.work_id=t.work_id AND x.action='finish') AS finished
+        FROM hq_work_time_entries e LEFT JOIN hq_timer_sessions t
+          ON t.id=e.operation_id AND t.entry_id=e.entry_id
+          AND t.work_id=e.work_id AND t.state='saved'
+        WHERE e.work_id=? AND e.voided_at IS NULL
+        LIMIT 101""", (work_id,)).fetchall()
+    if not rows or len(rows) > 100:
+        return False
+    intervals = []
+    for row in rows:
+        if (not row["session_id"] or row["starts"] != 1 or row["finishes"] != 1
+                or any(type(row[k]) is not int for k in
+                       ("minutes", "active_seconds", "break_seconds", "started", "finished"))
+                or row["minutes"] <= 0 or row["active_seconds"] // 60 != row["minutes"]
+                or row["break_seconds"] < 0 or not 0 < row["started"] < row["finished"]
+                or row["active_seconds"] + row["break_seconds"] != row["finished"] - row["started"]):
+            return False
+        intervals.append((row["started"], row["finished"]))
+    intervals.sort()
+    return all(left[1] <= right[0] for left, right in zip(intervals, intervals[1:]))
+
+
+def bodywork_link_review(jobs, reference_counts, service, *, include_timer_evidence=False):
     """Bounded evidence discovery, not permission to combine native hours.
 
     A verified worksheet identity and matching saved cost-library label do
@@ -185,7 +228,8 @@ def bodywork_link_review(jobs, reference_counts, service):
         return None
     with _snapshot() as (db, tables):
         if not (_HISTORY_TABLES | {"hq_work_cost_estimates", "hq_cost_library_items"}).issubset(tables):
-            return 0
+            return (dict(candidates=0, direct_saved_timer_candidates=0)
+                    if include_timer_evidence else 0)
         links = _approved(db, tables, limit=201)
         if len(links) > 200:
             return None
@@ -193,7 +237,7 @@ def bodywork_link_review(jobs, reference_counts, service):
         ref_counts = Counter(link["job_ref"] for link in links)
         row_counts = Counter(link["sheet_row"] for link in links)
         index = _index(jobs)
-        candidates = 0
+        candidates = direct_saved_timer_candidates = 0
         for link in links:
             if (work_counts[link["work_id"]] != 1 or ref_counts[link["job_ref"]] != 1
                     or row_counts[link["sheet_row"]] != 1):
@@ -211,4 +255,8 @@ def bodywork_link_review(jobs, reference_counts, service):
                 (link["work_id"], service)).fetchone()
             if evidence:
                 candidates += 1
+                if include_timer_evidence and _direct_saved_timer_evidence(db, tables, link["work_id"]):
+                    direct_saved_timer_candidates += 1
+        if include_timer_evidence:
+            return dict(candidates=candidates, direct_saved_timer_candidates=direct_saved_timer_candidates)
         return candidates
