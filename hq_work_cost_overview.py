@@ -42,7 +42,18 @@ def _original_labour_review(db, work):
             or work["status"] not in _APPROVED or work["is_archived"]
             or work["source_request_id"] != "HQ-" + work["id"]):
         return None
-    result = {"estimate": None, "direct_timer_verified": False}
+    # The extra-charge journal is financial review evidence, not approval of
+    # additional labour or scope. Even a closed marker cannot clear this gate.
+    # Read only the latest marker for this exact work ID; do not initialize
+    # the optional store, expose its private basis, or infer absence of work.
+    extra_state = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hq_job_extra_reviews'").fetchone():
+        extra = db.execute("""SELECT state FROM hq_job_extra_reviews
+            WHERE work_id=? ORDER BY revision DESC LIMIT 1""", (work["id"],)).fetchone()
+        if extra is not None:
+            extra_state = extra["state"] if extra["state"] in ("proposed", "disputed", "closed") else "unknown"
+    result = {"estimate": None, "direct_timer_verified": False,
+              "extra_review_state": extra_state}
     # Only an exact, unique approval transition can establish original evidence.
     # Do not derive it from an editable cost library item or historical import.
     rows = db.execute("""SELECT id,revision,before_value,after_value,created_at
