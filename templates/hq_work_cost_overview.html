@@ -83,6 +83,25 @@ a:focus-visible,button:focus-visible{outline:2px solid #f2cb24;outline-offset:3p
 </div>
 {% endif %}
 </section>
+{% if work.original_labour_review is not none %}
+{% set evidence=work.original_labour_review %}
+<section class="panel no-print" id="originalLabourReview">
+<h2>Original labour evidence — private review</h2>
+{% if evidence.estimate %}
+<p>Original explicitly approved Cost Library estimate: <strong>{{ '%.2f'|format(evidence.estimate.hours_hundredths/100) }} hours</strong> · {{ evidence.estimate.service_snapshot }}.</p>
+<p>Approval revision {{ evidence.estimate.approval_revision }} · saved estimate revision {{ evidence.estimate.estimate_revision }} · Cost Library source revision {{ evidence.estimate.source_item_revision }}.</p>
+{% else %}
+<p>No uniquely verified original approved labour estimate. A saved planning estimate is not original approval evidence.</p>
+{% endif %}
+{% if evidence.direct_timer_verified %}
+<p>Completed job: <strong>{{ duration(actual.saved_minutes) }}</strong> saved active labour has intact direct timer event evidence. Breaks are excluded.</p>
+{% elif work.status == 'completed' %}
+<p>Final direct timer evidence not verified for this review.</p>
+{% else %}
+<p>Final labour evidence is not available until the job is completed.</p>
+{% endif %}
+<p class="notice">Verified estimate-versus-actual comparison withheld: equivalent repair scope and separately approved additions have not been verified. The planning allowance comparison above is not an approved-estimate performance result. No quoting benchmark, customer price or payment is changed.</p>
+</section>{% endif %}
 <section class="panel"><h2>Job details</h2>
 <p>{{ work.kind|capitalize }} · {{ work.status.replace('_',' ') }} · HQ revision {{ work.revision }}<br>HQ work reference <code>{{ work.id }}</code></p>
 {% if work.approved_sale_price is none and work.price_pence is not none %}<p>Proposed customer price <strong>{{ money(work.price_pence) }}</strong>.</p>{% endif %}

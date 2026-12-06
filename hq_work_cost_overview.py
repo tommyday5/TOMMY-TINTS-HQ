@@ -5,11 +5,12 @@ profit, invoice, bank settlement, inventory movement or a replacement for the
 legacy job-cost log. Both ledgers and the job revision are read in one SQLite
 snapshot to avoid displaying mismatched revisions. Never assume missing = 0.
 """
+import json
 import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from customer_request_store import connect
-from hq_core_records import _schema
+from hq_core_records import _schema, approval_estimate_evidence
 from hq_work_time import _tables as _time_tables, can_edit_time
 from hq_work_materials import _tables as _material_tables
 from hq_work_expenses import _tables as _expense_tables
@@ -31,7 +32,55 @@ def cost_overview_snapshot(work_id):
         db.execute("BEGIN")
         work = cost_overview_in_snapshot(db, work_id)
         work["actual_time_costs"] = _actual_time_costs(db, work)
+        work["original_labour_review"] = _original_labour_review(db, work)
         return work
+
+
+def _original_labour_review(db, work):
+    """Owner review only; never promote planning or saved time to a benchmark."""
+    if (work["service"] != "Bodywork & Paint" or work["kind"] != "job"
+            or work["status"] not in _APPROVED or work["is_archived"]
+            or work["source_request_id"] != "HQ-" + work["id"]):
+        return None
+    result = {"estimate": None, "direct_timer_verified": False}
+    # Only an exact, unique approval transition can establish original evidence.
+    # Do not derive it from an editable cost library item or historical import.
+    rows = db.execute("""SELECT id,revision,before_value,after_value,created_at
+        FROM hq_work_audit WHERE work_id=? AND action='status'
+        ORDER BY revision,id LIMIT 101""", (work["id"],)).fetchall()
+    approvals = []
+    if len(rows) > 100:
+        return result
+    try:
+        for row in rows:
+            before, after = json.loads(row["before_value"]), json.loads(row["after_value"])
+            if not isinstance(before, dict) or not isinstance(after, dict):
+                return result
+            if after.get("status") == "approved" or "approved_labour_estimate_v1" in after:
+                approvals.append((row, before, after))
+    except (TypeError, ValueError):
+        return result
+    if len(approvals) != 1:
+        return result
+    row, before, after = approvals[0]
+    evidence = after.get("approved_labour_estimate_v1")
+    if (before.get("status") != "ready_for_review" or before.get("kind") not in ("job", "quote")
+            or after.get("status") != "approved" or after.get("kind") != "job"
+            or type(row["revision"]) is not int or not 0 < row["revision"] <= work["revision"]
+            or not isinstance(evidence, dict)
+            or any(type(evidence.get(k)) is not int for k in
+                   ("source_item_revision", "estimate_revision", "hours_hundredths"))
+            or evidence != approval_estimate_evidence(db, work["id"])):
+        return result
+    result["estimate"] = dict(evidence, approval_revision=row["revision"])
+    # Use the same conservative event replay as the linked historical review.
+    # A completed job with intact saved sessions still does not prove that all
+    # labour was captured or that separately agreed additions match the scope.
+    if work["status"] == "completed":
+        from hq_sheet_job_bridge import _direct_saved_timer_evidence
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        result["direct_timer_verified"] = _direct_saved_timer_evidence(db, tables, work["id"])
+    return result
 
 
 def _actual_time_costs(db, work):
