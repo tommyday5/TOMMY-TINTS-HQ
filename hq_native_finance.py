@@ -55,16 +55,28 @@ def capture_plan(db,row,kind):
   (revision,snapshot,capture_kind,captured_at) VALUES(?,?,?,?)""",
   (row['revision'],json.dumps(fields,sort_keys=True),kind,datetime.now(timezone.utc).isoformat()))
 
+def planning_today(now=None):
+ """UK calendar date, independent of the deployment region."""
+ return (now if now is not None else datetime.now(timezone.utc)).astimezone(ZoneInfo('Europe/London')).date()
+
 def planning_forecast(plan,bills,today):
  """Owner-entered balance minus recorded commitments only, never bank cash."""
  until=(today+timedelta(days=30)).isoformat()
  stamp=plan['balance_date']
+ age=None
+ if stamp:
+  try:
+   age=(today-date.fromisoformat(day(stamp))).days
+  except (ValueError, TypeError):
+   pass
  active=[b for b in bills if b['status']=='planned' and not b['archived'] and b['due']<=until]
  total=sum(b.get('remaining',b['amount']) for b in active) if bills else None
  reason=None
  if plan['balance'] is None or not stamp:
   reason='Reported balance and date required.'
- elif stamp>today.isoformat():
+ elif age is None:
+  reason='Balance date is invalid; correct the saved snapshot.'
+ elif age<0:
   reason='Balance date is in the future; correct the saved snapshot.'
  elif any(b['status']=='reported_paid' and (not b['status_date'] or b['status_date']>=stamp) for b in bills):
   reason='A reported payment is on or after the balance date; update the balance snapshot to a later date before using this estimate.'
@@ -72,9 +84,21 @@ def planning_forecast(plan,bills,today):
   reason='A reported supplier instalment is on or after the balance date; update the balance snapshot to a later date before using this estimate.'
  elif not bills:
   reason='No commitment records entered; actual commitments unknown.'
+ # Only a same-day owner report is current enough for today's planning, and
+ # even that is not verified cash. Preserve historical scenario arithmetic.
+ freshness=('unavailable' if plan['balance'] is None or age is None or age<0 else
+            'same_day' if age==0 else 'outside_week' if age>=7 else 'historical')
+ age_label=(f'{age} day'+('' if age==1 else 's')+' old' if age is not None and age>=0 else 'age unavailable')
+ freshness_note={
+  'same_day':'Same-day owner report only; verify current bank cash before paying bills.',
+  'historical':'Historical scenario, not available cash. Refresh the balance before using the seven-day action list.',
+  'outside_week':'Historical scenario, not available cash. Snapshot is at least seven days old; refresh before using the seven-day action list.',
+  'unavailable':'Current planning balance unavailable; update the balance and date.'}[freshness]
  return dict(as_of=today.isoformat(),through=until,planned_pence=total,
              estimate_pence=None if reason else plan['balance']-total,
-             reason=reason,bank_verified=False)
+             reason=reason,bank_verified=False,balance_date=stamp,balance_age_days=age if age is not None and age>=0 else None,
+             balance_age_label=age_label,balance_freshness=freshness,freshness_note=freshness_note,
+             scenario_label='Same-day planning scenario' if freshness=='same_day' else 'Historical scenario (not available cash)' if freshness in ('historical','outside_week') else 'Planning scenario unavailable')
 
 def transaction_archived(db,ref):
  row=db.execute('SELECT archived FROM finance_transaction_archive WHERE transaction_id=? ORDER BY revision DESC LIMIT 1',(ref,)).fetchone()
@@ -126,7 +150,7 @@ def snapshot():
   archived_transactions=[dict(r) for r in db.execute('SELECT t.* FROM finance_transactions t WHERE NOT ('+ACTIVE_TRANSACTION_SQL+') ORDER BY day DESC,id LIMIT 200')]
   archived_count=db.execute('SELECT COUNT(*) FROM finance_transactions t WHERE NOT ('+ACTIVE_TRANSACTION_SQL+')').fetchone()[0]
   transaction_history=[dict(transaction_id=r['transaction_id'],revision=r['revision'],snapshot=json.loads(r['snapshot']),capture_kind=r['capture_kind'],captured_at=r['captured_at']) for r in db.execute('SELECT * FROM finance_transaction_history ORDER BY captured_at DESC,transaction_id,revision DESC LIMIT 250')]
- return dict(plan=plan,plan_history=plan_history,forecast=planning_forecast(plan,bills,datetime.now(ZoneInfo('Europe/London')).date()),bills=bills,bill_history=bill_history,transactions=transactions,transaction_count=count,archived_transactions=archived_transactions,archived_transaction_count=archived_count,transaction_history=transaction_history,categories=CATEGORIES,bank_verified=False,source='Owner-entered HQ records',received_income=None)
+ return dict(plan=plan,plan_history=plan_history,forecast=planning_forecast(plan,bills,planning_today()),bills=bills,bill_history=bill_history,transactions=transactions,transaction_count=count,archived_transactions=archived_transactions,archived_transaction_count=archived_count,transaction_history=transaction_history,categories=CATEGORIES,bank_verified=False,source='Owner-entered HQ records',received_income=None)
 
 @finance.get('/hq/finance/command')
 @required
