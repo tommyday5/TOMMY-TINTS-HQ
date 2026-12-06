@@ -263,6 +263,30 @@ class WorkEstimateTests(unittest.TestCase):
         self.assertIn("no-store", page.headers["Cache-Control"])
         self.assertIn(b"Original explicitly approved Cost Library estimate", page.data)
         self.assertIn(b"2.75 hours", page.data)
+        self.assertIn(b"Exact saved estimate revision matches its journal", page.data)
+        self.assertIn(b"Original saved estimate note (private): Synthetic scope", page.data)
+        # Changing just the saved note would not affect the existing approval
+        # evidence fields. It must nevertheless withhold the untrusted note.
+        with app.app_context(), connect() as db:
+            db.execute("UPDATE hq_work_cost_estimates SET note=? WHERE work_id=?",
+                       ("Unverified changed scope", self.work_id))
+        changed_page = self.owner.get(path)
+        self.assertIn(b"Original estimate journal not verified; scope note withheld", changed_page.data)
+        self.assertNotIn(b"Unverified changed scope", changed_page.data)
+        self.assertNotIn(b"Original saved estimate note (private): Synthetic scope", changed_page.data)
+        with app.app_context(), connect() as db:
+            db.execute("UPDATE hq_work_cost_estimates SET note=? WHERE work_id=?",
+                       ("Synthetic scope", self.work_id))
+            event = db.execute("SELECT * FROM hq_work_cost_estimate_events WHERE work_id=?",
+                               (self.work_id,)).fetchone()
+            db.execute("DELETE FROM hq_work_cost_estimate_events WHERE work_id=?", (self.work_id,))
+        self.assertIn(b"Original estimate journal not verified; scope note withheld",
+                      self.owner.get(path).data)
+        with app.app_context(), connect() as db:
+            db.execute("INSERT INTO hq_work_cost_estimate_events VALUES (?,?,?,?,?,?,?,?)",
+                       tuple(event))
+        self.assertIn(b"Original saved estimate note (private): Synthetic scope",
+                      self.owner.get(path).data)
         self.assertIn(b"Final labour evidence is not available", page.data)
         self.assertIn(b"comparison withheld", page.data)
         with app.app_context():

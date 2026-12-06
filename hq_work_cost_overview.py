@@ -72,7 +72,39 @@ def _original_labour_review(db, work):
                    ("source_item_revision", "estimate_revision", "hours_hundredths"))
             or evidence != approval_estimate_evidence(db, work["id"])):
         return result
+    # The locked estimate row is not enough to establish its original scope
+    # note. Require its exact versioned journal state, including the note;
+    # never reconstruct from current Cost Library text or customer notes.
     result["estimate"] = dict(evidence, approval_revision=row["revision"])
+    result["estimate_journal_verified"] = False
+    result["original_estimate_note"] = None
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "hq_work_cost_estimate_events" in tables:
+        saved = db.execute("SELECT * FROM hq_work_cost_estimates WHERE work_id=?",
+                           (work["id"],)).fetchone()
+        events = db.execute("""SELECT after_state,action,occurred_at
+            FROM hq_work_cost_estimate_events WHERE work_id=? AND revision=? LIMIT 2""",
+            (work["id"], evidence["estimate_revision"])).fetchall()
+        if saved is not None and len(events) == 1:
+            event = events[0]
+            try:
+                state = json.loads(event["after_state"])
+                from datetime import datetime
+                event_time = datetime.fromisoformat(event["occurred_at"])
+                approval_time = datetime.fromisoformat(row["created_at"])
+                journal_matches = (
+                    isinstance(state, dict) and state == dict(saved)
+                    and event["action"] in ("save", "restore")
+                    and event["occurred_at"] == saved["updated_at"]
+                    and event_time.tzinfo is not None and approval_time.tzinfo is not None
+                    and event_time <= approval_time
+                    and isinstance(saved["note"], str) and len(saved["note"]) <= 300
+                )
+            except (TypeError, ValueError, OverflowError):
+                journal_matches = False
+            if journal_matches:
+                result["estimate_journal_verified"] = True
+                result["original_estimate_note"] = saved["note"].strip() or None
     # Use the same conservative event replay as the linked historical review.
     # A completed job with intact saved sessions still does not prove that all
     # labour was captured or that separately agreed additions match the scope.
