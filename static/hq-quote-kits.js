@@ -12,17 +12,28 @@
     return Number(whole) * 100 + Number(fractional.padEnd(2, '0'));
   }
 
+  function replacementMaterials(low, high, other) {
+    if (!Number.isSafeInteger(low) || !Number.isSafeInteger(high) || low < 0 || high < low)
+      throw Error('The kit cost range is unavailable.');
+    const extra = otherPence(other);
+    if (high + extra > 100000000) throw Error('The combined materials amount exceeds the quote limit.');
+    return [low + extra, high + extra];
+  }
+
   function mount(doc, fetcher, uuid) {
     const el = id => doc.getElementById(id);
     const panel = el('quoteKit');
     if (!panel) return;
     let kits = new Map(), loaded = false, loading = false, saving = false, sequence = 0, cost = null;
+    let rangeSequence = 0;
     const select = el('qKitProduct'), edit = el('qKitEdit'), used = el('qKitUsed');
     const result = el('qKitResult'), notice = el('qKitNotice'), preview = el('qKitPreview'), save = el('qKitSaveButton');
+    const rangeButton = el('qKitRangePreview'), rangeResult = el('qKitRangeResult');
     const csrf = doc.querySelector('meta[name="hq-csrf"]').content;
     function buttons() {
       preview.disabled = !loaded || loading || saving || !kits.has(select.value);
       save.disabled = !loaded || loading || saving;
+      if (rangeButton) rangeButton.disabled = preview.disabled;
     }
     async function request(data) {
       const response = await fetcher(api, data
@@ -37,7 +48,12 @@
       }
       return json;
     }
+    function clearRange() {
+      ++rangeSequence;
+      if (rangeResult) rangeResult.textContent = '';
+    }
     function clear() {
+      clearRange();
       ++sequence; cost = null; result.textContent = '';
       el('qKitApplyFields').hidden = true;
     }
@@ -91,7 +107,7 @@
     el('qKitSave').addEventListener('submit', async event => {
       event.preventDefault();
       if (saving || !loaded) return;
-      saving = true; buttons();
+      saving = true; clear(); buttons();
       const kit = kits.get(edit.value);
       try {
         const data = await request({action:'save', operation:uuid().replaceAll('-', ''), product_id:kit?.id || '',
@@ -125,11 +141,46 @@
         else result.textContent = error.message;
       }
     });
+    if (rangeButton && rangeResult) {
+      for (const id of ['qKitRangeLow','qKitRangeHigh','qKitRangeOther'])
+        el(id).addEventListener('input', clearRange);
+      el('service').addEventListener('change', clearRange);
+      el('tier').addEventListener('change', clearRange);
+      rangeButton.addEventListener('click', async () => {
+        clearRange();
+        const current = rangeSequence, kit = kits.get(select.value);
+        if (!loaded || loading || saving || !kit) return;
+        const low = el('qKitRangeLow').value.trim(), high = el('qKitRangeHigh').value.trim();
+        const other = el('qKitRangeOther').value.trim();
+        rangeResult.textContent = 'Checking the saved kit range…';
+        try {
+          if (![low, high].every(v => /^\d{1,9}(?:\.\d{1,3})?$/.test(v) && Number(v) <= 1000000)
+              || Number(low) > Number(high))
+            throw Error('Enter both ordered mixed ml bounds; blank is not zero.');
+          if (other !== '') otherPence(other);
+          const data = await request({action:'estimate_range',product:kit.id,revision:kit.revision,low,high});
+          if (current !== rangeSequence) return;
+          const [lo,hi] = replacementMaterials(data.low_pence,data.high_pence,'0');
+          const kitLabel = money.format(lo/100)+'–'+money.format(hi/100);
+          if (other === '') {
+            rangeResult.textContent = 'Partial materials range (clearcoat only): '+kitLabel+'. Other materials are unknown.';
+          } else {
+            const [totalLow,totalHigh] = replacementMaterials(lo,hi,other);
+            rangeResult.textContent = 'Clearcoat: '+kitLabel+'. Replacement materials range (kit plus declared other materials): '
+              +money.format(totalLow/100)+'–'+money.format(totalHigh/100)+'.';
+          }
+          rangeResult.textContent += ' Private planning only; never add this to the existing allowance. Nothing changed or saved.';
+        } catch (error) {
+          if (current !== rangeSequence) return;
+          if (error.status === 409) { clear(); loaded = false; await load(); notice.textContent = error.message; }
+          else rangeResult.textContent = error.message;
+        }
+      });
+    }
     el('qKitApply').addEventListener('click', () => {
       if (cost === null) return;
       try {
-        const total = cost + otherPence(el('qKitOther').value);
-        if (total > 100000000) throw Error('The combined materials amount exceeds the quote limit.');
+        const [total] = replacementMaterials(cost, cost, el('qKitOther').value);
         const custom = el('quoteUseJobFigures');
         if (el('service').value && !custom.checked) {
           custom.checked = true;
@@ -141,6 +192,6 @@
       } catch (error) {notice.textContent = error.message;}
     });
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, otherPence};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, otherPence, replacementMaterials};
   if (typeof window !== 'undefined') mount(document, window.fetch.bind(window), () => window.crypto.randomUUID());
 })();
