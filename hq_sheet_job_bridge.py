@@ -75,7 +75,7 @@ def sheet_comparison_candidate(work_id):
     """Quick local check before an explicit live read. Raises for invalid/ineligible IDs."""
     with _snapshot() as (db, tables):
         _eligible(db, tables, work_id)
-        return bool(_approved(db, tables, work_id))
+        return bool(_approved(db, tables, work_id, limit=1))
 
 
 def _same_identity(link, row):
@@ -139,16 +139,31 @@ def _compare(link, index, counts):
     return "verified", row
 
 
+def _link_counts(links):
+    return tuple(Counter(link[key] for link in links)
+                 for key in ("work_id", "job_ref", "sheet_row"))
+
+
+def _unique_link(link, counts):
+    return all(count[link[key]] == 1 for count, key in
+               zip(counts, ("work_id", "job_ref", "sheet_row")))
+
+
 def enrich_sheet_jobs(jobs, reference_counts):
     """Return worksheet records with an HQ ID only for an exact verified match."""
     with _snapshot() as (db, tables):
-        links = {r["job_ref"]: r for r in _approved(db, tables)}
+        approved = _approved(db, tables, limit=601)
+    complete = len(approved) <= 600
+    counts = _link_counts(approved)
+    links = {r["job_ref"]: r for r in approved} if complete else {}
     index = _index(jobs)
     result = {}
     for key, row in jobs.items():
         ref = row["job_id"]
         link = links.get(ref)
-        if link:
+        if not complete or (link and not _unique_link(link, counts)):
+            state, verified = "unverified", None
+        elif link:
             state, verified = _compare(link, index, reference_counts)
         else:
             count = reference_counts.get(ref, 0) if isinstance(reference_counts, dict) else 0
@@ -165,9 +180,16 @@ def compare_sheet_job(work_id, jobs, reference_counts):
     """Resolve the focused record only; never return an ambiguous sheet row."""
     with _snapshot() as (db, tables):
         _eligible(db, tables, work_id)
-        links = _approved(db, tables, work_id)
+        # A second native job claiming the same reference or worksheet row
+        # is ambiguous even when the worksheet itself has a unique reference.
+        approved = _approved(db, tables, limit=601)
+    if len(approved) > 600:
+        return {"state": "unverified", "sheet_job": None}
+    links = [link for link in approved if link["work_id"] == work_id]
     if not links:
         return {"state": "unlinked", "sheet_job": None}
+    if len(links) != 1 or not _unique_link(links[0], _link_counts(approved)):
+        return {"state": "unverified", "sheet_job": None}
     state, row = _compare(links[0], _index(jobs), reference_counts)
     return {"state": state, "sheet_job": dict(row) if row is not None else None}
 
@@ -270,14 +292,11 @@ def bodywork_link_review(jobs, reference_counts, service, *, include_timer_evide
         links = _approved(db, tables, limit=201)
         if len(links) > 200:
             return None
-        work_counts = Counter(link["work_id"] for link in links)
-        ref_counts = Counter(link["job_ref"] for link in links)
-        row_counts = Counter(link["sheet_row"] for link in links)
+        counts = _link_counts(links)
         index = _index(jobs)
         candidates = direct_saved_timer_candidates = 0
         for link in links:
-            if (work_counts[link["work_id"]] != 1 or ref_counts[link["job_ref"]] != 1
-                    or row_counts[link["sheet_row"]] != 1):
+            if not _unique_link(link, counts):
                 continue
             state, row = _compare(link, index, reference_counts)
             if state != "verified" or row.get("services") != [service]:
