@@ -32,6 +32,50 @@
     const customerScope = (work.length ? 'Included: ' + work.join('; ') + '. ' : '') + scopeLine;
     return {total: totalHundredths / 100, lines, customerScope};
   }
+  // Optional owner-entered planning bounds. Never use these as saved time or approved hours.
+  function rangePlan(read) {
+    const scope = read('bqScope');
+    const active = stages.filter(([id]) => id !== 'bqBlend' || scope === 'blend');
+    if (!active.some(([id]) => read(id+'Low').trim() || read(id+'High').trim())) return null;
+    if (!['panel','blend','check'].includes(scope)) throw Error('Choose the paint scope before reviewing a range.');
+    const lines = [];
+    for (const [id,label] of active) {
+      const low = read(id+'Low').trim(), high = read(id+'High').trim();
+      const reviewed = hundredths(read(id));
+      if (!low && !high && !reviewed && id !== 'bqBlend') continue;
+      if (!low || !high) throw Error('Enter both bounds for '+label+'. Missing hours are not zero.');
+      const min = hundredths(low), max = hundredths(high);
+      if (min > max) throw Error('Minimum exceeds maximum for '+label+'.');
+      if (id === 'bqBlend' && (!read('bqPanels').trim() || read('bqPanels').trim().length > 100 || min === 0))
+        throw Error('Name the adjacent panels and enter positive minimum blending hours.');
+      lines.push({id,label,min,max,reviewed,reviewedEntered:read(id).trim() !== ''});
+    }
+    if (!lines.some(x => x.id !== 'bqReserve' && x.max > 0)) throw Error('Enter a range for at least one active work stage.');
+    const low = lines.reduce((sum,x)=>sum+x.min,0), high = lines.reduce((sum,x)=>sum+x.max,0);
+    if (high > 50000) throw Error('The range exceeds 500 hours.');
+    return {low:low/100,high:high/100,lines,unreviewed:lines.filter(x=>!x.reviewedEntered || x.reviewed<x.min || x.reviewed>x.max).map(x=>x.label)};
+  }
+  function mountRange(doc) {
+    const get = id => doc.getElementById(id);
+    if (!get('bqRangeStatus')) return;
+    const read = id => get(id).value;
+    function renderRange() {
+      get('bqRangeBlend').hidden = read('bqScope') !== 'blend';
+      try {
+        const range = rangePlan(read);
+        get('bqRangeStatus').textContent = range
+          ? 'Owner-entered planning range: '+range.low.toFixed(2)+'–'+range.high.toFixed(2)+' active hours for entered stages only. '
+            + (range.unreviewed.length ? 'Choose or recheck reviewed hours for: '+range.unreviewed.join('; ')+'. ' : 'Entered reviewed stage hours fall within these bounds. ')
+            + 'No price calculated from this range. Estimate subject to inspection.'
+          : 'Optional: enter both bounds for each included stage. Unentered stages are not confirmed as zero.';
+      } catch (error) { get('bqRangeStatus').textContent = error.message; }
+    }
+    for (const id of [...stages.flatMap(([id])=>[id,id+'Low',id+'High']), 'bqScope','bqPanels']) {
+      get(id).addEventListener('input',renderRange);
+      get(id).addEventListener('change',renderRange);
+    }
+    renderRange();
+  }
   const photoLimit = 4;
   const photoBytes = 10 * 1024 * 1024;
   function photoKind(bytes) {
@@ -169,6 +213,7 @@
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
     mountPhotos(doc, doc.defaultView);
+    mountRange(doc);
     const read = id => get(id).value;
     let latest = 0;
     let reference = null;
@@ -272,6 +317,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
