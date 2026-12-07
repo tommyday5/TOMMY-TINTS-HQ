@@ -114,6 +114,7 @@
     return ({
       scuff: 'Consider repair/prep and refinish/finish; get a close-up in daylight to check the visible extent. Colour match and blend still require review.',
       second: 'Do not include the second panel yet. Get a whole-panel photo showing the join and inspect whether the wing is actually affected.',
+      framing: 'Take a wider daylight photo showing the whole damaged panel, its joins and adjacent panels. Colour matching and blending remain undecided until inspection; do not add blend hours or price from this photo.',
       sensor: 'Inspect the obscured area in person before assigning repair stages. Do not assume sensor, mounting or safety scope from a photo.'
     })[value] || 'Review the whole panel and damage before choosing stages.';
   }
@@ -211,6 +212,13 @@
       observer.observe(pane,{attributes:true,attributeFilter:['class']});
     }
   }
+  // Worksheet statistics are whole-job, service-only context. Neither those
+  // totals nor a broad native Paint/Repair timer proves an individual stage.
+  function historicalScopeNote(scope) {
+    if (scope === 'blend') return 'Historical scope not verified for blended work; no like-for-like comparison.';
+    if (scope === 'check') return 'Blending remains undecided; no like-for-like historical comparison.';
+    return 'Historical panel-only scope and complete labour capture are not verified; no like-for-like comparison.';
+  }
   function mount(doc, fetchReference) {
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
@@ -230,9 +238,7 @@
         if (current !== null && Number.isFinite(current) && current < result.total) {
           warnings.push('Quick Quote is using less time than your stage estimate.');
         }
-        if (guide != null && result.total < guide) {
-          warnings.push('Your stage estimate is lower than the worksheet service-only median. Check repair and blending scope before comparing.');
-        }
+        if (guide != null) warnings.push(historicalScopeNote(read('bqScope')));
         get('bqEstimate').textContent = 'Reviewed stage total: ' + result.total.toFixed(2) + ' hours. ' + warnings.join(' ');
         get('bqCustomerScope').value = result.customerScope;
         get('bqApply').disabled = false;
@@ -274,7 +280,7 @@
           ? data.sample_count + ' matching job(s) with recorded time. No benchmark shown with fewer than 3 jobs.'
           : data.sample_count + ' matching jobs: ' + data.median_hours + 'h median, up to ' + data.upper_hours
             + 'h historical maximum (rounded up to 15 minutes). Check scope before using these as a guide.';
-        get('bqReference').textContent += ' Source: Jobs worksheet, exact single service only; repair and blending scope not verified. Native timer hours are not combined.';
+        get('bqReference').textContent += ' Source: Jobs worksheet, exact single service only; repair and blending scope not verified. Native timer hours are not combined. Whole-job context only: no body-line, colour-match, blend or reserve hours inferred.';
         if (Number.isInteger(data.native_linked_review_candidates)) {
           get('bqReference').textContent += ' ' + data.native_linked_review_candidates
             + ' completed HQ job(s) with a verified worksheet link and matching saved Cost Library label for further review; not additional samples.';
@@ -319,6 +325,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
