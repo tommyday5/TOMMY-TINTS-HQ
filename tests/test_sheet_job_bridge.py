@@ -293,11 +293,20 @@ class SheetJobBridgeTests(unittest.TestCase):
             self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
             with connect() as db:
                 db.execute("DELETE FROM hq_timer_events WHERE operation_id=?", (orphan_event,))
-                db.execute("UPDATE hq_timer_sessions SET state='unknown_fixture' WHERE id=?", (timer["id"],))
+                # An unrelated unknown session must not disappear merely
+                # because it has no saved ledger entry.
+                unknown = uuid.uuid4().hex
+                db.execute("""INSERT INTO hq_timer_sessions
+                    (id,work_id,state,active_seconds,break_seconds,changed_at,
+                     revision,entry_id,allowance_minutes)
+                    VALUES(?,?,'unknown_fixture',0,0,50,0,NULL,NULL)""",
+                    (unknown,self.work))
             self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
             with connect() as db:
-                db.execute("UPDATE hq_timer_sessions SET state='saved' WHERE id=?", (timer["id"],))
+                db.execute("UPDATE hq_timer_sessions SET state='discarded' WHERE id=?", (unknown,))
             self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
+            with connect() as db:
+                db.execute("DELETE FROM hq_timer_sessions WHERE id=?", (unknown,))
             # The saved total and start/finish remain unchanged, but a shifted
             # pause changes measured active vs break time. Do not trust totals alone.
             with connect() as db:
