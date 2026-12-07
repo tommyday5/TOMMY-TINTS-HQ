@@ -39,6 +39,32 @@ class BodyworkQuoteTests(unittest.TestCase):
                          dict(sample_count=2, median_hours=None, upper_hours=None))
         self.assertEqual(actual_hour_reference({"a": rows["a"]}, {"J1": True}, SERVICE)["sample_count"], 0)
 
+    def test_draft_search_retains_exact_selected_customer_vehicle_without_save(self):
+        from hq_native_work import create_native_work, native_work_record
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
+                HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
+                HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
+            c = app.test_client()
+            with c.session_transaction() as s, auth_db() as db:
+                s.update(hq_sid=issue_session(db, "owner"), csrf="test", google_sub="owner")
+            original = native_work_record(create_native_work(dict(
+                operation_id="1" * 32, kind="quote", service="Bodywork & Paint", customer_tier="trade",
+                customer_name="Synthetic customer", email="synthetic@example.invalid",
+                make="Synthetic", model="Test", registration="AB22 AAA", notes="Original")))
+            data = dict(intent="bodywork_search", csrf="test", operation_id="2" * 32,
+                        kind="quote", service="Bodywork & Paint", customer_tier="trade",
+                        customer_id=original["customer_id"], vehicle_id=original["vehicle_id"],
+                        notes="Unsaved revised scope", q="does not match")
+            response = c.post("/hq/work/new", data=data)
+            self.assertEqual(response.status_code, 200)
+            for key in ("customer_id", "vehicle_id"):
+                self.assertIn(('value="' + original[key] + '" selected').encode(), response.data)
+            self.assertIn(b"Unsaved revised scope", response.data)
+            self.assertEqual(c.post("/hq/work/new", data={**data, "vehicle_id": "3" * 32}).status_code, 404)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
+            self.assertEqual(native_work_record(original["id"])["notes"], "Original")
+
     def test_authenticated_panel_history_and_prefill_do_not_create_work(self):
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
