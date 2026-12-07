@@ -54,6 +54,13 @@ def _original_labour_review(db, work):
             extra_state = extra["state"] if extra["state"] in ("proposed", "disputed", "closed") else "unknown"
     result = {"estimate": None, "direct_timer_verified": False,
               "extra_review_state": extra_state}
+    # Timer provenance is independent of original estimate approval. Even a
+    # job with no approved estimate can have intact directly saved labour.
+    # This does not establish comparable scope or a complete labour capture.
+    if work["status"] == "completed":
+        from hq_sheet_job_bridge import _direct_saved_timer_evidence
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        result["direct_timer_verified"] = _direct_saved_timer_evidence(db, tables, work["id"])
     # Only an exact, unique approval transition can establish original evidence.
     # Do not derive it from an editable cost library item or historical import.
     rows = db.execute("""SELECT id,revision,before_value,after_value,created_at
@@ -116,13 +123,6 @@ def _original_labour_review(db, work):
             if journal_matches:
                 result["estimate_journal_verified"] = True
                 result["original_estimate_note"] = saved["note"].strip() or None
-    # Use the same conservative event replay as the linked historical review.
-    # A completed job with intact saved sessions still does not prove that all
-    # labour was captured or that separately agreed additions match the scope.
-    if work["status"] == "completed":
-        from hq_sheet_job_bridge import _direct_saved_timer_evidence
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        result["direct_timer_verified"] = _direct_saved_timer_evidence(db, tables, work["id"])
     return result
 
 
