@@ -36,6 +36,7 @@
       if (resetReview) reviewed.checked = false;
     }
     function payload() {
+      if (doc.hidden === true) throw Error('Return to Quick Quote and calculate again.');
       const kit = getKit(), scope = read('bqScope');
       if (!kit) throw Error('Reload and choose a saved kit first.');
       if (!reviewed.checked) throw Error('Review the same repair scope and materials first.');
@@ -74,7 +75,15 @@
         observer.observe(pane,{attributes:true,attributeFilter:['class']});
       }
     }
+    // iOS can suspend an installed PWA without a window focus or pagehide event.
+    // Invalidate both the result and any outstanding request before resuming.
+    doc.addEventListener?.('visibilitychange',()=>{ if (doc.hidden === true) invalidate(); });
     view.addEventListener('pagehide',()=>invalidate());
+    view.addEventListener('pageshow',event=>{ if (event.persisted) invalidate(); });
+    for (const id of ['qPrivateRange','quoteKit']) {
+      const section = el(id);
+      section?.addEventListener('toggle',()=>{ if (section.open === false) invalidate(); });
+    }
     view.addEventListener('hq-kit-price-saved',()=>invalidate());
     view.addEventListener('focus',()=>invalidate());
     button.addEventListener('click',async () => {
@@ -217,7 +226,17 @@
       loaded = false; clear(); buttons();
       notice.textContent = 'A kit price changed. Close and reopen this section to refresh prices.';
     });
-    panel.addEventListener('toggle', () => {if (panel.open && !loaded) void load();});
+    // The reviewed single-quantity amount can be applied to a quote. Do not
+    // leave it (or a materials range) actionable after the app is suspended.
+    doc.addEventListener?.('visibilitychange', () => {if (doc.hidden === true) clear();});
+    if (view) {
+      view.addEventListener('pagehide', clear);
+      view.addEventListener('pageshow', event => {if (event.persisted) clear();});
+    }
+    panel.addEventListener('toggle', () => {
+      if (!panel.open) clear();
+      else if (!loaded) void load();
+    });
     if (panel.open) void load();
     select.addEventListener('change', () => {clear(); buttons();});
     used.addEventListener('input', clear);
