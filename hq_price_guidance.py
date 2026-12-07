@@ -222,3 +222,62 @@ def quick_quote_guidance(data, result, workbook=None):
                 service_confirmed=bool(item), assumptions=assumptions,
                 hourly_rate_pence=_pence(charge_rate),
                 hourly_rate=str(charge_rate) if charge_rate and charge_rate > 0 else None)
+
+
+def private_bodywork_price_range(*, workbook, service, tier, scope, complete,
+                                 hours_bounds, replacement_material_pence,
+                                 consumables, overhead):
+    """Price two reviewed planning scenarios against one loaded worksheet snapshot.
+
+    Internal calculation only. Callers must validate stage coverage, same repair
+    scope and the saved kit revision before supplying the replacement material
+    bounds. No VAT basis is available from this worksheet pricing engine; do not
+    compare against a proposed customer price or treat this as an approved quote.
+    """
+    if complete is not True or scope not in ("panel", "blend"):
+        raise ValueError("Complete the included stages and confirm paint scope first.")
+    if not isinstance(service, str) or not service or service not in workbook.get("services", {}):
+        raise ValueError("Choose a current Cost Library service.")
+    if tier not in ("trade", "retail"):
+        raise ValueError("Choose the reviewed pricing tier.")
+    if not isinstance(hours_bounds, (tuple, list)) or len(hours_bounds) != 2:
+        raise ValueError("Enter both active labour bounds.")
+    hours = tuple(_decimal(value) for value in hours_bounds)
+    if (any(value is None or value > 500 or value != value.quantize(PENNY) for value in hours)
+            or hours[0] > hours[1] or hours[1] == 0):
+        raise ValueError("Enter ordered active hours, up to 500 and two decimal places.")
+    if (not isinstance(replacement_material_pence, (tuple, list)) or len(replacement_material_pence) != 2
+            or any(type(value) is not int or not 0 <= value <= 100_000_000
+                   for value in replacement_material_pence)
+            or replacement_material_pence[0] > replacement_material_pence[1]):
+        raise ValueError("Review the complete replacement materials range.")
+    extras = tuple(_decimal(value) for value in (consumables, overhead))
+    if any(value is None or value > 1_000_000 or value != value.quantize(PENNY) for value in extras):
+        raise ValueError("Review consumables and overhead, including explicit zero if none.")
+
+    # The full replacement amount is passed as the custom material figure, never
+    # added to the standard service allowance. No offer is passed into either end.
+    bands = [
+        quick_quote_guidance(dict(service=service, tier=tier, use_job_figures=True,
+                                  hours=hour, materials=Decimal(pence) / 100,
+                                  consumables=extras[0], overhead=extras[1]), {}, workbook=workbook)
+        for hour, pence in zip(hours, replacement_material_pence)
+    ]
+    minimum = tuple(band["minimum_pence"] for band in bands)
+    rate = bands[0]["hourly_rate_pence"]
+    if (not rate or rate != bands[1]["hourly_rate_pence"]
+            or any(value is None for value in minimum) or minimum[0] > minimum[1]):
+        raise ValueError("The current Cost Library rate or minimum is unavailable.")
+
+    def optional_range(key):
+        values = tuple(band[key] for band in bands)
+        return list(values) if all(value is not None for value in values) and values[0] <= values[1] else None
+
+    return dict(service=service, tier=tier, scope=scope, source="adjusted_service_estimate",
+                hourly_rate_pence=rate, hours=[str(value) for value in hours],
+                replacement_material_pence=list(replacement_material_pence),
+                consumables_pence=_pence(extras[0]), overhead_pence=_pence(extras[1]),
+                minimum_pence=list(minimum), recommended_pence=optional_range("recommended_pence"),
+                premium_pence=optional_range("premium_pence"),
+                vat_basis="unverified", offer_comparison_available=False,
+                requires_owner_approval=True, estimate_subject_to_inspection=True)
