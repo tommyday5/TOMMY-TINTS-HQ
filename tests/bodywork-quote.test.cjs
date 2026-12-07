@@ -175,3 +175,56 @@ test('service-only history never supplies scope-matched stage estimates', () => 
   assert.match(photoPrompt('framing'), /wider daylight photo.*adjacent panels/);
   assert.match(photoPrompt('framing'), /do not add blend hours or price/);
 });
+
+const {optionalTradeBlend, mountTradeBlend} = require('../static/hq-bodywork-quote.js');
+const optionFixture={tier:'trade',bqScope:'panel',bqOptionEnabled:'yes',quoted:'350.10',
+  bqOptionPrice:'120.25',bqOptionPanels:'front door',bqOptionBasis:'inclusive',bqOptionChoice:'pending'};
+const option=values=>optionalTradeBlend(id=>values[id]??'');
+test('trade blend option uses reviewed selling amounts, exact pence and explicit shared VAT basis',()=>{
+  const result=option(optionFixture);
+  assert.equal(result.total,47035);
+  assert.match(result.text,/Panel-only £350.10.*\+£120.25.*£470.35 \(VAT-inclusive\)/);
+  assert.match(result.text,/not authorised/);
+  assert.match(option({...optionFixture,bqOptionChoice:'declined'}).text,/owner reports customer declined/);
+  assert.match(option({...optionFixture,bqOptionChoice:'requested'}).text,/reprice and approve revised scope/);
+  assert.equal(option({...optionFixture,tier:'retail'}),null);
+  assert.equal(option({...optionFixture,bqScope:'blend'}),null);
+  assert.equal(option({...optionFixture,bqOptionEnabled:''}),null);
+  for(const [key,value] of [['quoted',''],['bqOptionPrice',''],['bqOptionPrice','0'],
+    ['bqOptionPrice','1.001'],['bqOptionPrice','-5'],['bqOptionBasis',''],['bqOptionBasis','toString'],
+    ['bqOptionPanels',''],['bqOptionChoice','unknown']]) {
+    assert.throws(()=>option({...optionFixture,[key]:value}));
+  }
+  const original=estimate({...base,bqScope:'panel'});
+  assert.deepEqual(estimate({...base,bqScope:'panel',...optionFixture}),original);
+});
+test('optional blend handoff requires exact reviewed inputs; draft never adds time or selling price',()=>{
+  const ids=[...Object.keys(optionFixture),'bqTradeOption','bqOptionReviewed','bqOptionFields','bqOptionStatus','hours','quoteMaterials'];
+  const elements=Object.fromEntries(ids.map(id=>[id,{value:optionFixture[id]??'',checked:false,events:{},
+    addEventListener(name,fn){this.events[name]=fn;}}]));
+  const events={}, viewEvents={};
+  const doc={getElementById:id=>elements[id],addEventListener:(n,f)=>{events[n]=f;},
+    defaultView:{addEventListener:(n,f)=>{viewEvents[n]=f;}}};
+  const review=elements.bqOptionReviewed, enabled=elements.bqOptionEnabled;
+  enabled.checked=true; elements.hours.value='5';elements.quoteMaterials.value='40';
+  const controller=mountTradeBlend(doc);
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  review.checked=true; review.events.change();
+  assert.match(controller.draftNote(),/Private trade option review.*£470.35/);
+  assert.equal(elements.hours.value,'5');
+  assert.equal(elements.quoted.value,'350.10');
+  assert.equal(elements.quoteMaterials.value,'40');
+  elements.quoted.value='351.10';
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  review.checked=true; review.events.change();
+  assert.match(controller.draftNote(),/£471.35/);
+  doc.hidden=true; events.visibilitychange();
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  review.checked=true; review.events.change();
+  elements.bqOptionChoice.value='requested';elements.bqOptionChoice.events.change();
+  assert.equal(review.checked,false);
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  elements.tier.value='retail';elements.tier.events.change();
+  assert.equal(enabled.checked,false);
+  assert.equal(controller.draftNote(),'');
+});
