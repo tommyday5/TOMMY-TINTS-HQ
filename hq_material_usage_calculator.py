@@ -286,3 +286,108 @@ def quote_clearcoat_kit():
     response = current_app.json.response(payload)
     response.headers['Cache-Control'] = 'private, no-store'
     return response, status
+
+
+def reviewed_bodywork_hours(data):
+    """Recompute bounds from explicit applicable stages; never trust client totals."""
+    scope = data.get('scope')
+    stages = ('repair', 'lines', 'match', 'paint', 'reserve')
+    if scope == 'blend':
+        panels = data.get('panels')
+        if not isinstance(panels, str) or not panels.strip() or len(panels.strip()) > 100:
+            raise ValueError('Name the adjacent panels included in the estimate.')
+        stages += ('blend',)
+    elif scope != 'panel':
+        raise ValueError('Confirm paint scope before pricing.')
+    bounds = data.get('stages')
+    if not isinstance(bounds, dict) or set(bounds) != set(stages):
+        raise ValueError('Review both bounds for every applicable stage, including explicit zero.')
+    low = high = Decimal(0)
+    active = False
+    for name in stages:
+        pair = bounds[name]
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError('Review both bounds for every applicable stage.')
+        lo, hi = (Decimal(number(value, 2, 500)) for value in pair)
+        if lo > hi or (name == 'blend' and lo == 0):
+            raise ValueError('Enter ordered bounds and positive minimum blending hours.')
+        low += lo
+        high += hi
+        active = active or (name != 'reserve' and hi > 0)
+    if not active or high > 500:
+        raise ValueError('Review active work stages within the 500-hour limit.')
+    return str(low), str(high)
+
+
+@native_work.post('/api/hq/quote/private-bodywork-range')
+@required
+def quote_private_bodywork_range():
+    """Read-only owner estimate; no quote, customer, material ledger or price writes."""
+    import time
+    import requests
+    from hq_sheets_live import read_workbook_with_access_token
+    from hq_price_guidance import private_bodywork_price_range
+    try:
+        csrf = session.get('csrf')
+        if not csrf or not secrets.compare_digest(request.headers.get('X-HQ-CSRF', ''), csrf):
+            payload, status = {'error': 'Refresh HQ before trying again.'}, 403
+        elif request.content_length is None or request.content_length > 8192:
+            payload, status = {'error': 'Invalid range request size.'}, 413
+        elif not request.is_json or not isinstance(data := request.get_json(silent=True), dict):
+            payload, status = {'error': 'Invalid range request.'}, 400
+        else:
+            hours = reviewed_bodywork_hours(data)
+            if data.get('materials_reviewed') is not True:
+                raise ValueError('Confirm that other materials cover the same scope and exclude clearcoat.')
+            service, tier = data.get('service'), data.get('tier')
+            if not isinstance(service, str) or not service.strip() or len(service) > 200 or tier not in ('trade', 'retail'):
+                raise ValueError('Choose the reviewed Cost Library service and pricing tier.')
+            pid = ident(data.get('product'))
+            revision = data.get('revision')
+            if type(revision) is not int:
+                raise ValueError('Choose the current saved kit revision.')
+            if not storage_ready():
+                raise RuntimeError('Persistent HQ storage required.')
+            low = Decimal(number(data.get('low'), 3, 1000000))
+            high = Decimal(number(data.get('high'), 3, 1000000))
+            other = Decimal(number(data.get('other'), 2, 1000000))
+            consumables = number(data.get('consumables'), 2, 1000000)
+            overhead = number(data.get('overhead'), 2, 1000000)
+            if low > high:
+                raise ValueError('Minimum mixed usage exceeds maximum.')
+            def current_kit():
+                kit = next((p for p in quote_kits() if p['id'] == pid), None)
+                if kit is None or kit['revision'] != revision:
+                    raise StaleWorkRecordError('Kit price changed or is unavailable. Reload and calculate again.')
+                return kit
+            kit = current_kit()
+            def replacement(used):
+                cost = Decimal(0) if used == 0 else Decimal(cost_line(dict(
+                    kit['basis'], name=kit['name'], used_quantity=str(used), waste_percent='0'))['cost'])
+                return int((cost + other) * 100)
+            materials = (replacement(low), replacement(high))
+            entry = current_app.extensions['hq_sheets_connection']()
+            if not entry or entry[1] <= time.time():
+                payload, status = {'error': 'Reconnect Google Sheets to read current Cost Library pricing.'}, 401
+            else:
+                workbook = read_workbook_with_access_token(entry[0], include_price_guidance=True)
+                estimate = private_bodywork_price_range(
+                    workbook=workbook, service=service, tier=tier, scope=data['scope'],
+                    complete=True, hours_bounds=hours, replacement_material_pence=materials,
+                    consumables=consumables, overhead=overhead)
+                # Reject a pack updated while the worksheet request was in flight.
+                if current_kit() != kit:
+                    raise StaleWorkRecordError('Kit price changed. Reload and calculate again.')
+                payload, status = dict(estimate, product=pid, product_revision=revision,
+                                       snapshot_only=True), 200
+    except StaleWorkRecordError as exc:
+        payload, status = {'error': str(exc)}, 409
+    except (TypeError, ValueError) as exc:
+        payload, status = {'error': str(exc)}, 400
+    except requests.RequestException:
+        payload, status = {'error': 'Could not refresh the Cost Library. Try again.'}, 502
+    except (RuntimeError, sqlite3.Error, KeyError):
+        payload, status = {'error': 'Private range pricing is temporarily unavailable.'}, 503
+    response = current_app.json.response(payload)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response, status
