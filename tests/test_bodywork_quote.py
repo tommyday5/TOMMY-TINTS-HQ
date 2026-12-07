@@ -58,6 +58,24 @@ class BodyworkQuoteTests(unittest.TestCase):
             search = c.post("/hq/work/new", data={**data, "csrf": "test", "q": "test customer"})
             self.assertEqual(search.status_code, 200)
             self.assertIn(b"Body-line repair; check &amp; blend", search.data)
+            self.assertIn(b'form="nativeWorkForm" name="intent" value="bodywork_search" formnovalidate', response.data)
+            operation = "a" * 32
+            edited = dict(intent="bodywork_search", csrf="test", operation_id=operation,
+                          kind="quote", service="Bodywork & Paint", customer_tier="retail",
+                          notes="Revised panel only; no blend", customer_name="Synthetic unfinished",
+                          email="partial", make="Synthetic", model_unknown="yes",
+                          preferred_date="2026-12-09", q="no matching customer")
+            searched = c.post("/hq/work/new", data=edited)
+            self.assertEqual(searched.status_code, 200)
+            self.assertIn(b"Revised panel only; no blend", searched.data)
+            self.assertIn(b'value="retail" selected', searched.data)
+            self.assertIn(b'value="Synthetic unfinished"', searched.data)
+            self.assertIn(b'value="partial"', searched.data)
+            self.assertIn(b'value="2026-12-09"', searched.data)
+            self.assertIn(('name="operation_id" value="' + operation + '"').encode(), searched.data)
+            self.assertEqual(c.post("/hq/work/new", data={**edited, "csrf": "wrong"}).status_code, 403)
+            self.assertEqual(c.post("/hq/work/new", data={**edited, "customer_id": "b" * 32}).status_code, 404)
+            self.assertEqual(c.post("/hq/work/new", data={**edited, "operation_id": "invalid"}).status_code, 400)
             with connect() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
             with patch("app._google_connection", return_value=("mock-token", float("inf"))), patch(
