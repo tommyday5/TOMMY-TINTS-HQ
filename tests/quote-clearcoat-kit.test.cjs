@@ -106,7 +106,8 @@ test('combined private preview reads raw stages and saved revision and rejects o
     emit(name,target=this){ return this.listeners[name]?.({type:name,target}); }
   }
   const fields=new Map(), get=id=>{if(!fields.has(id))fields.set(id,new Field());return fields.get(id);};
-  const view=new Field(), doc={getElementById:get,defaultView:view};
+  const view=new Field(), doc=new Field();
+  Object.assign(doc,{getElementById:get,defaultView:view,hidden:false});
   const set=(id,value)=>{get(id).value=value;};
   const edit=(id,value)=>{set(id,value);get('calculator').emit('input',get(id));};
   set('service','Synthetic repair');set('tier','trade');set('bqScope','panel');
@@ -152,4 +153,60 @@ test('combined private preview reads raw stages and saved revision and rejects o
   assert.equal(stale,1);assert.match(get('qPrivateResult').textContent,/Saved kit changed/);
   assert.equal(get('qPrivateReviewed').checked,false);
   await click();assert.equal(requests.length,4);
+  kit={id:'kit',revision:1};review();const fifth=click();
+  doc.hidden=true;doc.emit('visibilitychange');
+  finish();await fifth;doc.hidden=false;
+  assert.equal(get('qPrivateResult').textContent,'');
+  assert.equal(get('qPrivateReviewed').checked,false);
+  review();const sixth=click();finish();await sixth;
+  assert.match(get('qPrivateResult').textContent,/£190/);
+  get('qPrivateRange').open=false;get('qPrivateRange').emit('toggle');
+  assert.equal(get('qPrivateResult').textContent,'');
+  get('qPrivateRange').open=true;
+  review();const seventh=click();view.emit('pageshow',{persisted:true});
+  // The stub emit supplies only target/type; dispatch the persisted browser event directly.
+  view.listeners.pageshow({persisted:true});finish();await seventh;
+  assert.equal(get('qPrivateResult').textContent,'');
+});
+
+
+test('backgrounding and closing quote sections invalidate reviewed and in-flight kit amounts', async () => {
+  const {mount} = require('../static/hq-quote-kits.js');
+  class Field {
+    value=''; checked=false; open=true; textContent=''; listeners={};
+    addEventListener(name,fn){ (this.listeners[name] ||= []).push(fn); }
+    emit(name,extra={}){return Promise.all((this.listeners[name] || []).map(fn=>fn({type:name,target:this,...extra})));}
+    replaceChildren(){} append(){}
+  }
+  const fields=new Map(), get=id=>{if(!fields.has(id))fields.set(id,new Field());return fields.get(id);};
+  const view=new Field(), doc=new Field();
+  Object.assign(doc,{getElementById:get,defaultView:view,hidden:false,createElement:()=>new Field(),querySelector:()=>({content:'csrf'})});
+  get('quoteMaterials').value='38.51';get('qKitOther').value='26.51';
+  const response=value=>({ok:true,json:async()=>value});
+  let pending;
+  mount(doc,async (_url,options)=>{
+    if(!options.body)return response({kits:[{id:'kit',name:'Synthetic',revision:1,basis:{clear_ml:'5000',hardener_ml:'2500',purchase_price:'100'}}]});
+    const data=JSON.parse(options.body);
+    if(data.action==='estimate_range')return new Promise(resolve=>{pending=()=>resolve(response({low_pence:400,high_pence:800}));});
+    return response({cost_pence:800});
+  },()=> 'synthetic');
+  await new Promise(resolve=>setImmediate(resolve));
+  get('qKitUsed').value='600';await get('qKitPreview').emit('click');
+  assert.match(get('qKitResult').textContent,/£8\.00/);
+  doc.hidden=true;await doc.emit('visibilitychange');
+  doc.hidden=false;await doc.emit('visibilitychange');
+  assert.equal(get('qKitResult').textContent,'');
+  assert.equal(get('qKitApplyFields').hidden,true);
+  await get('qKitApply').emit('click');
+  assert.equal(get('quoteMaterials').value,'38.51');
+  get('qKitRangeLow').value='300';get('qKitRangeHigh').value='600';
+  const range=get('qKitRangePreview').emit('click');
+  doc.hidden=true;await doc.emit('visibilitychange');doc.hidden=false;
+  pending();await range;
+  assert.equal(get('qKitRangeResult').textContent,'');
+  await get('qKitPreview').emit('click');
+  get('quoteKit').open=false;await get('quoteKit').emit('toggle');
+  assert.equal(get('qKitResult').textContent,'');
+  await get('qKitApply').emit('click');
+  assert.equal(get('quoteMaterials').value,'38.51');
 });
