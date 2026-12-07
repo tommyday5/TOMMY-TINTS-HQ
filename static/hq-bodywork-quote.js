@@ -236,9 +236,11 @@
     }
     const base = pence(read('quoted'), 'panel-only price');
     const extra = pence(read('bqOptionPrice'), 'additional blend price');
-    const basis = {inclusive:'VAT-inclusive', exclusive:'VAT-exclusive', not_charged:'VAT not charged'}[read('bqOptionBasis')];
+    const bases = {inclusive:'VAT-inclusive', exclusive:'VAT-exclusive', not_charged:'VAT not charged'};
+    const basis = Object.hasOwn(bases,read('bqOptionBasis')) ? bases[read('bqOptionBasis')] : null;
     if (!basis) throw Error('Confirm the same VAT basis applies to both amounts.');
-    const choice = {pending:'not yet decided', declined:'owner reports customer declined', requested:'owner reports customer requested blend; reprice and approve revised scope before work'}[read('bqOptionChoice')];
+    const choices = {pending:'not yet decided', declined:'owner reports customer declined', requested:'owner reports customer requested blend; reprice and approve revised scope before work'};
+    const choice = Object.hasOwn(choices,read('bqOptionChoice')) ? choices[read('bqOptionChoice')] : null;
     if (!choice) throw Error('Choose the recorded customer decision (or not yet decided).');
     const pounds = n => '£'+(n/100).toFixed(2);
     return {base,extra,total:base+extra, text:'Panel-only '+pounds(base)+'; optional adjacent blend ('+panels+') +'+pounds(extra)
@@ -261,8 +263,12 @@
         return option;
       } catch(error) { status.textContent=error.message; return null; }
     }
-    for (const id of ['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice',
-      'quoted','service','workDescription','hours','quoteMaterials','consumables','overhead','quoteUseJobFigures',...stages.map(x=>x[0]),'bqPanels']) {
+    const inputs=['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice',
+      'quoted','service','workDescription','hours','quoteMaterials','consumables','overhead','quoteUseJobFigures',...stages.map(x=>x[0]),'bqPanels'];
+    const signature=()=>JSON.stringify(inputs.map(id=>[get(id)?.value,get(id)?.checked]));
+    let reviewedSignature=null;
+    reviewed.addEventListener('change',()=>{reviewedSignature=reviewed.checked && render() ? signature() : null;});
+    for (const id of inputs) {
       const el=get(id);
       if (!el) continue;
       for (const event of ['input','change']) el.addEventListener(event,()=>{reviewed.checked=false;render();});
@@ -274,7 +280,7 @@
     return {draftNote() {
       if (!enabled.checked) return '';
       const option=render();
-      if (!option || !reviewed.checked) throw Error('Review the optional blend or turn it off before continuing.');
+      if (!option || !reviewed.checked || reviewedSignature!==signature()) throw Error('Review the optional blend or turn it off before continuing.');
       return 'Private trade option review: '+option.text;
     }};
   }
