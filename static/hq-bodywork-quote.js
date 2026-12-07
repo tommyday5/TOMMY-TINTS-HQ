@@ -252,30 +252,56 @@
     if (!get('bqTradeOption')) return null;
     const enabled=get('bqOptionEnabled'), reviewed=get('bqOptionReviewed'), status=get('bqOptionStatus');
     const read=id=>id==='bqOptionEnabled' ? (enabled.checked?'yes':'') : get(id).value;
+    // A reported choice belongs to the actual offer, not merely the review checkbox.
+    const choiceField=get('bqOptionChoice');
+    const terms=()=>JSON.stringify(['tier','bqScope','bqOptionEnabled','bqOptionPanels',
+      'bqOptionPrice','bqOptionBasis','quoted','service','workDescription'].map(id=>[get(id)?.value,get(id)?.checked]));
+    let lastTerms=terms(), choiceReset=false, reviewedSignature=null;
+    function invalidate() { reviewed.checked=false; reviewedSignature=null; }
     function render() {
       const eligible=read('tier')==='trade' && ['panel','check'].includes(read('bqScope'));
       get('bqTradeOption').hidden=!eligible;
-      if (!eligible) { enabled.checked=false; reviewed.checked=false; }
+      if (!eligible) { enabled.checked=false; invalidate(); }
+      const currentTerms=terms();
+      if (currentTerms!==lastTerms) {
+        lastTerms=currentTerms;
+        invalidate();
+        if (choiceField.value!=='pending') {
+          choiceField.value='pending';
+          choiceReset=true;
+        }
+      }
       get('bqOptionFields').hidden=!eligible || !enabled.checked;
       try {
         const option=optionalTradeBlend(read);
-        status.textContent=option ? option.text+' Review before carrying it into a private draft.' : '';
+        status.textContent=option ? option.text+(choiceReset ? ' Offer changed: confirm the customer choice for these terms again.' : '')+' Review before carrying it into a private draft.' : '';
         return option;
       } catch(error) { status.textContent=error.message; return null; }
     }
     const inputs=['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice',
       'quoted','service','workDescription','hours','quoteMaterials','consumables','overhead','quoteUseJobFigures',...stages.map(x=>x[0]),'bqPanels'];
     const signature=()=>JSON.stringify(inputs.map(id=>[get(id)?.value,get(id)?.checked]));
-    let reviewedSignature=null;
-    reviewed.addEventListener('change',()=>{reviewedSignature=reviewed.checked && render() ? signature() : null;});
+    reviewed.addEventListener('change',()=>{
+      const option=render();
+      reviewedSignature=reviewed.checked && option ? signature() : null;
+    });
     for (const id of inputs) {
       const el=get(id);
       if (!el) continue;
-      for (const event of ['input','change']) el.addEventListener(event,()=>{reviewed.checked=false;render();});
+      for (const event of ['input','change']) el.addEventListener(event,()=>{
+        invalidate();
+        if (id==='bqOptionChoice') choiceReset=false;
+        render();
+      });
     }
     const view=doc.defaultView;
-    if (view) view.addEventListener('pagehide',()=>{reviewed.checked=false;});
-    doc.addEventListener('visibilitychange',()=>{if(doc.hidden) reviewed.checked=false;});
+    if (view) view.addEventListener('pagehide',invalidate);
+    doc.addEventListener('visibilitychange',()=>{if(doc.hidden) invalidate();});
+    const pane=get('calculator');
+    if (pane && view?.MutationObserver) {
+      const observer=new view.MutationObserver(()=>{if(pane.classList.contains('hidden')) invalidate();});
+      observer.observe(pane,{attributes:true,attributeFilter:['class']});
+    }
     render();
     return {draftNote() {
       if (!enabled.checked) return '';
