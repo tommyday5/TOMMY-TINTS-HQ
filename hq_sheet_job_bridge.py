@@ -249,8 +249,20 @@ def _direct_saved_timer_evidence(db, tables, work_id):
     """
     if not {"hq_work_time_entries", "hq_timer_sessions", "hq_timer_events"}.issubset(tables):
         return False
+    # Only terminal saved/discarded sessions may exist for a completed
+    # candidate. Unknown states must not silently disappear from the join.
     if db.execute("""SELECT 1 FROM hq_timer_sessions WHERE work_id=?
-        AND state IN ('running','paused','review') LIMIT 1""", (work_id,)).fetchone():
+        AND (state IS NULL OR state NOT IN ('saved','discarded')) LIMIT 1""",
+        (work_id,)).fetchone():
+        return False
+    # A job's original event stream must refer to a session belonging to
+    # that exact job. Otherwise a lost or cross-job session can hide an
+    # entire interval from the saved-entry replay.
+    if db.execute("""SELECT 1 FROM hq_timer_events v
+        WHERE v.work_id=? AND NOT EXISTS (
+            SELECT 1 FROM hq_timer_sessions t
+            WHERE t.id=v.session_id AND t.work_id=v.work_id
+        ) LIMIT 1""", (work_id,)).fetchone():
         return False
     # Check the reverse link as well: an orphaned saved session (or another
     # session claiming the same entry) must not disappear from the forward
