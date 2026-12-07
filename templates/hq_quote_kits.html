@@ -19,6 +19,15 @@
     <button type="button" id="qKitRangePreview" disabled>Check private materials range</button>
     <p id="qKitRangeResult" role="status"></p>
   </details>
+  <details id="qPrivateRange"><summary><strong>Combined private quotation range</strong></summary>
+    <p class="muted">Complete the labour ranges in Bodywork time &amp; paint scope and the mixed-kit range above. This calculation uses the selected Cost Library service and saved trade/retail rate, not manual quote overrides or the existing materials allowance. Estimate subject to inspection. No quote, customer price or approval is changed.</p>
+    <label for="qPrivateConsumables">Consumables for the whole selected scope (£)</label><input id="qPrivateConsumables" type="number" min="0" max="1000000" step=".01" inputmode="decimal" placeholder="Enter 0 if reviewed none">
+    <label for="qPrivateOverhead">Additional overhead for the whole selected scope (£)</label><input id="qPrivateOverhead" type="number" min="0" max="1000000" step=".01" inputmode="decimal" placeholder="Enter 0 if reviewed none">
+    <label><input id="qPrivateReviewed" type="checkbox"> I reviewed both bounds for all applicable stages, the paint scope and all other materials excluding this clearcoat kit, for the same repair.</label>
+    <button type="button" id="qPrivatePreview" disabled>Calculate fresh private range</button>
+    <p id="qPrivateResult" role="status"></p>
+    <p class="muted">VAT basis is not verified; this is not a comparison with an agreed or proposed customer price. Recalculate before relying on the snapshot. No photos are sent.</p>
+  </details>
   <details id="qKitSetup"><summary>Set up or update a kit</summary>
     <form id="qKitSave">
       <label for="qKitEdit">Kit to set up</label><select id="qKitEdit"><option value="">New kit</option></select>

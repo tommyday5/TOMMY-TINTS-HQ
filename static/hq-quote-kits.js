@@ -20,6 +20,120 @@
     return [low + extra, high + extra];
   }
 
+  // Read-only combined preview. The server computes totals from raw reviewed inputs.
+  function mountPrivateRange(doc, fetcher, csrf, getKit, staleKit = () => {}) {
+    const el = id => doc.getElementById(id);
+    const button = el('qPrivatePreview'), result = el('qPrivateResult');
+    const view = doc.defaultView;
+    if (!view || !button || !result) return null;
+    const reviewed = el('qPrivateReviewed');
+    let sequence = 0;
+    const stageNames = ['Repair','Lines','Match','Paint','Reserve'];
+    const read = id => el(id).value.trim();
+    function invalidate(resetReview = true) {
+      ++sequence;
+      result.textContent = '';
+      if (resetReview) reviewed.checked = false;
+    }
+    function payload() {
+      const kit = getKit(), scope = read('bqScope');
+      if (!kit) throw Error('Reload and choose a saved kit first.');
+      if (!reviewed.checked) throw Error('Review the same repair scope and materials first.');
+      if (!['panel','blend'].includes(scope)) throw Error('Confirm paint scope first.');
+      const stages = {};
+      for (const stage of [...stageNames, ...(scope === 'blend' ? ['Blend'] : [])]) {
+        const pair = [read('bq'+stage+'Low'),read('bq'+stage+'High')];
+        if (pair.some(v => v === '')) throw Error('Review both bounds for every applicable stage; blank is not zero.');
+        stages[stage.toLowerCase()] = pair;
+      }
+      const data = {service:read('service'), tier:read('tier'), scope,
+        stages, product:kit.id, revision:kit.revision,
+        low:read('qKitRangeLow'), high:read('qKitRangeHigh'), other:read('qKitRangeOther'),
+        materials_reviewed:true, consumables:read('qPrivateConsumables'), overhead:read('qPrivateOverhead')};
+      if (scope === 'blend') data.panels = read('bqPanels');
+      if (![data.service,data.low,data.high,data.other,data.consumables,data.overhead].every(Boolean))
+        throw Error('Choose a service and enter all material and additional cost amounts; use explicit zero when reviewed none.');
+      return data;
+    }
+    function formatRange(values) {
+      if (!Array.isArray(values) || values.length !== 2 ||
+          !values.every(v => Number.isSafeInteger(v) && v >= 0) || values[0] > values[1])
+        throw Error('The current Cost Library range is unavailable.');
+      return values.map(v=>money.format(v/100)).join('–');
+    }
+    // Invalidate when any Quick Quote input changes, including manual overrides.
+    const pane = el('calculator');
+    if (pane) {
+      const changed = event => invalidate(event.target !== reviewed);
+      pane.addEventListener('input',changed,true);
+      pane.addEventListener('change',changed,true);
+      if (view.MutationObserver) {
+        const observer = new view.MutationObserver(() => {
+          if (pane.classList.contains('hidden')) invalidate();
+        });
+        observer.observe(pane,{attributes:true,attributeFilter:['class']});
+      }
+    }
+    view.addEventListener('pagehide',()=>invalidate());
+    view.addEventListener('hq-kit-price-saved',()=>invalidate());
+    view.addEventListener('focus',()=>invalidate());
+    button.addEventListener('click',async () => {
+      invalidate(false);
+      const current = sequence;
+      let data;
+      try { data = payload(); }
+      catch (error) { result.textContent = error.message; return; }
+      const fingerprint = JSON.stringify(data);
+      const stillCurrent = () => {
+        if (current !== sequence) return false;
+        try { return fingerprint === JSON.stringify(payload()); }
+        catch { return false; }
+      };
+      result.textContent = 'Reading current saved pricing…';
+      try {
+        const response = await fetcher('/api/hq/quote/private-bodywork-range',{
+          method:'POST', credentials:'same-origin', cache:'no-store',
+          headers:{'Content-Type':'application/json','X-HQ-CSRF':csrf}, body:fingerprint});
+        if (!stillCurrent()) { if (current === sequence) invalidate(); return; }
+        if (response.redirected || response.status === 401 || response.status === 403)
+          throw Error('Refresh HQ and check your Google Sheets connection before calculating again.');
+        if (response.status === 409) {
+          result.textContent = 'Saved kit changed. Close and reopen the kit section to refresh, then calculate again.';
+          reviewed.checked = false;
+          staleKit();
+          return;
+        }
+        if (response.status === 400) throw Error('Review all stage bounds, paint scope, kit quantities and costs; the calculation was not accepted.');
+        if (!response.ok) throw Error('Current Cost Library pricing is unavailable. Try again.');
+        const value = await response.json();
+        if (!stillCurrent()) { if (current === sequence) invalidate(); return; }
+        if (value.snapshot_only !== true || value.product !== data.product ||
+            value.product_revision !== data.revision || value.service !== data.service ||
+            value.tier !== data.tier || value.scope !== data.scope ||
+            value.offer_comparison_available !== false ||
+            !Number.isSafeInteger(value.hourly_rate_pence) || value.hourly_rate_pence <= 0)
+          throw Error('The returned pricing basis could not be verified. Calculate again.');
+        const minimum = formatRange(value.minimum_pence);
+        const materials = formatRange(value.replacement_material_pence);
+        result.textContent = 'Private Cost Library minimum planning range: '+minimum+
+          '. Saved '+data.tier+' rate: '+money.format(value.hourly_rate_pence/100)+'/h.'+
+          ' Replacement materials: '+materials+'. VAT basis unverified; no offer comparison.'+
+          ' Estimate subject to inspection. Nothing saved or sent.';
+      } catch (error) {
+        if (!stillCurrent()) { if (current === sequence) invalidate(); return; }
+        // Do not echo network or arbitrary server errors.
+        const safe = ['Refresh HQ and check your Google Sheets connection before calculating again.',
+          'Saved kit changed. Close and reopen the kit section to refresh, then calculate again.',
+          'Review all stage bounds, paint scope, kit quantities and costs; the calculation was not accepted.',
+          'Current Cost Library pricing is unavailable. Try again.',
+          'The returned pricing basis could not be verified. Calculate again.',
+          'The current Cost Library range is unavailable.'];
+        result.textContent = safe.includes(error.message) ? error.message : 'Private range unavailable. Try again.';
+      }
+    });
+    return {invalidate, button};
+  }
+
   function mount(doc, fetcher, uuid) {
     const el = id => doc.getElementById(id);
     const panel = el('quoteKit');
@@ -30,10 +144,14 @@
     const result = el('qKitResult'), notice = el('qKitNotice'), preview = el('qKitPreview'), save = el('qKitSaveButton');
     const rangeButton = el('qKitRangePreview'), rangeResult = el('qKitRangeResult');
     const csrf = doc.querySelector('meta[name="hq-csrf"]').content;
+    const privateRange = mountPrivateRange(doc, fetcher, csrf,
+      () => loaded && !loading && !saving ? kits.get(select.value) : null,
+      () => { loaded = false; buttons(); });
     function buttons() {
       preview.disabled = !loaded || loading || saving || !kits.has(select.value);
       save.disabled = !loaded || loading || saving;
       if (rangeButton) rangeButton.disabled = preview.disabled;
+      if (privateRange) privateRange.button.disabled = preview.disabled;
     }
     async function request(data) {
       const response = await fetcher(api, data
@@ -53,6 +171,7 @@
       if (rangeResult) rangeResult.textContent = '';
     }
     function clear() {
+      if (privateRange) privateRange.invalidate();
       clearRange();
       ++sequence; cost = null; result.textContent = '';
       el('qKitApplyFields').hidden = true;
@@ -192,6 +311,6 @@
       } catch (error) {notice.textContent = error.message;}
     });
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, otherPence, replacementMaterials};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, mountPrivateRange, otherPence, replacementMaterials};
   if (typeof window !== 'undefined') mount(document, window.fetch.bind(window), () => window.crypto.randomUUID());
 })();
