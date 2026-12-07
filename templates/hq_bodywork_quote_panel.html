@@ -40,6 +40,22 @@
 <label for="bqBlend">Additional blending hours</label><input id="bqBlend" type="number" min="0" max="500" step=".01" inputmode="decimal">
 <label for="bqPanels">Adjacent panels included</label><input id="bqPanels" maxlength="100" placeholder="e.g. front door and rear quarter">
 </div>
+<details id="bqTradeOption" hidden>
+<summary><strong>Optional trade blend — private price comparison</strong></summary>
+<p>Keep the panel-only scope and existing proposed customer price below unchanged. Use the existing Quick Quote calculator to review the additional blend labour, materials, consumables and selling price separately. Enter only the reviewed additional selling amount here, not the material cost. No rate or VAT status is inferred.</p>
+<label><input type="checkbox" id="bqOptionEnabled"> Prepare a separately priced optional blend</label>
+<div id="bqOptionFields" hidden>
+<label for="bqOptionPanels">Optional adjacent panels</label><input id="bqOptionPanels" maxlength="100" placeholder="e.g. front door">
+<label for="bqOptionPrice">Additional selling price for blend (£)</label><input id="bqOptionPrice" type="number" min=".01" max="999999.99" step=".01" inputmode="decimal">
+<label for="bqOptionBasis">Same VAT basis for base and additional prices</label>
+<select id="bqOptionBasis"><option value="">Confirm both amounts use the same basis</option><option value="inclusive">Both VAT-inclusive</option><option value="exclusive">Both VAT-exclusive</option><option value="not_charged">VAT not charged on either (confirm applicability)</option></select>
+<label for="bqOptionChoice">Customer choice (owner-reported, not an approval)</label>
+<select id="bqOptionChoice"><option value="pending">Not yet decided</option><option value="declined">Customer declined the optional blend</option><option value="requested">Customer requested blend — revised approval needed</option></select>
+<p id="bqOptionStatus" role="status"></p>
+<label><input type="checkbox" id="bqOptionReviewed"> I reviewed both selling amounts, scope, VAT basis and customer choice; carry this note into the private draft.</label>
+<p class="muted">Nothing is automatically added to hours, price, approved scope or customer documents. A request for blending still needs the normal revised quote and approval. Turn this option off to continue with a standard panel-only draft.</p>
+</div>
+</details>
 <label for="bqReserve">Extra active time for uncertain work (hours)</label>
 <input id="bqReserve" type="number" min="0" max="500" step=".01" inputmode="decimal">
 <details id="bqStageRange">
