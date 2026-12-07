@@ -31,6 +31,14 @@ class BodyworkQuoteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             actual_hour_reference({}, None, SERVICE)
 
+    def test_reference_rejects_duplicate_detailed_identity_even_with_unique_full_count(self):
+        rows = {"a": job("J1", "4"), "b": job("J1", "9"),
+                "c": job("J2", "5"), "d": job("J3", "6")}
+        counts = {"J1": 1, "J2": 1, "J3": 1}
+        self.assertEqual(actual_hour_reference(rows, counts, SERVICE),
+                         dict(sample_count=2, median_hours=None, upper_hours=None))
+        self.assertEqual(actual_hour_reference({"a": rows["a"]}, {"J1": True}, SERVICE)["sample_count"], 0)
+
     def test_authenticated_panel_history_and_prefill_do_not_create_work(self):
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
