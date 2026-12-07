@@ -219,11 +219,71 @@
     if (scope === 'check') return 'Blending remains undecided; no like-for-like historical comparison.';
     return 'Historical panel-only scope and complete labour capture are not verified; no like-for-like comparison.';
   }
+  // The base price is the existing owner-entered Quick Quote selling price.
+  // The uplift is another reviewed selling amount, not a guessed labour rate or cost.
+  function optionalTradeBlend(read) {
+    if (read('tier') !== 'trade' || !['panel','check'].includes(read('bqScope'))) return null;
+    if (read('bqOptionEnabled') !== 'yes') return null;
+    const panels = read('bqOptionPanels').trim();
+    if (!panels || panels.length > 100 || /[\r\n]/.test(panels)) throw Error('Name the optional adjacent panels.');
+    function pence(raw, label) {
+      const value = String(raw).trim();
+      if (!/^(?:[0-9]{1,6}(?:\.[0-9]{1,2})?|\.[0-9]{1,2})$/.test(value))
+        throw Error('Enter the reviewed '+label+' in pounds and pence.');
+      const result = Math.round(Number(value)*100);
+      if (result <= 0) throw Error('Enter a positive '+label+'.');
+      return result;
+    }
+    const base = pence(read('quoted'), 'panel-only price');
+    const extra = pence(read('bqOptionPrice'), 'additional blend price');
+    const basis = {inclusive:'VAT-inclusive', exclusive:'VAT-exclusive', not_charged:'VAT not charged'}[read('bqOptionBasis')];
+    if (!basis) throw Error('Confirm the same VAT basis applies to both amounts.');
+    const choice = {pending:'not yet decided', declined:'owner reports customer declined', requested:'owner reports customer requested blend; reprice and approve revised scope before work'}[read('bqOptionChoice')];
+    if (!choice) throw Error('Choose the recorded customer decision (or not yet decided).');
+    const pounds = n => '£'+(n/100).toFixed(2);
+    return {base,extra,total:base+extra, text:'Panel-only '+pounds(base)+'; optional adjacent blend ('+panels+') +'+pounds(extra)
+      +'; alternative total '+pounds(base+extra)+' ('+basis+'). Customer choice: '+choice
+      +'. Optional blend is excluded from the base scope and is not authorised by this draft.'};
+  }
+  function mountTradeBlend(doc) {
+    const get = id => doc.getElementById(id);
+    if (!get('bqTradeOption')) return null;
+    const enabled=get('bqOptionEnabled'), reviewed=get('bqOptionReviewed'), status=get('bqOptionStatus');
+    const read=id=>id==='bqOptionEnabled' ? (enabled.checked?'yes':'') : get(id).value;
+    function render() {
+      const eligible=read('tier')==='trade' && ['panel','check'].includes(read('bqScope'));
+      get('bqTradeOption').hidden=!eligible;
+      if (!eligible) { enabled.checked=false; reviewed.checked=false; }
+      get('bqOptionFields').hidden=!eligible || !enabled.checked;
+      try {
+        const option=optionalTradeBlend(read);
+        status.textContent=option ? option.text+' Review before carrying it into a private draft.' : '';
+        return option;
+      } catch(error) { status.textContent=error.message; return null; }
+    }
+    for (const id of ['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice',
+      'quoted','service','workDescription','hours','quoteMaterials','consumables','overhead','quoteUseJobFigures',...stages.map(x=>x[0]),'bqPanels']) {
+      const el=get(id);
+      if (!el) continue;
+      for (const event of ['input','change']) el.addEventListener(event,()=>{reviewed.checked=false;render();});
+    }
+    const view=doc.defaultView;
+    if (view) view.addEventListener('pagehide',()=>{reviewed.checked=false;});
+    doc.addEventListener('visibilitychange',()=>{if(doc.hidden) reviewed.checked=false;});
+    render();
+    return {draftNote() {
+      if (!enabled.checked) return '';
+      const option=render();
+      if (!option || !reviewed.checked) throw Error('Review the optional blend or turn it off before continuing.');
+      return 'Private trade option review: '+option.text;
+    }};
+  }
   function mount(doc, fetchReference) {
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
     mountPhotos(doc, doc.defaultView);
     mountRange(doc);
+    const tradeBlend=mountTradeBlend(doc);
     const read = id => get(id).value;
     let latest = 0;
     let reference = null;
@@ -314,17 +374,21 @@
         event.preventDefault();
         return;
       }
+      let optionNote='';
+      try { if (tradeBlend) optionNote=tradeBlend.draftNote(); }
+      catch(error) { event.preventDefault(); get('bqFeedback').textContent=error.message; return; }
       const description = read('workDescription').trim().slice(0, 300);
       get('bqDraftTier').value = read('tier');
       get('bqDraftNotes').value = [
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate: ' + result.total.toFixed(2) + ' hours. '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
+        optionNote,
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
