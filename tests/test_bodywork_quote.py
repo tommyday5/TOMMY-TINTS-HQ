@@ -51,8 +51,8 @@ class BodyworkQuoteTests(unittest.TestCase):
                 operation_id="1" * 32, kind="quote", service="Bodywork & Paint", customer_tier="trade",
                 customer_name="Synthetic customer", email="synthetic@example.invalid",
                 make="Synthetic", model="Test", registration="AB22 AAA", notes="Original")))
-            data = dict(intent="bodywork_search", csrf="test", operation_id="2" * 32,
-                        kind="quote", service="Bodywork & Paint", customer_tier="trade",
+            data = dict(intent="bodywork_search", bodywork_draft="1", csrf="test", operation_id="2" * 32,
+                        kind="job", service="Bodywork & Paint", customer_tier="trade",
                         customer_id=original["customer_id"], vehicle_id=original["vehicle_id"],
                         notes="Unsaved revised scope", q="does not match")
             response = c.post("/hq/work/new", data=data)
@@ -64,6 +64,32 @@ class BodyworkQuoteTests(unittest.TestCase):
             with connect() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
             self.assertEqual(native_work_record(original["id"])["notes"], "Original")
+            self.assertIn(b'value="job" selected', response.data)
+            self.assertIn(b'name="intent" value="bodywork_save"', response.data)
+            # An omitted submitter cannot turn search or a keyboard event into a save.
+            implicit = {key: value for key, value in data.items() if key != "intent"}
+            self.assertEqual(c.post("/hq/work/new", data=implicit).status_code, 400)
+            invalid = c.post("/hq/work/new", data={**data, "intent": "bodywork_save", "service": ""})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertIn(b'name="bodywork_draft" value="1"', invalid.data)
+            self.assertIn(b'value="bodywork_search"', invalid.data)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
+            saved = c.post("/hq/work/new", data={**data, "intent": "bodywork_save"})
+            self.assertEqual(saved.status_code, 303)
+            record_id = saved.location.split("?")[0].split("/")[-2]
+            record = native_work_record(record_id)
+            self.assertEqual((record["kind"], record["status"], record["customer_id"], record["vehicle_id"]),
+                             ("job", "draft", original["customer_id"], original["vehicle_id"]))
+            self.assertEqual(record["notes"], "Unsaved revised scope")
+            self.assertEqual(record["customer_tier"], "trade")
+            self.assertIn(b"Unsaved revised scope", c.get(saved.location).data)
+            retry = c.post("/hq/work/new", data={**data, "intent": "bodywork_save"})
+            self.assertEqual(retry.status_code, 303)
+            self.assertEqual(retry.location, saved.location)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 2)
+
 
     def test_authenticated_panel_history_and_prefill_do_not_create_work(self):
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
