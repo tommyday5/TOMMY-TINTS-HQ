@@ -470,6 +470,8 @@ def new_work():
     if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
         abort(403)
     values = request.form.to_dict(flat=True)
+    if values.get("bodywork_draft") == "1" and values.get("intent") not in ("bodywork_search", "bodywork_save"):
+        abort(400)  # No implicit save of a bodywork handoff.
     if values.get("intent") == "bodywork_search":
         # A search is not a save. Keep the current in-page draft, including
         # unfinished contact details and the same idempotency identifier.
@@ -537,8 +539,9 @@ def new_work():
             customers, vehicles = _choices()
         status = 409 if isinstance(exc, StaleWorkRecordError) else 400
         return render_template("native_work.html", new=True, values=values, jobs_return=jobs_return,
+            bodywork_prefill=values.get("intent") == "bodywork_save",
             csrf=session["csrf"], operation_id=values.get("operation_id", ""),
-            customers=customers, vehicles=vehicles, search="", services=sorted(SERVICES),
+            customers=customers, vehicles=vehicles, search=values.get("q", "")[:80] if values.get("intent") == "bodywork_save" else "", services=sorted(SERVICES),
             tiers=TIERS, error=str(exc)), status
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Native work creation unavailable")
