@@ -95,3 +95,52 @@ class QuoteKitTests(unittest.TestCase):
         self.assertEqual(material_ledger_snapshot(job)['entry_count'], 0)
         with app.test_client() as visitor:
             self.assertEqual(visitor.post(self.path, json=dict(action='estimate_range')).status_code, 302)
+
+
+    def test_private_price_range_recomputes_scope_and_kit_from_one_snapshot(self):
+        pid = self.save().json['selected']
+        job = create_test_job()
+        path = '/api/hq/quote/private-bodywork-range'
+        workbook = dict(services={'Synthetic repair': {'guidance_inputs': {
+            'hours': '10', 'materials': '200', 'consumables': '99',
+            'trade_multiplier': '1.1', 'retail_multiplier': '1.2'}}},
+            price_settings={'trade_rate': '70', 'retail_rate': '85',
+                            'uplift_strength': '1', 'trade_premium': '0.1', 'retail_premium': '0.1'})
+        data = dict(service='Synthetic repair', tier='trade', scope='panel',
+                    stages=dict(repair=['1','1.5'], lines=['0','0'], match=['0.5','0.5'],
+                                paint=['0.5','1'], reserve=['0','0']),
+                    product=pid, revision=1, low='300', high='600', other='26.51',
+                    materials_reviewed=True, consumables='10', overhead='5')
+        def submit(**changes):
+            return self.client.post(path, json=dict(data, **changes), headers={'X-HQ-CSRF':'csrf'})
+        with patch.dict(app.extensions, hq_sheets_connection=lambda: ('synthetic', float('inf'))), \
+             patch('hq_sheets_live.read_workbook_with_access_token', return_value=workbook) as load:
+            response = submit(hours_bounds=['0','0'], replacement_material_pence=[0,0])
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            self.assertIn('no-store', response.headers['Cache-Control'])
+            self.assertEqual(response.json['minimum_pence'], [19000,26000])
+            self.assertEqual(response.json['replacement_material_pence'], [3051,3451])
+            self.assertFalse(response.json['offer_comparison_available'])
+            self.assertTrue(response.json['snapshot_only'])
+            load.assert_called_once_with('synthetic', include_price_guidance=True)
+            for changes in (dict(stages={'repair':['2','3']}), dict(scope='check'),
+                            dict(scope='blend'), dict(materials_reviewed=False), dict(other=''),
+                            dict(consumables=''), dict(revision=True)):
+                with self.subTest(changes=changes):
+                    self.assertEqual(submit(**changes).status_code, 400)
+            self.assertEqual(submit(revision=2).status_code, 409)
+            self.assertEqual(submit(tier='retail').json['minimum_pence'], [22000,30500])
+            self.assertEqual(self.client.post(path, json=data).status_code, 403)
+            self.assertEqual(material_ledger_snapshot(job)['entry_count'], 0)
+            with app.test_client() as visitor:
+                self.assertEqual(visitor.post(path, json=data).status_code, 302)
+            def changed_pack(*args, **kwargs):
+                self.assertEqual(self.save(product_id=pid, product_revision='1', price='125.00').status_code, 200)
+                return workbook
+            load.side_effect = changed_pack
+            self.assertEqual(submit().status_code, 409)
+        with patch.dict(app.extensions, hq_sheets_connection=lambda: ('synthetic', float('inf'))), \
+             patch('hq_sheets_live.read_workbook_with_access_token', return_value=workbook):
+            self.assertEqual(submit(revision=2).json['replacement_material_pence'], [3151,3651])
+        with patch.dict(app.extensions, hq_sheets_connection=lambda: None):
+            self.assertEqual(submit(revision=2).status_code, 401)
