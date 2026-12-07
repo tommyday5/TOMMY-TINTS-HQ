@@ -264,6 +264,24 @@ class SheetJobBridgeTests(unittest.TestCase):
             self.assertEqual(verified["native_direct_saved_timer_candidates"],1)
             self.assertEqual(verified["sample_count"],1)
             self.assertIsNone(verified["median_hours"])
+            # A saved session missing its exact ledger entry must not be
+            # silently hidden by the forward join. A competing claim on the
+            # same entry is also ambiguous even though minutes are unchanged.
+            orphan = uuid.uuid4().hex
+            with connect() as db:
+                db.execute("""INSERT INTO hq_timer_sessions
+                    (id,work_id,state,active_seconds,break_seconds,changed_at,
+                     revision,entry_id,allowance_minutes)
+                    SELECT ?,work_id,state,active_seconds,break_seconds,changed_at,
+                           revision,entry_id,allowance_minutes
+                    FROM hq_timer_sessions WHERE id=?""", (orphan,timer["id"]))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("UPDATE hq_timer_sessions SET entry_id=NULL WHERE id=?", (orphan,))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("DELETE FROM hq_timer_sessions WHERE id=?", (orphan,))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
             # The saved total and start/finish remain unchanged, but a shifted
             # pause changes measured active vs break time. Do not trust totals alone.
             with connect() as db:
