@@ -96,3 +96,60 @@ test('mixed kit range is private, revision-checked and never adds to the existin
   assert.equal(get('qKitRangeResult').textContent,'');
   assert.equal(get('quoteMaterials').value,'38.51');
 });
+
+
+test('combined private preview reads raw stages and saved revision and rejects obsolete responses', async () => {
+  const {mountPrivateRange} = require('../static/hq-quote-kits.js');
+  class Field {
+    value=''; checked=false; textContent=''; listeners={};
+    addEventListener(name,fn){ this.listeners[name]=fn; }
+    emit(name,target=this){ return this.listeners[name]?.({type:name,target}); }
+  }
+  const fields=new Map(), get=id=>{if(!fields.has(id))fields.set(id,new Field());return fields.get(id);};
+  const view=new Field(), doc={getElementById:get,defaultView:view};
+  const set=(id,value)=>{get(id).value=value;};
+  const edit=(id,value)=>{set(id,value);get('calculator').emit('input',get(id));};
+  set('service','Synthetic repair');set('tier','trade');set('bqScope','panel');
+  for (const [name,lo,hi] of [['Repair','1','1.5'],['Lines','0','0'],['Match','.5','.5'],['Paint','.5','1'],['Reserve','0','0']]) {
+    set('bq'+name+'Low',lo);set('bq'+name+'High',hi);
+  }
+  set('qKitRangeLow','300');set('qKitRangeHigh','600');set('qKitRangeOther','26.51');
+  set('qPrivateConsumables','10');set('qPrivateOverhead','5');
+  set('quoteMaterials','38.51');set('hours','8');
+  let kit={id:'kit',revision:1}, requests=[], pending=[], stale=0;
+  const result={snapshot_only:true, product:'kit',product_revision:1,service:'Synthetic repair',
+    tier:'trade',scope:'panel',offer_comparison_available:false,hourly_rate_pence:7000,
+    minimum_pence:[19000,26000],replacement_material_pence:[3051,3451]};
+  mountPrivateRange(doc,(url,options)=>{
+    requests.push({url,options,data:JSON.parse(options.body)});
+    return new Promise(resolve=>pending.push(resolve));
+  },'csrf',()=>kit,()=>{stale++;kit=null;});
+  const click=()=>get('qPrivatePreview').emit('click');
+  const review=()=>{get('qPrivateReviewed').checked=true;get('calculator').emit('change',get('qPrivateReviewed'));};
+  const finish=(value=result,status=200)=>pending.shift()({ok:status===200,status,json:async()=>value});
+  await click();assert.equal(requests.length,0);
+  review();
+  const first=click();
+  assert.equal(requests[0].url,'/api/hq/quote/private-bodywork-range');
+  assert.equal(requests[0].options.headers['X-HQ-CSRF'],'csrf');
+  assert.deepEqual(requests[0].data,{service:'Synthetic repair',tier:'trade',scope:'panel',
+    stages:{repair:['1','1.5'],lines:['0','0'],match:['.5','.5'],paint:['.5','1'],reserve:['0','0']},
+    product:'kit',revision:1,low:'300',high:'600',other:'26.51',materials_reviewed:true,consumables:'10',overhead:'5'});
+  edit('bqRepairHigh','2');finish();await first;
+  assert.equal(get('qPrivateResult').textContent,'');
+  assert.equal(get('qPrivateReviewed').checked,false);
+  review();const second=click();finish();await second;
+  assert.match(get('qPrivateResult').textContent,/£190\.00–£260\.00/);
+  assert.match(get('qPrivateResult').textContent,/£30\.51–£34\.51/);
+  assert.match(get('qPrivateResult').textContent,/VAT basis unverified/);
+  assert.equal(get('quoteMaterials').value,'38.51');assert.equal(get('hours').value,'8');
+  view.emit('hq-kit-price-saved');assert.equal(get('qPrivateResult').textContent,'');
+  review();const third=click();view.emit('pagehide');finish();await third;
+  assert.equal(get('qPrivateResult').textContent,'');
+  edit('bqLinesLow','');review();await click();assert.equal(requests.length,3);
+  assert.match(get('qPrivateResult').textContent,/blank is not zero/);
+  edit('bqLinesLow','0');review();const fourth=click();finish({},409);await fourth;
+  assert.equal(stale,1);assert.match(get('qPrivateResult').textContent,/Saved kit changed/);
+  assert.equal(get('qPrivateReviewed').checked,false);
+  await click();assert.equal(requests.length,4);
+});
