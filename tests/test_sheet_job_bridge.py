@@ -282,6 +282,22 @@ class SheetJobBridgeTests(unittest.TestCase):
             with connect() as db:
                 db.execute("DELETE FROM hq_timer_sessions WHERE id=?", (orphan,))
             self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
+            # Orphan events cannot vanish from the replay of the surviving
+            # saved entries. No actual production timer is involved.
+            orphan_event = uuid.uuid4().hex
+            with connect() as db:
+                db.execute("""INSERT INTO hq_timer_events
+                    (operation_id,session_id,work_id,action,expected_revision,occurred_at,detail)
+                    VALUES(?,?,?,'start',-1,50,'')""",
+                    (orphan_event,uuid.uuid4().hex,self.work))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("DELETE FROM hq_timer_events WHERE operation_id=?", (orphan_event,))
+                db.execute("UPDATE hq_timer_sessions SET state='unknown_fixture' WHERE id=?", (timer["id"],))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],0)
+            with connect() as db:
+                db.execute("UPDATE hq_timer_sessions SET state='saved' WHERE id=?", (timer["id"],))
+            self.assertEqual(client.get(url).json["native_direct_saved_timer_candidates"],1)
             # The saved total and start/finish remain unchanged, but a shifted
             # pause changes measured active vs break time. Do not trust totals alone.
             with connect() as db:
