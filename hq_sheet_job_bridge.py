@@ -252,6 +252,16 @@ def _direct_saved_timer_evidence(db, tables, work_id):
     if db.execute("""SELECT 1 FROM hq_timer_sessions WHERE work_id=?
         AND state IN ('running','paused','review') LIMIT 1""", (work_id,)).fetchone():
         return False
+    # Check the reverse link as well: an orphaned saved session (or another
+    # session claiming the same entry) must not disappear from the forward
+    # ledger join. A correctly linked voided entry remains original evidence,
+    # but is excluded from the active total below.
+    if db.execute("""SELECT 1 FROM hq_timer_sessions t
+        WHERE t.work_id=? AND t.state='saved' AND NOT EXISTS (
+            SELECT 1 FROM hq_work_time_entries e
+            WHERE e.work_id=t.work_id AND e.entry_id=t.entry_id
+              AND e.operation_id=t.id) LIMIT 1""", (work_id,)).fetchone():
+        return False
     rows = db.execute("""SELECT e.entry_id,e.minutes,t.id AS session_id,
         t.active_seconds,t.break_seconds,t.revision AS timer_revision,t.changed_at
         FROM hq_work_time_entries e LEFT JOIN hq_timer_sessions t
