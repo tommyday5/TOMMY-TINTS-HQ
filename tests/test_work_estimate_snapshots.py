@@ -322,6 +322,58 @@ class WorkEstimateTests(unittest.TestCase):
         self.assertIn(b"No uniquely verified original approved labour estimate", page.data)
         self.assertNotIn(b"Original explicitly approved Cost Library estimate", page.data)
 
+    def test_private_final_timer_evidence_without_original_estimate_approval(self):
+        self.save()
+        from hq_work_timer import transition
+        from hq_work_time import append_work_time
+        root = "/hq/work/" + self.work_id
+        with app.app_context():
+            set_draft_financials(self.work_id, 20000, 0, expected_revision=0)
+            change_work_status(self.work_id, "ready_for_review", expected_revision=1)
+            # A saved plan without explicit original estimate confirmation is
+            # not an approved baseline, but the subsequent timer is independent.
+            change_work_status(self.work_id, "approved", expected_revision=2)
+            change_work_status(self.work_id, "in_progress", expected_revision=3)
+            with patch("hq_work_timer.now", side_effect=[100, 1900, 2500, 4300]):
+                transition(self.work_id, "start", -1, uuid.uuid4().hex)
+                with connect() as db:
+                    timer = db.execute("SELECT id,revision FROM hq_timer_sessions WHERE work_id=?",
+                                       (self.work_id,)).fetchone()
+                transition(self.work_id, "pause", timer["revision"], uuid.uuid4().hex, timer["id"])
+                transition(self.work_id, "resume", timer["revision"] + 1, uuid.uuid4().hex, timer["id"])
+                transition(self.work_id, "finish", timer["revision"] + 2, uuid.uuid4().hex, timer["id"])
+            with connect() as db:
+                revision = db.execute("SELECT revision FROM hq_work_records WHERE id=?",
+                                      (self.work_id,)).fetchone()[0]
+            append_work_time(self.work_id, dict(operation_id=timer["id"], minutes="60", stage="repair"),
+                             revision, "synthetic-owner")
+        self.assertIn(b"Final labour evidence is not available until the job is completed", self.owner.get(root + "/costs").data)
+        with app.app_context():
+            change_work_status(self.work_id, "completed")
+        def records():
+            with app.app_context(), connect() as db:
+                return tuple(db.execute("SELECT price_pence,deposit_pence,revision FROM hq_work_records WHERE id=?",
+                                        (self.work_id,)).fetchone())
+        before = records()
+        self.assertEqual(self.other.get(root + "/costs").status_code, 302)
+        page = self.owner.get(root + "/costs")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertIn(b"No uniquely verified original approved labour estimate", page.data)
+        self.assertIn(b"1h 0m</strong> saved active labour has intact direct timer event evidence", page.data)
+        self.assertIn(b"Breaks are excluded", page.data)
+        self.assertIn(b"comparison withheld", page.data)
+        self.assertNotIn(b"Original explicitly approved Cost Library estimate", page.data)
+        self.assertEqual(records(), before)
+        with app.app_context(), connect() as db:
+            db.execute("UPDATE hq_timer_events SET occurred_at=1960 WHERE session_id=? AND action='pause'",
+                       (timer["id"],))
+        page = self.owner.get(root + "/costs")
+        self.assertIn(b"Final direct timer evidence not verified", page.data)
+        self.assertNotIn(b"saved active labour has intact direct timer event evidence", page.data)
+        self.assertIn(b"comparison withheld", page.data)
+        self.assertEqual(records(), before)
+
     def test_private_original_labour_extra_marker_is_not_scope_approval(self):
         self.save()
         with app.app_context():
