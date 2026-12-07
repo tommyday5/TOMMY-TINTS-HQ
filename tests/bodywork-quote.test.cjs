@@ -228,3 +228,41 @@ test('optional blend handoff requires exact reviewed inputs; draft never adds ti
   assert.equal(enabled.checked,false);
   assert.equal(controller.draftNote(),'');
 });
+
+test('a changed offer cannot carry the previous reported customer choice into a new review',()=>{
+  const ids=[...Object.keys(optionFixture),'bqTradeOption','bqOptionReviewed','bqOptionFields','bqOptionStatus','hours','quoteMaterials','calculator','service','workDescription'];
+  const elements=Object.fromEntries(ids.map(id=>[id,{value:optionFixture[id]??'',checked:false,events:{},
+    addEventListener(name,fn){this.events[name]=fn;}}]));
+  let onMutation, hidden=false;
+  elements.calculator.classList={contains:()=>hidden};
+  const doc={getElementById:id=>elements[id],addEventListener(){},defaultView:{
+    addEventListener(){},MutationObserver:class{constructor(fn){onMutation=fn;} observe(){}}
+  }};
+  const review=elements.bqOptionReviewed, choice=elements.bqOptionChoice;
+  elements.bqOptionEnabled.checked=true; elements.hours.value='5';elements.quoteMaterials.value='40';
+  const controller=mountTradeBlend(doc);
+  const accept=()=>{review.checked=true;review.events.change();};
+  for (const [id,value] of [['quoted','351.10'],['bqOptionPrice','125.25'],['bqOptionPanels','rear quarter'],
+    ['bqOptionBasis','exclusive'],['workDescription','Different repair'],['service','Different service'],['bqScope','check']]) {
+    choice.value='requested';choice.events.change();accept();
+    assert.match(controller.draftNote(),/owner reports customer requested/);
+    elements[id].value=value;elements[id].events.change();
+    assert.equal(choice.value,'pending');
+    assert.equal(review.checked,false);
+    assert.match(elements.bqOptionStatus.textContent,/Offer changed/);
+    assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+    accept();assert.match(controller.draftNote(),/not yet decided/);
+  }
+  choice.value='declined';choice.events.change();accept();
+  elements.quoted.value='360'; // Calculator updates need not emit an event.
+  accept();
+  assert.equal(choice.value,'pending');
+  assert.equal(review.checked,false);
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  accept();assert.match(controller.draftNote(),/not yet decided/);
+  hidden=true;onMutation();hidden=false;onMutation();
+  assert.throws(()=>controller.draftNote(),/Review the optional blend/);
+  assert.equal(elements.hours.value,'5');
+  assert.equal(elements.quoteMaterials.value,'40');
+  assert.equal(elements.quoted.value,'360');
+});
