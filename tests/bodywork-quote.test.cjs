@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {plan} = require('../static/hq-bodywork-quote.js');
+const {plan, historicalScopeNote} = require('../static/hq-bodywork-quote.js');
 const estimate = values => plan(id => values[id] ?? '');
 const base = {bqRepair:'2.25', bqLines:'1.15', bqMatch:'.75', bqPaint:'1.50', bqReserve:'.25'};
 
@@ -158,4 +158,20 @@ test('whole selected-scope coverage requires explicit bounds including reviewed 
   assert.deepEqual(bounds(complete).pending,[]);
   assert.equal(bounds({...complete,bqScope:'check'}).scope,'check');
   assert.equal(bounds({...complete,bqReserveLow:'',bqReserveHigh:''}).complete,false);
+});
+
+test('service-only history never supplies scope-matched stage estimates', () => {
+  assert.match(historicalScopeNote('panel'), /panel-only scope.*not verified/);
+  assert.match(historicalScopeNote('blend'), /not verified for blended work/);
+  assert.match(historicalScopeNote('check'), /undecided/);
+  for (const scope of ['panel','blend','check']) {
+    const input={...base,bqScope:scope,bqPanels:'wing',bqBlend:'1'};
+    const original=estimate(input);
+    // Broad Paint/Repair history is not passed into or applied to stage fields.
+    historicalScopeNote(scope);
+    assert.deepEqual(estimate(input),original);
+    assert.match(historicalScopeNote(scope), /no like-for-like/i);
+  }
+  assert.match(photoPrompt('framing'), /wider daylight photo.*adjacent panels/);
+  assert.match(photoPrompt('framing'), /do not add blend hours or price/);
 });
