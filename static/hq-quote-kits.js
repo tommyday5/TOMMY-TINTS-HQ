@@ -21,7 +21,7 @@
   }
 
   // Read-only combined preview. The server computes totals from raw reviewed inputs.
-  function mountPrivateRange(doc, fetcher, csrf, getKit) {
+  function mountPrivateRange(doc, fetcher, csrf, getKit, staleKit = () => {}) {
     const el = id => doc.getElementById(id);
     const button = el('qPrivatePreview'), result = el('qPrivateResult');
     const view = doc.defaultView;
@@ -97,7 +97,12 @@
         if (!stillCurrent()) { if (current === sequence) invalidate(); return; }
         if (response.redirected || response.status === 401 || response.status === 403)
           throw Error('Refresh HQ and check your Google Sheets connection before calculating again.');
-        if (response.status === 409) throw Error('Saved kit changed. Close and reopen the kit section to refresh, then calculate again.');
+        if (response.status === 409) {
+          result.textContent = 'Saved kit changed. Close and reopen the kit section to refresh, then calculate again.';
+          reviewed.checked = false;
+          staleKit();
+          return;
+        }
         if (response.status === 400) throw Error('Review all stage bounds, paint scope, kit quantities and costs; the calculation was not accepted.');
         if (!response.ok) throw Error('Current Cost Library pricing is unavailable. Try again.');
         const value = await response.json();
@@ -139,7 +144,9 @@
     const result = el('qKitResult'), notice = el('qKitNotice'), preview = el('qKitPreview'), save = el('qKitSaveButton');
     const rangeButton = el('qKitRangePreview'), rangeResult = el('qKitRangeResult');
     const csrf = doc.querySelector('meta[name="hq-csrf"]').content;
-    const privateRange = mountPrivateRange(doc, fetcher, csrf, () => loaded && !loading && !saving ? kits.get(select.value) : null);
+    const privateRange = mountPrivateRange(doc, fetcher, csrf,
+      () => loaded && !loading && !saving ? kits.get(select.value) : null,
+      () => { loaded = false; buttons(); });
     function buttons() {
       preview.disabled = !loaded || loading || saving || !kits.has(select.value);
       save.disabled = !loaded || loading || saving;
