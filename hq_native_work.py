@@ -470,6 +470,39 @@ def new_work():
     if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
         abort(403)
     values = request.form.to_dict(flat=True)
+    if values.get("intent") == "bodywork_search":
+        # A search is not a save. Keep the current in-page draft, including
+        # unfinished contact details and the same idempotency identifier.
+        try:
+            limits = {"customer_id": 32, "vehicle_id": 32, "kind": 5,
+                      "service": 80, "customer_tier": 15, "notes": 1500,
+                      "customer_name": 160, "email": 254, "phone": 40,
+                      "make": 60, "model": 60, "model_unknown": 3,
+                      "model_year": 4, "registration": 20,
+                      "preferred_date": 10, "preferred_time": 5}
+            draft = {key: _field(values, key, limit) for key, limit in limits.items()}
+            operation_id = _field(values, "operation_id", 32, True)
+            customer, vehicle = draft["customer_id"], draft["vehicle_id"]
+            if (not HEX_ID.fullmatch(operation_id)
+                    or draft["kind"] not in ("quote", "job")
+                    or draft["service"] not in SERVICES
+                    or draft["customer_tier"] not in TIERS
+                    or (customer and not HEX_ID.fullmatch(customer))
+                    or (vehicle and (not customer or not HEX_ID.fullmatch(vehicle)))):
+                raise ValueError("Invalid draft selection")
+            search = _field(values, "q", 80)
+            customers, vehicles = _choices(search, customer)
+            if vehicle and not any(row["id"] == vehicle and row["customer_id"] == customer
+                                   for row in vehicles):
+                abort(404)
+        except ValueError:
+            abort(400)
+        except LookupError:
+            abort(404)
+        return render_template("native_work.html", new=True, jobs_return=jobs_return,
+                               bodywork_prefill=True, values=draft, csrf=session["csrf"],
+                               operation_id=operation_id, customers=customers, vehicles=vehicles,
+                               search=search, services=sorted(SERVICES), tiers=TIERS, error=None)
     if values.get("intent") == "bodywork_prefill":
         try:
             notes = _field(values, "notes", 1500, True)
