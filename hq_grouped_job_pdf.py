@@ -207,6 +207,31 @@ def _review_token(rows, selected, materials, usage, customer_id):
                                actor=actor, date=date, customer_id=customer_id))
 
 
+def _same_job_origin(customer_id, selected):
+    """Retain only an enumerated origin for the exact selected, eligible job."""
+    origin = request.args.get('origin')
+    origin_job = request.args.get('origin_job')
+    if request.method == 'GET':
+        initial = request.args.get('job_id')
+        if origin is None and request.args.get('review') == '1':
+            origin = 'job_card'
+        if origin_job is not None and origin_job != initial:
+            return None, None
+        origin_job = initial
+    if (origin not in ('timer', 'labour', 'job_card') or not customer_id
+            or not origin_job or not ID.fullmatch(origin_job)
+            or selected != [origin_job]):
+        return None, None
+    with connect() as db:
+        row = db.execute("""SELECT w.customer_id FROM hq_work_records w
+            LEFT JOIN hq_work_archive_state a ON a.work_id=w.id
+            WHERE w.id=? AND w.kind='job' AND w.status!='cancelled'
+                AND COALESCE(a.is_archived,0)=0""", (origin_job,)).fetchone()
+    if row is None or row['customer_id'] != customer_id:
+        return None, None
+    return origin, origin_job
+
+
 @native_work.route('/hq/jobs/breakdown', methods=['GET', 'POST'])
 @required
 def grouped_job_breakdown():
@@ -299,12 +324,27 @@ def grouped_job_breakdown():
         abort(400)
     except sqlite3.Error:
         abort(503)
+    try:
+        origin, origin_job = _same_job_origin(customer_id, selected)
+    except (OSError, sqlite3.Error):
+        abort(503)
+    origin_url = origin_label = None
+    if origin == 'timer':
+        origin_url = url_for('.edit_work_time', work_id=origin_job)
+        origin_label = 'Back to timer'
+    elif origin == 'labour':
+        origin_url = url_for('.labour_breakdown', work_id=origin_job)
+        origin_label = 'Back to labour breakdown'
+    elif origin == 'job_card':
+        origin_url = '/?page=jobs&job_id=' + origin_job
+        origin_label = 'Back to job card'
     visible = {job['id'] for job in page['records']}
     response = current_app.make_response(render_template(
         'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials, usage=usage,
         error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
         preview_file_url=_file_url(token) if token else None,
         customer_name=customer_name, selected=selected,
+        origin=origin, origin_job=origin_job, origin_url=origin_url, origin_label=origin_label,
         off_page=[i for i in selected if i not in visible]))
     response.headers['Cache-Control'] = 'private, no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
