@@ -63,10 +63,39 @@
     if (high > 50000) throw Error('The range exceeds 500 hours.');
     return {low:low/100,high:high/100,lines,pending,complete:pending.length === 0,scope,unreviewed:lines.filter(x=>!x.reviewedEntered || x.reviewed<x.min || x.reviewed>x.max).map(x=>x.label)};
   }
+  // Convert only explicitly bounded blank stages into editable planning values.
+  // No inferred bounds, no overwriting owner-entered points, no price or save.
+  function rangePointSuggestions(read) {
+    const range = rangePlan(read);
+    if (!range || !range.complete) throw Error('Enter both bounds for every applicable stage first; blank is not zero.');
+    const outside = range.lines.filter(x => x.reviewedEntered && (x.reviewed < x.min || x.reviewed > x.max));
+    if (outside.length) throw Error('Review existing hours outside their bounds first: '+outside.map(x=>x.label).join('; ')+'.');
+    const suggestions = range.lines.filter(x=>!x.reviewedEntered)
+      .map(x=>({id:x.id,label:x.label,value:(Math.floor((x.min+x.max+1)/2)/100).toFixed(2)}));
+    const proposed = new Map(suggestions.map(x=>[x.id,x.value]));
+    // Validate the complete resulting point estimate before changing any field.
+    plan(id=>proposed.has(id)?proposed.get(id):read(id));
+    return suggestions;
+  }
   function mountRange(doc) {
     const get = id => doc.getElementById(id);
     if (!get('bqRangeStatus')) return;
     const read = id => get(id).value;
+    const fill = get('bqRangeFill');
+    const fillStatus = get('bqRangeFillStatus');
+    function renderSuggestions() {
+      if (!fill || !fillStatus) return;
+      try {
+        const suggestions = rangePointSuggestions(read);
+        fill.disabled = !suggestions.length;
+        fillStatus.textContent = suggestions.length
+          ? 'Editable midpoint suggestions for blank stages: '+suggestions.map(x=>x.label+' '+x.value+'h').join('; ')+'. Existing hours stay unchanged.'
+          : 'All applicable stage hours are already entered. Edit them directly if needed.';
+      } catch(error) {
+        fill.disabled = true;
+        fillStatus.textContent = error.message;
+      }
+    }
     function renderRange() {
       get('bqRangeBlend').hidden = read('bqScope') !== 'blend';
       try {
@@ -79,7 +108,21 @@
             + 'No price calculated from this range. Estimate subject to inspection.'
           : 'Optional: enter both bounds for each included stage. Unentered stages are not confirmed as zero.';
       } catch (error) { get('bqRangeStatus').textContent = error.message; }
+      renderSuggestions();
     }
+    if (fill && fillStatus) fill.addEventListener('click', () => {
+      try {
+        const suggestions = rangePointSuggestions(read);
+        for (const item of suggestions) get(item.id).value = item.value;
+        // Notify the existing point estimate and stale pricing/optional review guards.
+        for (const item of suggestions) get(item.id).dispatchEvent(new Event('input',{bubbles:true}));
+        renderRange();
+        if (suggestions.length) fillStatus.textContent = 'Filled '+suggestions.length+' blank stage(s) from your bounds. Edit and review these planning hours before using the existing Quick Quote calculator.';
+      } catch(error) {
+        renderSuggestions();
+        fillStatus.textContent = error.message;
+      }
+    });
     for (const id of [...stages.flatMap(([id])=>[id,id+'Low',id+'High']), 'bqScope','bqPanels']) {
       get(id).addEventListener('input',renderRange);
       get(id).addEventListener('change',renderRange);
@@ -475,6 +518,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, rangePointSuggestions, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();

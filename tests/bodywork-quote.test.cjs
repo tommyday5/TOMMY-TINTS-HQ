@@ -389,3 +389,61 @@ test('clearing actual local decode revokes its object URL and detaches image sou
   assert.deepEqual(el.bqPhotoPreviews.children,[]);
   assert.match(el.bqPhotoStatus.textContent,/cleared/);
 });
+
+
+test('complete owner bounds suggest editable midpoints only for blank applicable stages', () => {
+  const {rangePointSuggestions} = require('../static/hq-bodywork-quote.js');
+  const fixture={...rangeFixture,bqLines:'0',bqLinesLow:'0',bqLinesHigh:'0',
+    bqMatchLow:'.50',bqMatchHigh:'.51',bqReserveLow:'0',bqReserveHigh:'0',
+    bqBlend:'8',bqBlendLow:'7',bqBlendHigh:'9'};
+  const suggest=values=>rangePointSuggestions(id=>values[id]??'');
+  assert.deepEqual(suggest(fixture).map(({id,value})=>[id,value]),[['bqMatch','0.51'],['bqReserve','0.00']]);
+  assert.deepEqual(suggest({...fixture,bqScope:'check'}),suggest(fixture));
+  assert.throws(()=>suggest({...fixture,bqReserveLow:'',bqReserveHigh:''}),/every applicable stage/);
+  assert.throws(()=>suggest({...fixture,bqRepair:'2'}),/outside their bounds/);
+  assert.throws(()=>suggest({...fixture,bqScope:'blend',bqPanels:''}),/adjacent panels/);
+  assert.deepEqual(suggest({...fixture,bqScope:'blend',bqPanels:'wing',bqBlend:''}).map(x=>[x.id,x.value]),
+    [['bqMatch','0.51'],['bqBlend','8.00'],['bqReserve','0.00']]);
+  assert.equal(fixture.bqMatch,undefined);
+});
+
+test('explicit midpoint fill rechecks current bounds, preserves overrides and leaves quote fields alone', () => {
+  const ids=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve'];
+  const all=[...ids.flatMap(id=>[id,id+'Low',id+'High']),'bqScope','bqPanels','bqRangeStatus',
+    'bqRangeBlend','bqRangeFill','bqRangeFillStatus','hours','tier','quoteMaterials','quoted'];
+  const elements=Object.fromEntries(all.map(id=>[id,{value:rangeFixture[id]??'',events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    dispatchEvent(event){return this.events[event.type]?.(event);}
+  }]));
+  const set=(id,value)=>{elements[id].value=value;};
+  for(const [id,value] of Object.entries({bqLinesLow:'0',bqLinesHigh:'0',bqLines:'0',
+    bqMatchLow:'.25',bqMatchHigh:'.75',bqReserveLow:'0',bqReserveHigh:'0',
+    bqBlend:'9',hours:'8',tier:'trade',quoteMaterials:'38.51',quoted:'350'}))set(id,value);
+  mountRange({getElementById:id=>elements[id]});
+  const fill=elements.bqRangeFill;
+  assert.equal(fill.disabled,false);
+  assert.match(elements.bqRangeFillStatus.textContent,/Colour matching and spray-out 0.50h/);
+  assert.equal(elements.bqMatch.value,'');
+  set('bqReserveHigh',''); // no input event: action must validate again
+  fill.events.click();
+  assert.equal(elements.bqMatch.value,'');
+  assert.equal(elements.bqReserve.value,'');
+  set('bqReserveHigh','0');
+  fill.events.click();
+  assert.equal(elements.bqMatch.value,'0.50');
+  assert.equal(elements.bqReserve.value,'0.00');
+  assert.equal(elements.bqRepair.value,'1.25');
+  assert.equal(elements.bqLines.value,'0');
+  assert.equal(elements.bqPaint.value,'2');
+  assert.equal(elements.bqBlend.value,'9');
+  assert.equal(elements.bqScope.value,'panel');
+  assert.equal(elements.hours.value,'8');
+  assert.equal(elements.tier.value,'trade');
+  assert.equal(elements.quoteMaterials.value,'38.51');
+  assert.equal(elements.quoted.value,'350');
+  assert.equal(fill.disabled,true);
+  set('bqMatch','0.60');elements.bqMatch.events.input();
+  fill.events.click();
+  assert.equal(elements.bqMatch.value,'0.60');
+  assert.equal(estimate(Object.fromEntries(all.map(id=>[id,elements[id].value]))).total,3.85);
+});

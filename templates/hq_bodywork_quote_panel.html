@@ -80,7 +80,9 @@
 <div><label for="bqBlendHigh">Adjacent blending — maximum hours</label><input id="bqBlendHigh" type="number" min="0" max="500" step=".01" inputmode="decimal"></div>
 </div></div>
 <p id="bqRangeStatus" role="status"></p>
-<p class="muted">This range stays in the current page only; it does not change or save reviewed hours, pricing, customer scope or the quote draft. No extra panels are inferred. Estimate subject to inspection.</p>
+<p id="bqRangeFillStatus" role="status"></p>
+<button type="button" id="bqRangeFill" disabled>Fill blank stage hours from these midpoints</button>
+<p class="muted">Optional: after entering all applicable bounds, use the displayed midpoints (rounded to .01h) as editable planning hours. This explicit action fills only blank stages; it never overwrites entered hours or infers blending. Review the hours before using the existing Quick Quote calculator and its saved rates. The range itself remains local; no price, scope selection, draft or approval is saved or changed automatically. Estimate subject to inspection.</p>
 </details>
 <p id="bqEstimate" role="status"></p>
 <button type="button" id="bqHistory">Check actual times for this service</button>
