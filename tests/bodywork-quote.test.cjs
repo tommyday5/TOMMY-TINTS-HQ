@@ -286,7 +286,7 @@ test('a changed offer cannot carry the previous reported customer choice into a 
 });
 
 test('photo observation is a reviewed private text-only draft note, never stage or price input', async () => {
-  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqRepair','quoted'];
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqPanels','service','workDescription','bqRepair','quoted'];
   const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
     addEventListener(name,fn){this.events[name]=fn;},
     appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
@@ -303,13 +303,38 @@ test('photo observation is a reviewed private text-only draft note, never stage 
   gallery.files=['synthetic-private-filename'];await gallery.events.change();
   assert.equal(carry.disabled,false);
   assert.equal(controller.draftNote(),'');
-  carry.checked=true;
+  carry.checked=true;carry.events.change();
   assert.match(controller.draftNote(),/Private owner photo observation.*not AI.*Visible surface scuff.*close-up/);
   assert.doesNotMatch(controller.draftNote(),/synthetic-private-filename/);
+  // Owner can refine labour without losing the reviewed observation.
+  el.bqRepair.value='2.25';
+  assert.match(controller.draftNote(),/Visible surface scuff/);
+  el.bqScope.value='blend';el.bqScope.events.change();
+  assert.equal(carry.checked,false);
+  assert.equal(controller.draftNote(),'');
+  assert.match(el.bqPhotoStatus.textContent,/Repair context changed/);
+  assert.equal(el.bqPhotoPreviews.children.length,1);
+  el.bqScope.value='panel';el.bqScope.events.change();
+  assert.equal(controller.draftNote(),'');
+  carry.checked=true;carry.events.change();
+  assert.match(controller.draftNote(),/Visible surface scuff/);
+  el.bqScope.value='blend'; // silent edit before composing the actual handoff
+  assert.equal(controller.draftNote(),'');
+  assert.equal(carry.checked,false);
+  el.bqScope.value='panel';el.bqScope.events.change();
+  el.bqRepair.value='2';
+  for (const id of ['service','bqPanels','workDescription']) {
+    carry.checked=true;carry.events.change();
+    assert.match(controller.draftNote(),/Visible surface scuff/);
+    el[id].value='synthetic revised context';el[id].events.input();
+    assert.equal(controller.draftNote(),'');
+    assert.equal(carry.checked,false);
+    assert.equal(el.bqPhotoPreviews.children.length,1);
+  }
   observation.value='framing';observation.events.change();
   assert.equal(carry.checked,false);
   assert.equal(controller.draftNote(),'');
-  carry.checked=true;
+  carry.checked=true;carry.events.change();
   assert.match(controller.draftNote(),/wider daylight photo/);
   gallery.files=['pending'];const pending=gallery.events.change();
   assert.equal(carry.checked,false);
@@ -343,14 +368,14 @@ test('clearing an in-flight photo review permits replacement and old completion 
   pending.old.resolve('old preview'); await old;
   assert.deepEqual(el.bqPhotoPreviews.children,[]);
   assert.equal(carry.disabled,true);
-  carry.checked=true;
+  carry.checked=true;carry.events.change();
   assert.equal(controller.draftNote(),'');
   gallery.files=['third']; await gallery.events.change();
   assert.equal(pending.third,undefined);
   pending.new.resolve('new preview'); await next;
   assert.deepEqual(el.bqPhotoPreviews.children,['new preview']);
   assert.equal(carry.disabled,false);
-  carry.checked=true;
+  carry.checked=true;carry.events.change();
   assert.match(controller.draftNote(),/Visible surface scuff/);
   events.pageshow({persisted:false});
   assert.deepEqual(el.bqPhotoPreviews.children,['new preview']);
@@ -534,7 +559,7 @@ test('stalled local image decode times out, cleans up and permits a replacement 
   assert.equal(carry.disabled,false);
   assert.equal(carry.checked,false);
   assert.equal(controller.draftNote(),'');
-  carry.checked=true;assert.match(controller.draftNote(),/Visible surface scuff/);
+  carry.checked=true;carry.events.change();assert.match(controller.draftNote(),/Visible surface scuff/);
   assert.deepEqual(revoked,['blob:synthetic-1','blob:synthetic-2']);
   assert.deepEqual(cancelled,[1,2]);
   assert.equal(timers.size,0);

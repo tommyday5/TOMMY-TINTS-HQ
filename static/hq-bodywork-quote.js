@@ -270,13 +270,34 @@
     const prompt = get('bqPhotoPrompt');
     const reviewed = get('bqPhotoCarry');
     const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area'};
-    let revision = 0, busy = false, activeDecode = null;
+    let revision = 0, busy = false, activeDecode = null, reviewedContext = null;
+    // A photo observation is an owner-reviewed note about the selected repair,
+    // not an assertion about a newly selected panel or Cost Library service.
+    const contextIds = ['service', 'bqScope', 'bqPanels', 'workDescription'];
+    const context = () => JSON.stringify([revision, observation.value, ...contextIds.map(id => get(id)?.value ?? '')]);
     function updateReview() {
       if (!reviewed) return;
       reviewed.disabled = busy || !previews.children.length || !Object.hasOwn(observations, observation.value);
       if (reviewed.disabled) reviewed.checked = false;
     }
-    function invalidateReview() { if (reviewed) reviewed.checked = false; updateReview(); }
+    function invalidateReview() {
+      reviewedContext = null;
+      if (reviewed) reviewed.checked = false;
+      updateReview();
+    }
+    function invalidateChangedContext() {
+      const wasReviewed = reviewed?.checked;
+      invalidateReview();
+      if (wasReviewed) status.textContent = 'Repair context changed. Review the existing photos again before carrying the private observation.';
+    }
+    if (reviewed) reviewed.addEventListener('change', () => {
+      updateReview();
+      reviewedContext = reviewed.checked && !reviewed.disabled ? context() : null;
+    });
+    for (const id of contextIds) {
+      const el = get(id);
+      if (el) for (const event of ['input','change']) el.addEventListener(event, invalidateChangedContext);
+    }
     function clear() {
       ++revision;
       const previous = activeDecode;
@@ -355,6 +376,10 @@
     }
     return {draftNote() {
       if (!reviewed || !reviewed.checked || busy || !previews.children.length || !Object.hasOwn(observations, observation.value)) return '';
+      if (reviewedContext !== context()) {
+        invalidateChangedContext();
+        return '';
+      }
       return 'Private owner photo observation (not AI or confirmed scope): '+observations[observation.value]+'. Next check: '+photoPrompt(observation.value);
     }};
   }
