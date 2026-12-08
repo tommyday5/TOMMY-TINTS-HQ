@@ -138,3 +138,72 @@ class BodyworkQuoteTests(unittest.TestCase):
                     source="worksheet_service_only", native_linked_review_candidates=0,
                     native_direct_saved_timer_candidates=0))
                 self.assertIn("no-store", ref.headers["Cache-Control"])
+
+
+    def test_private_range_evidence_survives_prefill_search_save_and_customer_documents(self):
+        import io
+        import re
+        from pypdf import PdfReader
+        from hq_native_work import create_native_work, native_work_record
+        notes = ("Panel-only repair; no adjacent panels blended.\n\n"
+                 "Internal planning estimate — Reviewed stage total: 4.75 hours. "
+                 "Panel repair and preparation: 4.75h.\n\n"
+                 "Private owner-entered planning bounds (panel): 4.00–5.00h. "
+                 "Panel repair and preparation: 4.00–5.00h (earlier midpoint 4.50h); chosen 4.75h; "
+                 "Extra time allowance: 0.00–0.00h; chosen 0.00h. "
+                 "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.")
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
+                HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
+                HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
+            c = app.test_client()
+            with c.session_transaction() as s, auth_db() as db:
+                s.update(hq_sid=issue_session(db, "owner"), csrf="test", google_sub="owner")
+            original = native_work_record(create_native_work(dict(
+                operation_id="1" * 32, kind="job", service="Bodywork & Paint", customer_tier="trade",
+                customer_name="Synthetic customer", email="synthetic@example.invalid",
+                make="Synthetic", model="Test", registration="AB22 AAA", notes="Original")))
+            prefill = c.post("/hq/work/new", data=dict(intent="bodywork_prefill",
+                csrf="test", customer_tier="trade", notes=notes))
+            self.assertEqual(prefill.status_code, 200)
+            self.assertIn(b"earlier midpoint 4.50h", prefill.data)
+            operation = re.search(rb'name="operation_id" value="([^"]+)"', prefill.data)[1].decode()
+            data = dict(intent="bodywork_search", bodywork_draft="1", csrf="test", operation_id=operation,
+                        kind="quote", service="Bodywork & Paint", customer_tier="trade",
+                        customer_id=original["customer_id"], vehicle_id=original["vehicle_id"],
+                        notes=notes, q="no match")
+            found = c.post("/hq/work/new", data=data)
+            self.assertEqual(found.status_code, 200)
+            for key in ("customer_id", "vehicle_id"):
+                self.assertIn(('value="' + original[key] + '" selected').encode(), found.data)
+            for phrase in (b"earlier midpoint 4.50h", b"chosen 4.75h", b"Extra time allowance"):
+                self.assertIn(phrase, found.data)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
+            saved = c.post("/hq/work/new", data={**data, "intent": "bodywork_save"})
+            self.assertEqual(saved.status_code, 303)
+            work_id = saved.location.split("?")[0].split("/")[-2]
+            record = native_work_record(work_id)
+            self.assertEqual(record["notes"], notes)
+            self.assertEqual(record["status"], "draft")
+            self.assertIn(b"earlier midpoint 4.50h", c.get(saved.location).data)
+            self.assertEqual(c.post("/hq/work/new", data={**data, "intent": "bodywork_save"}).location,
+                             saved.location)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 2)
+                price = db.execute("SELECT price_pence FROM hq_work_records WHERE id=?", (work_id,)).fetchone()[0]
+                self.assertIn(price, (None, 0))
+            # Check the actual single-job customer-facing HTML and PDF, not just a serializer.
+            path = "/hq/work/" + work_id + "/labour-breakdown"
+            private = ("planning bounds", "earlier midpoint", "chosen 4.75h", "Extra time allowance")
+            view = c.get(path)
+            self.assertEqual(view.status_code, 200)
+            for phrase in private:
+                self.assertNotIn(phrase, view.get_data(as_text=True))
+            document = c.get(path + "?format=preview")
+            self.assertEqual(document.status_code, 200)
+            extracted = " ".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(document.data)).pages)
+            for phrase in private:
+                self.assertNotIn(phrase, extracted)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT price_pence FROM hq_work_records WHERE id=?", (work_id,)).fetchone()[0], price)
+            self.assertEqual(native_work_record(work_id)["notes"], notes)
