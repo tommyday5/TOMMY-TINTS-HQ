@@ -266,3 +266,41 @@ test('a changed offer cannot carry the previous reported customer choice into a 
   assert.equal(elements.quoteMaterials.value,'40');
   assert.equal(elements.quoted.value,'360');
 });
+
+test('photo observation is a reviewed private text-only draft note, never stage or price input', async () => {
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqRepair','quoted'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
+  }]));
+  const events={};
+  let finish;
+  const controller=mountPhotos({getElementById:id=>el[id]}, {addEventListener:(name,fn)=>{events[name]=fn;}},
+    async (_doc,_view,file)=>file==='pending' ? new Promise(resolve=>{finish=resolve;}) : file);
+  el.bqScope.value='panel';el.bqRepair.value='2';el.quoted.value='350';
+  const observation=el.bqPhotoObservation, carry=el.bqPhotoCarry, gallery=el.bqPhotoGallery;
+  observation.value='scuff';observation.events.change();
+  assert.equal(carry.disabled,true);
+  assert.equal(controller.draftNote(),'');
+  gallery.files=['synthetic-private-filename'];await gallery.events.change();
+  assert.equal(carry.disabled,false);
+  assert.equal(controller.draftNote(),'');
+  carry.checked=true;
+  assert.match(controller.draftNote(),/Private owner photo observation.*not AI.*Visible surface scuff.*close-up/);
+  assert.doesNotMatch(controller.draftNote(),/synthetic-private-filename/);
+  observation.value='framing';observation.events.change();
+  assert.equal(carry.checked,false);
+  assert.equal(controller.draftNote(),'');
+  carry.checked=true;
+  assert.match(controller.draftNote(),/wider daylight photo/);
+  gallery.files=['pending'];const pending=gallery.events.change();
+  assert.equal(carry.checked,false);
+  assert.equal(carry.disabled,true);
+  assert.equal(controller.draftNote(),'');
+  events.pagehide();finish('late');await pending;
+  assert.equal(carry.disabled,true);
+  assert.equal(controller.draftNote(),'');
+  assert.equal(el.bqScope.value,'panel');
+  assert.equal(el.bqRepair.value,'2');
+  assert.equal(el.quoted.value,'350');
+});
