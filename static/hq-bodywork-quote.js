@@ -83,6 +83,34 @@
     const read = id => get(id).value;
     const fill = get('bqRangeFill');
     const fillStatus = get('bqRangeFillStatus');
+    // Only a deliberate fill establishes provenance. Changes to the context
+    // invalidate it even if the owner subsequently restores the old bounds.
+    let origin = null;
+    let invalidated = false;
+    const contextIds = ['bqScope','bqPanels','service','tier',
+      ...stages.flatMap(([id])=>[id+'Low',id+'High'])];
+    const context = () => JSON.stringify(contextIds.map(id=>get(id)?.value ?? ''));
+    function checkOrigin() {
+      if (origin && origin.context !== context()) {
+        origin = null;
+        invalidated = true;
+      }
+    }
+    function draftNote() {
+      checkOrigin();
+      let range;
+      try { range=rangePlan(read); } catch (_) { range=null; }
+      const invalid = invalidated ? ' Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.' : '';
+      if (!range) return invalidated ? 'Private planning evidence:'+invalid : '';
+      const fmt = n => (n/100).toFixed(2);
+      const details = range.lines.map(x => x.label+': '+fmt(x.min)+'–'+fmt(x.max)+'h'
+        +(origin?.points.has(x.id) ? ' (earlier midpoint '+origin.points.get(x.id)+'h)' : ''));
+      return 'Private owner-entered '+(range.complete?'':'partial ')+'planning bounds ('+
+        range.scope+'): '+range.low.toFixed(2)+'–'+range.high.toFixed(2)+'h. '+details.join('; ')+'.'
+        +(range.pending.length?' Bounds pending: '+range.pending.join('; ')+'.':'')
+        +(origin ? ' Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.' : '')
+        +invalid;
+    }
     function renderSuggestions() {
       if (!fill || !fillStatus) return;
       try {
@@ -97,6 +125,7 @@
       }
     }
     function renderRange() {
+      checkOrigin();
       get('bqRangeBlend').hidden = read('bqScope') !== 'blend';
       try {
         const range = rangePlan(read);
@@ -112,7 +141,12 @@
     }
     if (fill && fillStatus) fill.addEventListener('click', () => {
       try {
+        checkOrigin();
         const suggestions = rangePointSuggestions(read);
+        if (suggestions.length) {
+          if (!origin) origin={context:context(),points:new Map()};
+          for (const item of suggestions) origin.points.set(item.id,item.value);
+        }
         for (const item of suggestions) get(item.id).value = item.value;
         // Notify the existing point estimate and stale pricing/optional review guards.
         for (const item of suggestions) get(item.id).dispatchEvent(new Event('input',{bubbles:true}));
@@ -127,7 +161,12 @@
       get(id).addEventListener('input',renderRange);
       get(id).addEventListener('change',renderRange);
     }
+    for (const id of ['service','tier']) {
+      const el=get(id);
+      if (el) for (const event of ['input','change']) el.addEventListener(event,checkOrigin);
+    }
     renderRange();
+    return {draftNote};
   }
   const photoLimit = 4;
   const photoBytes = 10 * 1024 * 1024;
@@ -403,7 +442,7 @@
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
     const photos = mountPhotos(doc, doc.defaultView);
-    mountRange(doc);
+    const rangeEvidence = mountRange(doc);
     const tradeBlend=mountTradeBlend(doc);
     const read = id => get(id).value;
     let latest = 0;
@@ -506,7 +545,7 @@
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate — ' + stageEstimateText(result) + ' '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
-        optionNote, photos?.draftNote(),
+        rangeEvidence?.draftNote(), optionNote, photos?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
       if (Array.from(notes).length > 1500) {
