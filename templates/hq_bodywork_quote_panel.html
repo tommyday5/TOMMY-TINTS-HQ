@@ -91,6 +91,9 @@
 <p class="muted">If blending is selected, include its extra materials and consumables in the quote totals below. Nothing is saved or sent automatically.</p>
 <label for="bqCustomerScope">Customer scope preview</label>
 <textarea id="bqCustomerScope" rows="4" readonly></textarea>
+<label><input type="checkbox" id="bqCarryOffer" disabled> Carry my reviewed proposed customer price into private draft notes.</label>
+<p id="bqCarryOfferStatus" role="status"></p>
+<p class="muted">Optional: enter your own proposed customer price in Quick Quote below. This only carries a private reference, not a saved price. Changes to quote figures or scope reset the review. Set and check the actual draft price separately after saving; VAT basis is not inferred.</p>
 <form id="bqDraft" method="post" action="/hq/work/new">
 <input type="hidden" name="csrf" value="{{ session['csrf'] }}">
 <input type="hidden" name="intent" value="bodywork_prefill">

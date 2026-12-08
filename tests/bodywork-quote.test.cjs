@@ -542,3 +542,39 @@ test('stalled local image decode times out, cleans up and permits a replacement 
   assert.equal(el.bqRepair.value,'4.75');
   assert.equal(el.quoted.value,'350');
 });
+
+
+test('owner-entered offer handoff is opt-in private text, invalidated by changed inputs or leaving', () => {
+  const {mountOwnerOffer}=require('../static/hq-bodywork-quote.js');
+  const ids=['bqCarryOffer','bqCarryOfferStatus','quoted','tier','service','bqScope','bqRepair','hours','quoteMaterials'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,events:{},
+    addEventListener(name,fn){this.events[name]=fn;}}]));
+  const events={},docEvents={};
+  const doc={getElementById:id=>el[id],addEventListener:(name,fn)=>{docEvents[name]=fn;},
+    defaultView:{addEventListener:(name,fn)=>{events[name]=fn;}}};
+  Object.assign(el.quoted,{value:'350'});
+  el.tier.value='trade';el.bqScope.value='panel';el.bqRepair.value='4.75';
+  el.hours.value='4.75';el.quoteMaterials.value='34.51';
+  const ctl=mountOwnerOffer(doc),review=el.bqCarryOffer;
+  assert.equal(ctl.draftNote(),'');
+  assert.match(el.bqCarryOfferStatus.textContent,/£350.00/);
+  review.checked=true;review.events.change();
+  assert.match(ctl.draftNote(),/Private owner-entered proposed selling amount: £350.00.*VAT basis not recorded.*Not saved as a price or approved/);
+  el.bqRepair.value='5';el.bqRepair.events.input();
+  assert.equal(review.checked,false);assert.equal(ctl.draftNote(),'');
+  assert.equal(el.quoted.value,'350');assert.equal(el.hours.value,'4.75');
+  assert.equal(el.quoteMaterials.value,'34.51');assert.equal(el.bqScope.value,'panel');
+  review.checked=true;review.events.change();
+  el.quoted.value='360'; // silent context change before handoff
+  assert.equal(ctl.draftNote(),'');assert.equal(review.checked,false);
+  review.checked=true;review.events.change();
+  assert.match(ctl.draftNote(),/£360.00/);
+  doc.hidden=true;docEvents.visibilitychange();
+  assert.equal(ctl.draftNote(),'');
+  review.checked=true;review.events.change();events.pagehide();
+  assert.equal(ctl.draftNote(),'');
+  for(const value of ['','0','-1','1.234','1e3','1000000']){
+    el.quoted.value=value;el.quoted.events.input();
+    assert.equal(review.disabled,true);assert.equal(ctl.draftNote(),'');
+  }
+});

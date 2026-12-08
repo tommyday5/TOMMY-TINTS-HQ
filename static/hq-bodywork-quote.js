@@ -446,12 +446,67 @@
       return 'Private trade option review: '+option.text;
     }};
   }
+  // An owner-entered offer can be carried as private planning text only.
+  // It is not an approved price or a price calculated by this control.
+  function mountOwnerOffer(doc) {
+    const get=id=>doc.getElementById(id);
+    const reviewed=get('bqCarryOffer'), status=get('bqCarryOfferStatus'), offer=get('quoted');
+    if (!reviewed || !status || !offer) return null;
+    const ids=['quoted','tier','service','workDescription','bqScope','bqPanels',
+      ...stages.flatMap(([id])=>[id,id+'Low',id+'High']),
+      'hours','quoteMaterials','consumables','overhead','quoteUseJobFigures'];
+    const signature=()=>JSON.stringify(ids.map(id=>[get(id)?.value,get(id)?.checked]));
+    let reviewedSignature=null;
+    function amount() {
+      const value=offer.value.trim();
+      if (!/^(?:[0-9]{1,6}(?:\.[0-9]{1,2})?|\.[0-9]{1,2})$/.test(value)
+          || offer.validity?.badInput) return null;
+      const pence=Math.round(Number(value)*100);
+      return pence>0?pence:null;
+    }
+    function render() {
+      const pence=amount();
+      if (reviewedSignature!==null && reviewedSignature!==signature()) {
+        reviewed.checked=false; reviewedSignature=null;
+      }
+      reviewed.disabled=pence===null;
+      if (reviewed.disabled) {reviewed.checked=false;reviewedSignature=null;}
+      status.textContent=pence===null?'Enter a positive proposed customer price in Quick Quote first.'
+        :'Current owner-entered offer: £'+(pence/100).toFixed(2)+'. VAT basis not recorded here. Review before carrying into the private draft.';
+    }
+    function invalidate() {reviewed.checked=false;reviewedSignature=null;render();}
+    reviewed.addEventListener('change',()=>{
+      render();
+      reviewedSignature=reviewed.checked&&!reviewed.disabled?signature():null;
+    });
+    for (const id of ids) {
+      const el=get(id);
+      if (el) for (const event of ['input','change']) el.addEventListener(event,invalidate);
+    }
+    const view=doc.defaultView;
+    if (view) view.addEventListener('pagehide',invalidate);
+    doc.addEventListener('visibilitychange',()=>{if(doc.hidden) invalidate();});
+    const pane=get('calculator');
+    if (pane && view?.MutationObserver) {
+      const observer=new view.MutationObserver(()=>{if(pane.classList.contains('hidden')) invalidate();});
+      observer.observe(pane,{attributes:true,attributeFilter:['class']});
+    }
+    render();
+    return {draftNote() {
+      render();
+      const pence=amount();
+      if (!reviewed.checked || reviewedSignature!==signature() || pence===null) return '';
+      return 'Private owner-entered proposed selling amount: £'+(pence/100).toFixed(2)
+        +'. VAT basis not recorded; verify scope, pending stages and pricing at price review. Not saved as a price or approved.';
+    }};
+  }
   function mount(doc, fetchReference) {
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
     const photos = mountPhotos(doc, doc.defaultView);
     const rangeEvidence = mountRange(doc);
     const tradeBlend=mountTradeBlend(doc);
+    const ownerOffer=mountOwnerOffer(doc);
     const read = id => get(id).value;
     let latest = 0;
     let reference = null;
@@ -553,7 +608,7 @@
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate — ' + stageEstimateText(result) + ' '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
-        rangeEvidence?.draftNote(), optionNote, photos?.draftNote(),
+        rangeEvidence?.draftNote(), optionNote, photos?.draftNote(), ownerOffer?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
       if (Array.from(notes).length > 1500) {
@@ -565,6 +620,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, rangePointSuggestions, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, rangePointSuggestions, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend, mountOwnerOffer};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
