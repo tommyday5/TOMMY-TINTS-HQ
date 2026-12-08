@@ -286,7 +286,7 @@ test('a changed offer cannot carry the previous reported customer choice into a 
 });
 
 test('photo observation is a reviewed private text-only draft note, never stage or price input', async () => {
-  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqRepair','quoted'];
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqPanels','service','workDescription','bqRepair','quoted'];
   const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
     addEventListener(name,fn){this.events[name]=fn;},
     appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
@@ -323,6 +323,14 @@ test('photo observation is a reviewed private text-only draft note, never stage 
   assert.equal(carry.checked,false);
   el.bqScope.value='panel';el.bqScope.events.change();
   el.bqRepair.value='2';
+  for (const id of ['service','bqPanels','workDescription']) {
+    carry.checked=true;carry.events.change();
+    assert.match(controller.draftNote(),/Visible surface scuff/);
+    el[id].value='synthetic revised context';el[id].events.input();
+    assert.equal(controller.draftNote(),'');
+    assert.equal(carry.checked,false);
+    assert.equal(el.bqPhotoPreviews.children.length,1);
+  }
   observation.value='framing';observation.events.change();
   assert.equal(carry.checked,false);
   assert.equal(controller.draftNote(),'');
