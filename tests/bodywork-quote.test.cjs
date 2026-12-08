@@ -606,6 +606,9 @@ test('private note preview uses the actual draft submit composer, never saves an
   const first=el.bqDraftPreview.value;
   assert.match(first,/Partial entered-stage subtotal: 3.50 hours/);
   assert.match(first,/Pending \(not reviewed as zero\)/);
+  assert.match(first,/Quick Quote hours field: 7.00h; entered-stage subtotal: 3.50h/);
+  assert.match(el.bqEstimate.textContent,/Different figures; pricing basis not verified/);
+  assert.doesNotMatch(el.bqCustomerScope.value,/Quick Quote hours field/);
   assert.match(el.bqDraftPreviewStatus.textContent,new RegExp(Array.from(first).length+' / 1500'));
   assert.equal(el.bqDraftNotes.value,'');assert.equal(el.bqDraftTier.value,'');
   assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,first);
@@ -631,4 +634,17 @@ test('private note preview uses the actual draft submit composer, never saves an
   assert.ok(Array.from(el.bqDraftPreview.value).length<=1500);
   assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,el.bqDraftPreview.value);
   assert.equal(el.hours.value,'7');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'34.51');
+});
+
+
+test('calculator hours comparison distinguishes zero, blank, invalid and differing hours without inferring price', () => {
+  const {quoteHoursNote}=require('../static/hq-bodywork-quote.js');
+  const partial={total:3.5,pending:['Colour matching']};
+  assert.match(quoteHoursNote(partial,'0'),/0.00h; entered-stage subtotal: 3.50h/);
+  assert.match(quoteHoursNote(partial,'7'),/7.00h; entered-stage subtotal: 3.50h/);
+  assert.match(quoteHoursNote(partial,'2'),/2.00h; entered-stage subtotal: 3.50h/);
+  assert.match(quoteHoursNote(partial,''),/blank; pricing basis not verified/);
+  assert.match(quoteHoursNote(partial,'1e2'),/needs review/);
+  assert.equal(quoteHoursNote(partial,'3.50'),'');
+  assert.match(quoteHoursNote({total:4.75,pending:[]},'4.50'),/entered-stage total: 4.75h/);
 });
