@@ -207,3 +207,25 @@ class BodyworkQuoteTests(unittest.TestCase):
             with connect() as db:
                 self.assertEqual(db.execute("SELECT price_pence FROM hq_work_records WHERE id=?", (work_id,)).fetchone()[0], price)
             self.assertEqual(native_work_record(work_id)["notes"], notes)
+
+            # Grouped customer PDF uses jobs rather than quotes. Create a separate
+            # disposable job draft via the same explicit owner save route.
+            job_saved = c.post("/hq/work/new", data={**data, "kind": "job",
+                "operation_id": "f" * 32, "intent": "bodywork_save"})
+            self.assertEqual(job_saved.status_code, 303)
+            job_id = job_saved.location.split("?")[0].split("/")[-2]
+            job_record = native_work_record(job_id)
+            self.assertEqual(job_record["notes"], notes)
+            grouped = c.post("/hq/jobs/breakdown", data={"csrf": "test", "jobs": job_id})
+            self.assertEqual(grouped.status_code, 200)
+            for phrase in private:
+                self.assertNotIn(phrase, grouped.get_data(as_text=True))
+            preview = c.post("/hq/jobs/breakdown", data={"csrf": "test", "jobs": job_id,
+                "action": "preview_file"})
+            self.assertEqual(preview.status_code, 303)
+            pdf = c.get(preview.location)
+            self.assertEqual(pdf.status_code, 200)
+            extracted = " ".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf.data)).pages)
+            for phrase in private:
+                self.assertNotIn(phrase, extracted)
+            self.assertEqual(native_work_record(job_id), job_record)
