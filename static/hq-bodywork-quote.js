@@ -154,24 +154,35 @@
     const camera = get('bqPhotoCamera'), previews = get('bqPhotoPreviews');
     const status = get('bqPhotoStatus'), observation = get('bqPhotoObservation');
     const prompt = get('bqPhotoPrompt');
+    const reviewed = get('bqPhotoCarry');
+    const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area'};
     let revision = 0, busy = false;
+    function updateReview() {
+      if (!reviewed) return;
+      reviewed.disabled = busy || !previews.children.length || !Object.hasOwn(observations, observation.value);
+      if (reviewed.disabled) reviewed.checked = false;
+    }
+    function invalidateReview() { if (reviewed) reviewed.checked = false; updateReview(); }
     function clear() {
       ++revision;
       previews.replaceChildren();
       camera.value = gallery.value = observation.value = '';
       prompt.textContent = photoPrompt('');
       status.textContent = 'Photos cleared. Nothing uploaded or saved.';
+      invalidateReview();
     }
     async function add(input) {
       const files = Array.from(input.files || []).slice(0,photoLimit+1);
       input.value = '';
       if (!files.length) return;
+      invalidateReview();
       if (busy) { status.textContent = 'Wait for the current local review to finish.'; return; }
       if (files.length + previews.children.length > photoLimit) {
         status.textContent = 'Maximum 4 photos. Clear the previous selection to start again.';
         return;
       }
       busy = true;
+      updateReview();
       const current = revision;
       let count = 0, errors = [];
       status.textContent = 'Checking photos locally…';
@@ -198,11 +209,12 @@
           }
         }
         if (current === revision) status.textContent = count + ' photo(s) added locally. Nothing uploaded or saved. ' + errors.join(' ');
-      } finally { busy = false; }
+      } finally { busy = false; updateReview(); }
     }
     gallery.addEventListener('change', () => add(gallery));
     camera.addEventListener('change', () => add(camera));
-    observation.addEventListener('change', () => { prompt.textContent = photoPrompt(observation.value); });
+    observation.addEventListener('change', () => { prompt.textContent = photoPrompt(observation.value); invalidateReview(); });
+    updateReview();
     get('bqPhotoClear').addEventListener('click',clear);
     view.addEventListener('pagehide',clear);
     // HQ uses an in-page shell. Clear photo pixels when leaving the calculator, including locking HQ.
@@ -211,6 +223,10 @@
       const observer = new view.MutationObserver(() => { if (pane.classList.contains('hidden')) clear(); });
       observer.observe(pane,{attributes:true,attributeFilter:['class']});
     }
+    return {draftNote() {
+      if (!reviewed || !reviewed.checked || busy || !previews.children.length || !Object.hasOwn(observations, observation.value)) return '';
+      return 'Private owner photo observation (not AI or confirmed scope): '+observations[observation.value]+'. Next check: '+photoPrompt(observation.value);
+    }};
   }
   // Worksheet statistics are whole-job, service-only context. Neither those
   // totals nor a broad native Paint/Repair timer proves an individual stage.
@@ -313,7 +329,7 @@
   function mount(doc, fetchReference) {
     const get = id => doc.getElementById(id);
     if (!get('bodyworkQuote')) return;
-    mountPhotos(doc, doc.defaultView);
+    const photos = mountPhotos(doc, doc.defaultView);
     mountRange(doc);
     const tradeBlend=mountTradeBlend(doc);
     const read = id => get(id).value;
@@ -411,13 +427,19 @@
       catch(error) { event.preventDefault(); get('bqFeedback').textContent=error.message; return; }
       const description = read('workDescription').trim().slice(0, 300);
       get('bqDraftTier').value = read('tier');
-      get('bqDraftNotes').value = [
+      const notes = [
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate: ' + result.total.toFixed(2) + ' hours. '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
-        optionNote,
+        optionNote, photos?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
+      if (Array.from(notes).length > 1500) {
+        event.preventDefault();
+        get('bqFeedback').textContent = 'Private draft notes exceed 1500 characters. Shorten the description or turn off optional notes before continuing.';
+        return;
+      }
+      get('bqDraftNotes').value = notes;
     });
     render();
   }
