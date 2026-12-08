@@ -148,7 +148,7 @@
     const panel = el('quoteKit');
     if (!panel) return;
     let kits = new Map(), loaded = false, loading = false, saving = false, sequence = 0, cost = null;
-    let rangeSequence = 0;
+    let rangeSequence = 0, costBasis = null;
     const select = el('qKitProduct'), edit = el('qKitEdit'), used = el('qKitUsed');
     const result = el('qKitResult'), notice = el('qKitNotice'), preview = el('qKitPreview'), save = el('qKitSaveButton');
     const rangeButton = el('qKitRangePreview'), rangeResult = el('qKitRangeResult');
@@ -175,6 +175,15 @@
       }
       return json;
     }
+    const pane = el('calculator');
+    function currentKitBasis() {
+      const kit = kits.get(select.value);
+      if (!loaded || loading || saving || !kit || doc.hidden === true ||
+          panel.open === false || pane?.classList?.contains('hidden')) return null;
+      // The reviewed quantity belongs to this repair, not a later quote or kit.
+      return JSON.stringify([kit.id, kit.revision, used.value, ...['service','tier','bqScope','bqPanels']
+        .map(id => el(id)?.value ?? '')]);
+    }
     function clearRange() {
       ++rangeSequence;
       if (rangeResult) rangeResult.textContent = '';
@@ -182,7 +191,7 @@
     function clear() {
       if (privateRange) privateRange.invalidate();
       clearRange();
-      ++sequence; cost = null; result.textContent = '';
+      ++sequence; cost = null; costBasis = null; result.textContent = '';
       el('qKitApplyFields').hidden = true;
     }
     function editFields() {
@@ -240,6 +249,18 @@
     if (panel.open) void load();
     select.addEventListener('change', () => {clear(); buttons();});
     used.addEventListener('input', clear);
+    used.addEventListener('change', clear);
+    for (const id of ['service','tier','bqScope','bqPanels']) {
+      const field = el(id);
+      field?.addEventListener('input', clear);
+      field?.addEventListener('change', clear);
+    }
+    if (pane && view?.MutationObserver) {
+      const observer = new view.MutationObserver(() => {
+        if (pane.classList?.contains('hidden')) clear();
+      });
+      observer.observe(pane,{attributes:true,attributeFilter:['class']});
+    }
     edit.addEventListener('change', editFields);
 
     el('qKitSave').addEventListener('submit', async event => {
@@ -261,29 +282,30 @@
 
     preview.addEventListener('click', async () => {
       clear();
-      const kit = kits.get(select.value), current = sequence;
-      if (!kit || !used.value.trim() || (used.validity && !used.validity.valid)) {
+      const kit = kits.get(select.value), current = sequence, basis = currentKitBasis();
+      if (!basis || !kit || !used.value.trim() || (used.validity && !used.validity.valid)) {
         result.textContent = 'Select a kit and enter the estimated mixed ml.'; return;
       }
       result.textContent = 'Calculating clearcoat cost…';
       try {
         const data = await request({action:'estimate', product:kit.id, revision:kit.revision, used:used.value});
         if (current !== sequence) return;
+        if (basis !== currentKitBasis()) { clear(); return; }
         if (!Number.isSafeInteger(data.cost_pence) || data.cost_pence < 0) throw Error('The kit cost is unavailable.');
         cost = data.cost_pence;
+        costBasis = basis;
         result.textContent = 'Estimated clearcoat cost: ' + money.format(cost / 100);
         el('qKitApplyFields').hidden = false;
       } catch (error) {
         if (current !== sequence) return;
-        if (error.status === 409) {await load(); notice.textContent = error.message;}
+        if (basis !== currentKitBasis()) { clear(); return; }
+        if (error.status === 409) {loaded = false; await load(); notice.textContent = error.message;}
         else result.textContent = error.message;
       }
     });
     if (rangeButton && rangeResult) {
       for (const id of ['qKitRangeLow','qKitRangeHigh','qKitRangeOther'])
         el(id).addEventListener('input', clearRange);
-      el('service').addEventListener('change', clearRange);
-      el('tier').addEventListener('change', clearRange);
       rangeButton.addEventListener('click', async () => {
         clearRange();
         const current = rangeSequence, kit = kits.get(select.value);
@@ -317,6 +339,11 @@
     }
     el('qKitApply').addEventListener('click', () => {
       if (cost === null) return;
+      if (costBasis !== currentKitBasis()) {
+        clear();
+        notice.textContent = 'Repair or kit inputs changed. Calculate clearcoat again before applying.';
+        return;
+      }
       try {
         const [total] = replacementMaterials(cost, cost, el('qKitOther').value);
         const custom = el('quoteUseJobFigures');
