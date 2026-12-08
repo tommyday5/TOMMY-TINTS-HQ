@@ -447,3 +447,42 @@ test('explicit midpoint fill rechecks current bounds, preserves overrides and le
   assert.equal(elements.bqMatch.value,'0.60');
   assert.equal(estimate(Object.fromEntries(all.map(id=>[id,elements[id].value]))).total,3.85);
 });
+
+
+test('private draft range evidence retains the earlier midpoint separately from chosen hours', () => {
+  const ids=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve'];
+  const all=[...ids.flatMap(id=>[id,id+'Low',id+'High']),'bqScope','bqPanels','bqRangeStatus',
+    'bqRangeBlend','bqRangeFill','bqRangeFillStatus','service','tier','hours','quoted','quoteMaterials'];
+  const values={bqScope:'panel',bqRepairLow:'4',bqRepairHigh:'5',
+    bqLines:'0',bqMatch:'0',bqPaint:'0',bqReserve:'0',
+    bqLinesLow:'0',bqLinesHigh:'0',bqMatchLow:'0',bqMatchHigh:'0',
+    bqPaintLow:'0',bqPaintHigh:'0',bqReserveLow:'0',bqReserveHigh:'0',
+    bqBlend:'8',bqBlendLow:'7',bqBlendHigh:'9',service:'Door Repair & Paint',
+    tier:'trade',hours:'6',quoted:'350',quoteMaterials:'30'};
+  const el=Object.fromEntries(all.map(id=>[id,{value:values[id]??'',events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    dispatchEvent(event){return this.events[event.type]?.(event);}
+  }]));
+  const ctl=mountRange({getElementById:id=>el[id]});
+  assert.doesNotMatch(ctl.draftNote(),/earlier midpoint/i);
+  el.bqRangeFill.events.click();
+  assert.equal(el.bqRepair.value,'4.50');
+  el.bqRepair.value='4.75';el.bqRepair.events.input();
+  const note=ctl.draftNote();
+  assert.match(note,/planning bounds \(panel\): 4.00–5.00h/);
+  assert.match(note,/Panel repair and preparation: 4.00–5.00h \(earlier midpoint 4.50h\); chosen 4.75h/);
+  assert.match(note,/Body-line reconstruction: 0.00–0.00h; chosen 0.00h/);
+  assert.match(note,/not recommendations or approved hours/);
+  assert.doesNotMatch(note,/Adjacent-panel blending/);
+  assert.equal(el.hours.value,'6');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'30');
+  el.bqRepairHigh.value='6';el.bqRepairHigh.events.input();
+  el.bqRepairHigh.value='5';el.bqRepairHigh.events.input();
+  assert.match(ctl.draftNote(),/origin invalidated/);
+  assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
+  el.bqRepair.value='';el.bqRepair.events.input();
+  el.bqRangeFill.events.click();
+  assert.match(ctl.draftNote(),/earlier midpoint 4.50h/);
+  el.bqScope.value='check'; // silent context change must also invalidate on handoff
+  assert.match(ctl.draftNote(),/origin invalidated/);
+  assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
+});
