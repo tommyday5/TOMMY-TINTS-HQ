@@ -1,8 +1,26 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {plan, historicalScopeNote} = require('../static/hq-bodywork-quote.js');
+const {plan, stageEstimateText, historicalScopeNote} = require('../static/hq-bodywork-quote.js');
 const estimate = values => plan(id => values[id] ?? '');
 const base = {bqRepair:'2.25', bqLines:'1.15', bqMatch:'.75', bqPaint:'1.50', bqReserve:'.25'};
+
+test('point estimate distinguishes pending stage evidence from explicit zero without changing entered hours', () => {
+  const partial=estimate({bqScope:'panel',bqRepair:'2',bqPaint:'1.5',bqBlend:'3'});
+  assert.equal(partial.total,3.5);
+  assert.deepEqual(partial.pending,['Body-line reconstruction','Colour matching and spray-out','Extra time allowance']);
+  assert.match(stageEstimateText(partial),/Partial entered-stage subtotal: 3.50 hours/);
+  assert.match(stageEstimateText(partial),/Pending \(not reviewed as zero\): Body-line reconstruction/);
+  assert.doesNotMatch(partial.customerScope,/Pending|Extra time allowance|Adjacent-panel blending included/);
+  const reviewed=estimate({bqScope:'panel',bqRepair:'2',bqPaint:'1.5',bqLines:'0',bqMatch:'0.00',bqReserve:'0'});
+  assert.equal(reviewed.total,partial.total);
+  assert.deepEqual(reviewed.pending,[]);
+  assert.equal(stageEstimateText(reviewed),'Reviewed stage total: 3.50 hours.');
+  const check=estimate({bqScope:'check',...base,bqBlend:''});
+  assert.deepEqual(check.pending,[]);
+  assert.match(check.customerScope,/not included at this stage/);
+  assert.throws(()=>estimate({bqScope:'blend',...base,bqPanels:'wing',bqBlend:''}),/blending time/);
+});
+
 
 test('totals active stages exactly and keeps stale blend fields out of panel-only work', () => {
   const result = estimate({...base, bqScope:'panel', bqBlend:'2.5', bqPanels:'rear quarter'});
