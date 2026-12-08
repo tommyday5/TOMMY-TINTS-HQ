@@ -77,7 +77,11 @@ class NativeWorkTests(unittest.TestCase):
         self.assertIn(f'data-customer="{customer}" value="{vehicle}" selected', form)
         self.assertIn(f'href="{back}">← Back to grouped jobs', unescape(form))
 
-        submit = unescape(re.search(r'<form class="panel" method="post" action="([^"]+)"', form)[1])
+        form_tag = re.search(r'<form\b[^>]*\bid="nativeWorkForm"[^>]*>', form)
+        self.assertIsNotNone(form_tag)
+        action = re.search(r'\baction="([^"]+)"', form_tag.group())
+        self.assertIsNotNone(action)
+        submit = unescape(action[1])
         operation = re.search(r'name="operation_id" value="([^"]+)"', form)[1]
         data = dict(operation_id=operation, csrf="test-csrf", kind="job", customer_id=customer,
                     vehicle_id=vehicle, customer_tier="retail", service="Bodywork & Paint")
