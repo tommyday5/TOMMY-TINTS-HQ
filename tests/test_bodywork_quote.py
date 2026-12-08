@@ -151,7 +151,9 @@ class BodyworkQuoteTests(unittest.TestCase):
                  "Private owner-entered planning bounds (panel): 4.00–5.00h. "
                  "Panel repair and preparation: 4.00–5.00h (earlier midpoint 4.50h); chosen 4.75h; "
                  "Extra time allowance: 0.00–0.00h; chosen 0.00h. "
-                 "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.")
+                 "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.\n\n"
+                 "Private owner-entered proposed selling amount: £350.00. VAT basis not recorded; "
+                 "verify scope, pending stages and pricing at price review. Not saved as a price or approved.")
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
                 HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
@@ -175,7 +177,8 @@ class BodyworkQuoteTests(unittest.TestCase):
             self.assertEqual(found.status_code, 200)
             for key in ("customer_id", "vehicle_id"):
                 self.assertIn(('value="' + original[key] + '" selected').encode(), found.data)
-            for phrase in (b"earlier midpoint 4.50h", b"chosen 4.75h", b"Extra time allowance"):
+            for phrase in (b"earlier midpoint 4.50h", b"chosen 4.75h", b"Extra time allowance",
+                           "proposed selling amount: £350.00".encode()):
                 self.assertIn(phrase, found.data)
             with connect() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 1)
@@ -194,7 +197,8 @@ class BodyworkQuoteTests(unittest.TestCase):
                 self.assertIn(price, (None, 0))
             # Check the actual single-job customer-facing HTML and PDF, not just a serializer.
             path = "/hq/work/" + work_id + "/labour-breakdown"
-            private = ("planning bounds", "earlier midpoint", "chosen 4.75h", "Extra time allowance")
+            private = ("planning bounds", "earlier midpoint", "chosen 4.75h", "Extra time allowance",
+                       "Private owner-entered proposed selling amount", "VAT basis not recorded", "350.00")
             view = c.get(path)
             self.assertEqual(view.status_code, 200)
             for phrase in private:
