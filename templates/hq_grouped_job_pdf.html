@@ -11,7 +11,7 @@ body,main{margin:0;padding:0}
 </style>
 <link rel="stylesheet" href="/static/hq-mobile-nav.css">
 <link rel="stylesheet" href="{{ url_for('static', filename='hq-customer-document-brand.css', v=1) }}">
-</head><body><main><header class="timer-brand no-print"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="no-print">Customer work breakdown</h1><div class="no-print">{% if rows and rows|length == 1 %}<p><a href="/?page=jobs&amp;job_id={{ rows[0].id }}">← Back to job card</a></p>{% endif %}{% if customer_id %}
+</head><body><main><header class="timer-brand no-print"><img src="/static/company-logo-header.webp" alt="Tommy Tints"><strong>TOMMY TINTS <em>HQ</em></strong></header><h1 class="no-print">Customer work breakdown</h1><div class="no-print">{% if origin_url %}<p><a href="{{ origin_url }}">← {{ origin_label }}</a></p>{% elif rows and rows|length == 1 %}<p><a href="/?page=jobs&amp;job_id={{ rows[0].id }}">← Back to job card</a></p>{% endif %}{% if customer_id %}
 <a href="{{ url_for('.job_directory', group_by='customer', selected=customer_id) }}">Back to {{ customer_name }}’s jobs</a>
 <p>Select up to 20 jobs for {{ customer_name }} to include in one PDF.</p>
 {% else %}
@@ -24,7 +24,7 @@ body,main{margin:0;padding:0}
     <h2>Review before sharing</h2>
     <p>This preview stays inside HQ. The customer copy excludes internal labour costs, overheads, profit and private notes.{% if materials %} You have chosen to disclose material cost totals. Estimates and actual records stay separate.{% else %} Material costs are excluded.{% endif %}</p>
   </div>
-  <form method="post" id="pdfShareForm" class="no-print" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id) }}">
+  <form method="post" id="pdfShareForm" class="no-print" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job) }}">
     <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="offset" value="{{ page.offset }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="pdf"><input type="hidden" name="preview" value="{{ token }}">
     <div id="pdf-actions"><button type="button" data-hq-print hidden>Print</button><button type="button" id="sharePdf" hidden>Share PDF…</button><a class="file-button" href="{{ preview_file_url }}?download=1" download>Download branded PDF</a></div>
   </form>
@@ -60,7 +60,7 @@ body,main{margin:0;padding:0}
 </section>
 {% endif %}
 <section id="choose-jobs" aria-label="Choose jobs">
-<form method="post" id="jobPicker" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id) }}">
+<form method="post" id="jobPicker" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="q" value="{{ query }}">
   <input type="hidden" name="offset" value="{{ page.offset }}">
@@ -85,6 +85,6 @@ body,main{margin:0;padding:0}
   <label class="pick"><input type="checkbox" name="materials" value="yes"{% if materials %} checked{% endif %}><span>Include estimated and recorded material costs, plus the labour + materials total, in the customer PDF.</span></label>
   <p class="muted">Leave the material costs box off to show usage without disclosing costs. The recorded job price stays the same.</p>
   <p id="emptySelectionHint" class="muted"{% if selected %} hidden{% endif %}>Select at least one job to open its PDF.</p>
-  <button id="openSelectedPdf" name="action" value="preview" formaction="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, _anchor='preview') }}" aria-describedby="selectionCount">Preview customer PDF</button>
+  <button id="openSelectedPdf" name="action" value="preview" formaction="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job, _anchor='preview') }}" aria-describedby="selectionCount">Preview customer PDF</button>
 </form>
 </section></main>{% set hq_mobile_section='jobs' %}{% include '_hq_mobile_nav.html' %}</body></html>
