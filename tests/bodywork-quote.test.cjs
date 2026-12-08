@@ -486,3 +486,59 @@ test('private draft range evidence retains the earlier midpoint separately from 
   assert.match(ctl.draftNote(),/origin invalidated/);
   assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
 });
+
+
+test('stalled local image decode times out, cleans up and permits a replacement without carrying stale observations', async () => {
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqScope','bqRepair','quoted'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
+  }]));
+  el.bqScope.value='panel'; el.bqRepair.value='4.75'; el.quoted.value='350';
+  const revoked=[], cancelled=[], timers=new Map(), images=[];
+  let notify, next=0;
+  const view={addEventListener(){},Blob:globalThis.Blob,
+    setTimeout(fn,ms){assert.equal(ms,15000);const id=++next;timers.set(id,fn);return id;},
+    clearTimeout(id){cancelled.push(id);timers.delete(id);},
+    URL:{createObjectURL:()=> 'blob:synthetic-'+(images.length+1),revokeObjectURL:url=>revoked.push(url)},
+    Image:class {
+      constructor(){images.push(this);this.naturalWidth=800;this.naturalHeight=600;}
+      set src(value){this.source=value;notify();}
+      removeAttribute(name){assert.equal(name,'src');this.source=null;}
+    }};
+  const controller=mountPhotos({getElementById:id=>el[id],createElement:()=>({
+    style:{},setAttribute(){},getContext:()=>({drawImage(){}})})},view);
+  const gallery=el.bqPhotoGallery, observation=el.bqPhotoObservation, carry=el.bqPhotoCarry;
+  observation.value='scuff'; observation.events.change();
+  let started=new Promise(resolve=>{notify=resolve;});
+  gallery.files=[fixture(jpeg,'image/jpeg')]; const first=gallery.events.change();
+  await started;
+  const lateLoad=images[0].onload;
+  assert.equal(carry.disabled,true);
+  timers.get(1)();
+  await first;
+  assert.match(el.bqPhotoStatus.textContent,/Photo 1.*timed out.*JPEG export/);
+  assert.equal(images[0].source,null);
+  assert.equal(images[0].onload,null);
+  assert.equal(controller.draftNote(),'');
+  assert.deepEqual(revoked,['blob:synthetic-1']);
+  assert.deepEqual(cancelled,[1]);
+  started=new Promise(resolve=>{notify=resolve;});
+  gallery.files=[fixture(jpeg,'image/jpeg')];const second=gallery.events.change();
+  await started;
+  lateLoad();
+  assert.equal(carry.disabled,true);
+  assert.equal(el.bqPhotoPreviews.children.length,0);
+  images[1].onload(); await second;
+  assert.equal(el.bqPhotoPreviews.children.length,1);
+  assert.equal(carry.disabled,false);
+  assert.equal(carry.checked,false);
+  assert.equal(controller.draftNote(),'');
+  carry.checked=true;assert.match(controller.draftNote(),/Visible surface scuff/);
+  assert.deepEqual(revoked,['blob:synthetic-1','blob:synthetic-2']);
+  assert.deepEqual(cancelled,[1,2]);
+  assert.equal(timers.size,0);
+  assert.equal(el.bqScope.value,'panel');
+  assert.equal(el.bqRepair.value,'4.75');
+  assert.equal(el.quoted.value,'350');
+});
