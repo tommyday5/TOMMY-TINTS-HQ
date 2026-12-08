@@ -14,8 +14,9 @@
   function plan(read) {
     const scope = read('bqScope');
     const panels = read('bqPanels').trim();
-    const lines = stages.filter(([id]) => id !== 'bqBlend' || scope === 'blend')
-      .map(([id, label]) => ({id, label, amount: hundredths(read(id))})).filter(x => x.amount);
+    const applicable = stages.filter(([id]) => id !== 'bqBlend' || scope === 'blend');
+    const pending = applicable.filter(([id]) => String(read(id)).trim() === '').map(([,label]) => label);
+    const lines = applicable.map(([id, label]) => ({id, label, amount: hundredths(read(id))})).filter(x => x.amount);
     const totalHundredths = lines.reduce((sum, x) => sum + x.amount, 0);
     if (totalHundredths > 50000) throw Error('The estimate exceeds 500 hours.');
     if (!['panel', 'blend', 'check'].includes(scope)) throw Error('Choose whether blending is included.');
@@ -30,7 +31,14 @@
     }[scope];
     const work = lines.filter(x => !['bqBlend', 'bqReserve'].includes(x.id)).map(x => x.label);
     const customerScope = (work.length ? 'Included: ' + work.join('; ') + '. ' : '') + scopeLine;
-    return {total: totalHundredths / 100, lines, customerScope};
+    return {total: totalHundredths / 100, lines, customerScope, pending};
+  }
+  // A point estimate may still be a subtotal. Explicit zero and an empty input
+  // have the same arithmetic contribution but different evidence.
+  function stageEstimateText(result) {
+    return (result.pending.length ? 'Partial entered-stage subtotal: ' : 'Reviewed stage total: ')
+      + result.total.toFixed(2) + ' hours.'
+      + (result.pending.length ? ' Pending (not reviewed as zero): '+result.pending.join('; ')+'.' : '');
   }
   // Optional owner-entered planning bounds. Never use these as saved time or approved hours.
   function rangePlan(read) {
@@ -369,7 +377,7 @@
           warnings.push('Quick Quote is using less time than your stage estimate.');
         }
         if (guide != null) warnings.push(historicalScopeNote(read('bqScope')));
-        get('bqEstimate').textContent = 'Reviewed stage total: ' + result.total.toFixed(2) + ' hours. ' + warnings.join(' ');
+        get('bqEstimate').textContent = stageEstimateText(result) + ' ' + warnings.join(' ');
         get('bqCustomerScope').value = result.customerScope;
         get('bqApply').disabled = false;
         get('bqOpenDraft').disabled = false;
@@ -436,7 +444,9 @@
       }
       get('hours').value = result.total.toFixed(2);
       get('hours').dispatchEvent(new Event('input'));
-      get('bqFeedback').textContent = 'Hours copied. Review costs and the calculated selling price before quoting.';
+      get('bqFeedback').textContent = result.pending.length
+        ? 'Partial hours copied. Review pending stages (enter 0 only if not needed), then review costs and price before quoting.'
+        : 'Hours copied. Review costs and the calculated selling price before quoting.';
     });
     get('bqDraft').addEventListener('submit', event => {
       const result = render();
@@ -451,7 +461,7 @@
       get('bqDraftTier').value = read('tier');
       const notes = [
         description, 'Customer scope for review: ' + result.customerScope,
-        'Internal planning estimate: ' + result.total.toFixed(2) + ' hours. '
+        'Internal planning estimate — ' + stageEstimateText(result) + ' '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
         optionNote, photos?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
@@ -465,6 +475,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
