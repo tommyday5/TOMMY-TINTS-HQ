@@ -613,6 +613,13 @@ test('private note preview uses the actual draft submit composer, never saves an
   assert.equal(el.bqDraftNotes.value,'');assert.equal(el.bqDraftTier.value,'');
   assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,first);
   assert.equal(el.bqDraftTier.value,'trade');
+  fire(el.bqApply,'click');
+  assert.equal(el.hours.value,'3.50');
+  assert.equal(el.bqDraftPreview.hidden,true);
+  assert.equal(el.bqDraftPreview.value,'');
+  fire(el.bqPreviewDraft,'click');
+  assert.doesNotMatch(el.bqDraftPreview.value,/Different figures/);
+  set('hours','7');
   set('bqRepair','2.25');
   assert.equal(el.bqDraftPreview.hidden,true);assert.equal(el.bqDraftPreview.value,'');
   fire(el.bqPreviewDraft,'click');
