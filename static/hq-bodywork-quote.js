@@ -118,18 +118,24 @@
       sensor: 'Inspect the obscured area in person before assigning repair stages. Do not assume sensor, mounting or safety scope from a photo.'
     })[value] || 'Review the whole panel and damage before choosing stages.';
   }
-  async function drawPhoto(doc, view, file) {
+  async function drawPhoto(doc, view, file, signal) {
     const kind = await validatePhoto(file);
+    if (signal?.aborted) throw Error('Photo review cancelled.');
     // Decode a locally constructed blob, never a remote URL. Only pixels reach the canvas;
     // the original file name, EXIF and other metadata are not copied or retained by HQ.
     const url = view.URL.createObjectURL(new view.Blob([file], {type: kind}));
     const img = new view.Image();
+    let abort;
     try {
       await new Promise((resolve, reject) => {
+        abort = () => reject(Error('Photo review cancelled.'));
+        signal?.addEventListener('abort', abort, {once:true});
+        if (signal?.aborted) { abort(); return; }
         img.onload = resolve;
         img.onerror = () => reject(Error('Image could not be decoded. Try a JPEG export of this photo.'));
         img.src = url;
       });
+      if (signal?.aborted) throw Error('Photo review cancelled.');
       const [width,height] = previewDimensions(img.naturalWidth,img.naturalHeight);
       const canvas = doc.createElement('canvas');
       canvas.width = width; canvas.height = height;
@@ -142,6 +148,7 @@
       ctx.drawImage(img,0,0,width,height);
       return canvas;
     } finally {
+      signal?.removeEventListener('abort', abort);
       img.onload = null; img.onerror = null;
       img.removeAttribute('src');
       view.URL.revokeObjectURL(url);
@@ -156,7 +163,7 @@
     const prompt = get('bqPhotoPrompt');
     const reviewed = get('bqPhotoCarry');
     const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area'};
-    let revision = 0, busy = false;
+    let revision = 0, busy = false, activeDecode = null;
     function updateReview() {
       if (!reviewed) return;
       reviewed.disabled = busy || !previews.children.length || !Object.hasOwn(observations, observation.value);
@@ -165,6 +172,10 @@
     function invalidateReview() { if (reviewed) reviewed.checked = false; updateReview(); }
     function clear() {
       ++revision;
+      const previous = activeDecode;
+      activeDecode = null;
+      busy = false;
+      previous?.abort();
       previews.replaceChildren();
       camera.value = gallery.value = observation.value = '';
       prompt.textContent = photoPrompt('');
@@ -184,13 +195,15 @@
       busy = true;
       updateReview();
       const current = revision;
+      const controller = new AbortController();
+      activeDecode = controller;
       let count = 0, errors = [];
       status.textContent = 'Checking photos locally…';
       try {
         for (const [index, file] of files.entries()) {
           if (current !== revision) break;
           try {
-            const canvas = await decode(doc,view,file);
+            const canvas = await decode(doc,view,file,controller.signal);
             if (current !== revision) break;
             previews.appendChild(canvas);
             count++;
@@ -209,7 +222,15 @@
           }
         }
         if (current === revision) status.textContent = count + ' photo(s) added locally. Nothing uploaded or saved. ' + errors.join(' ');
-      } finally { busy = false; updateReview(); }
+      } finally {
+        // A cleared selection may finish after a new selection starts. It cannot
+        // release the new review lock or re-enable its draft handoff.
+        if (activeDecode === controller) {
+          activeDecode = null;
+          busy = false;
+          updateReview();
+        }
+      }
     }
     gallery.addEventListener('change', () => add(gallery));
     camera.addEventListener('change', () => add(camera));
@@ -217,6 +238,7 @@
     updateReview();
     get('bqPhotoClear').addEventListener('click',clear);
     view.addEventListener('pagehide',clear);
+    view.addEventListener('pageshow',event=>{if(event.persisted) clear();});
     // HQ uses an in-page shell. Clear photo pixels when leaving the calculator, including locking HQ.
     const pane = get('calculator');
     if (pane && view.MutationObserver) {
