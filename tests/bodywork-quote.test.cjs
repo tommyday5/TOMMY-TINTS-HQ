@@ -304,3 +304,70 @@ test('photo observation is a reviewed private text-only draft note, never stage 
   assert.equal(el.bqRepair.value,'2');
   assert.equal(el.quoted.value,'350');
 });
+
+
+test('clearing an in-flight photo review permits replacement and old completion cannot unlock it', async () => {
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
+  }]));
+  const events={}, pending={};
+  const controller=mountPhotos({getElementById:id=>el[id]}, {addEventListener:(name,fn)=>{events[name]=fn;}},
+    async (_doc,_view,file,signal)=>new Promise(resolve=>{pending[file]={resolve,signal};}));
+  const gallery=el.bqPhotoGallery, observation=el.bqPhotoObservation, carry=el.bqPhotoCarry;
+  gallery.files=['old']; const old=gallery.events.change();
+  el.bqPhotoClear.events.click();
+  assert.equal(pending.old.signal.aborted,true);
+  gallery.files=['new']; const next=gallery.events.change();
+  assert.equal(pending.new.signal.aborted,false);
+  observation.value='scuff'; observation.events.change();
+  pending.old.resolve('old preview'); await old;
+  assert.deepEqual(el.bqPhotoPreviews.children,[]);
+  assert.equal(carry.disabled,true);
+  carry.checked=true;
+  assert.equal(controller.draftNote(),'');
+  gallery.files=['third']; await gallery.events.change();
+  assert.equal(pending.third,undefined);
+  pending.new.resolve('new preview'); await next;
+  assert.deepEqual(el.bqPhotoPreviews.children,['new preview']);
+  assert.equal(carry.disabled,false);
+  carry.checked=true;
+  assert.match(controller.draftNote(),/Visible surface scuff/);
+  events.pageshow({persisted:false});
+  assert.deepEqual(el.bqPhotoPreviews.children,['new preview']);
+  events.pageshow({persisted:true});
+  assert.deepEqual(el.bqPhotoPreviews.children,[]);
+  assert.equal(controller.draftNote(),'');
+});
+
+test('clearing actual local decode revokes its object URL and detaches image source', async () => {
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}
+  }]));
+  let started, img;
+  const decoding=new Promise(resolve=>{started=resolve;});
+  const revoked=[];
+  const view={addEventListener(){}, Blob:globalThis.Blob,
+    URL:{createObjectURL:()=> 'blob:synthetic-local',revokeObjectURL:url=>revoked.push(url)},
+    Image:class {
+      constructor(){img=this;}
+      set src(value){this.source=value;started();}
+      removeAttribute(name){assert.equal(name,'src');this.source=null;}
+    }};
+  mountPhotos({getElementById:id=>el[id]},view);
+  const gallery=el.bqPhotoGallery;
+  gallery.files=[fixture(jpeg,'image/jpeg')];
+  const review=gallery.events.change();
+  await decoding;
+  el.bqPhotoClear.events.click();
+  await review;
+  assert.deepEqual(revoked,['blob:synthetic-local']);
+  assert.equal(img.source,null);
+  assert.equal(img.onload,null);
+  assert.equal(img.onerror,null);
+  assert.deepEqual(el.bqPhotoPreviews.children,[]);
+  assert.match(el.bqPhotoStatus.textContent,/cleared/);
+});
