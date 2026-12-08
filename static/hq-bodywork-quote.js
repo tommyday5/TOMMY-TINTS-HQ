@@ -216,7 +216,11 @@
     // the original file name, EXIF and other metadata are not copied or retained by HQ.
     const url = view.URL.createObjectURL(new view.Blob([file], {type: kind}));
     const img = new view.Image();
-    let abort;
+    let abort, timeout;
+    // A mobile browser may never deliver load/error for a broken local image.
+    // Keep the review recoverable even without a manual Clear action.
+    const schedule = view.setTimeout ? view.setTimeout.bind(view) : setTimeout;
+    const unschedule = view.clearTimeout ? view.clearTimeout.bind(view) : clearTimeout;
     try {
       await new Promise((resolve, reject) => {
         abort = () => reject(Error('Photo review cancelled.'));
@@ -224,6 +228,7 @@
         if (signal?.aborted) { abort(); return; }
         img.onload = resolve;
         img.onerror = () => reject(Error('Image could not be decoded. Try a JPEG export of this photo.'));
+        timeout = schedule(() => reject(Error('Photo preview timed out. Try a JPEG export or a smaller photo.')), 15000);
         img.src = url;
       });
       if (signal?.aborted) throw Error('Photo review cancelled.');
@@ -239,6 +244,7 @@
       ctx.drawImage(img,0,0,width,height);
       return canvas;
     } finally {
+      if (timeout !== undefined) unschedule(timeout);
       signal?.removeEventListener('abort', abort);
       img.onload = null; img.onerror = null;
       img.removeAttribute('src');
@@ -304,6 +310,7 @@
               'Choose a genuine JPEG, PNG or WebP image.',
               'Original HEIC/HEIF is not supported here yet. Choose a JPEG export of this photo; no camera setting change is needed.',
               'Image could not be decoded. Try a JPEG export of this photo.',
+              'Photo preview timed out. Try a JPEG export or a smaller photo.',
               'Image dimensions are too large or invalid.',
               'Image is too small for a useful damage review.',
               'Photo preview is unavailable on this device.'];
