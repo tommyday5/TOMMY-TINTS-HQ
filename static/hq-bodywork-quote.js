@@ -104,7 +104,8 @@
       if (!range) return invalidated ? 'Private planning evidence:'+invalid : '';
       const fmt = n => (n/100).toFixed(2);
       const details = range.lines.map(x => x.label+': '+fmt(x.min)+'–'+fmt(x.max)+'h'
-        +(origin?.points.has(x.id) ? ' (earlier midpoint '+origin.points.get(x.id)+'h)' : ''));
+        +(origin?.points.has(x.id) ? ' (earlier midpoint '+origin.points.get(x.id)+'h)' : '')
+        +(x.reviewedEntered ? '; chosen '+fmt(x.reviewed)+'h' : '; chosen hours pending'));
       return 'Private owner-entered '+(range.complete?'':'partial ')+'planning bounds ('+
         range.scope+'): '+range.low.toFixed(2)+'–'+range.high.toFixed(2)+'h. '+details.join('; ')+'.'
         +(range.pending.length?' Bounds pending: '+range.pending.join('; ')+'.':'')
