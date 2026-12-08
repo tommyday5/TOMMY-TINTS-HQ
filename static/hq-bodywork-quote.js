@@ -593,30 +593,70 @@
         ? 'Partial hours copied. Review pending stages (enter 0 only if not needed), then review costs and price before quoting.'
         : 'Hours copied. Review costs and the calculated selling price before quoting.';
     });
-    get('bqDraft').addEventListener('submit', event => {
+    // One composition path for a local read-only preview and the existing prefill.
+    // Never submit the preview itself: re-read current fields on Continue.
+    function composeDraft() {
       const result = render();
-      if (!result) {
-        event.preventDefault();
-        return;
-      }
-      let optionNote='';
-      try { if (tradeBlend) optionNote=tradeBlend.draftNote(); }
-      catch(error) { event.preventDefault(); get('bqFeedback').textContent=error.message; return; }
+      if (!result) throw Error('Review the stage estimate before continuing.');
+      const optionNote = tradeBlend?.draftNote();
       const description = read('workDescription').trim().slice(0, 300);
-      get('bqDraftTier').value = read('tier');
-      const notes = [
+      return [
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate — ' + stageEstimateText(result) + ' '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
         rangeEvidence?.draftNote(), optionNote, photos?.draftNote(), ownerOffer?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
-      if (Array.from(notes).length > 1500) {
-        event.preventDefault();
-        get('bqFeedback').textContent = 'Private draft notes exceed 1500 characters. Shorten the description or turn off optional notes before continuing.';
-        return;
+    }
+    const preview = get('bqDraftPreview'), previewStatus = get('bqDraftPreviewStatus');
+    function clearDraftPreview() {
+      if (!preview || !previewStatus) return;
+      preview.value = '';
+      preview.hidden = true;
+      previewStatus.textContent = 'Preview the current private notes before continuing.';
+    }
+    function budgetMessage(notes) {
+      const count = Array.from(notes).length;
+      return count + ' / 1500 characters. ' + (count > 1500
+        ? 'Too long: shorten the description or turn off optional notes before continuing. Nothing will be truncated.'
+        : 'Private preview only. Nothing saved; current inputs will be checked again when continuing.');
+    }
+    if (preview && previewStatus) {
+      get('bqPreviewDraft').addEventListener('click', () => {
+        clearDraftPreview();
+        try {
+          const notes = composeDraft();
+          preview.value = notes;
+          preview.hidden = false;
+          previewStatus.textContent = budgetMessage(notes);
+        } catch (error) { previewStatus.textContent = error.message; }
+      });
+      // Clear local text when fields change or the owner leaves the calculator.
+      doc.addEventListener('input', clearDraftPreview);
+      doc.addEventListener('change', clearDraftPreview);
+      get('bqPhotoClear')?.addEventListener('click', clearDraftPreview);
+      get('bqRangeFill')?.addEventListener('click', clearDraftPreview);
+      const view = doc.defaultView, pane = get('calculator');
+      view?.addEventListener('pagehide', clearDraftPreview);
+      doc.addEventListener('visibilitychange', () => { if (doc.hidden) clearDraftPreview(); });
+      if (pane && view?.MutationObserver) {
+        const observer = new view.MutationObserver(() => { if (pane.classList.contains('hidden')) clearDraftPreview(); });
+        observer.observe(pane, {attributes:true, attributeFilter:['class']});
       }
-      get('bqDraftNotes').value = notes;
+      clearDraftPreview();
+    }
+    get('bqDraft').addEventListener('submit', event => {
+      try {
+        const notes = composeDraft();
+        if (Array.from(notes).length > 1500) throw Error('Private draft notes exceed 1500 characters. Shorten the description or turn off optional notes before continuing.');
+        get('bqDraftTier').value = read('tier');
+        get('bqDraftNotes').value = notes;
+      } catch (error) {
+        event.preventDefault();
+        get('bqDraftNotes').value = '';
+        clearDraftPreview();
+        get('bqFeedback').textContent = error.message;
+      }
     });
     render();
   }
