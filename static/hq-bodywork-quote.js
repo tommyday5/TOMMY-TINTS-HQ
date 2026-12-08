@@ -40,6 +40,16 @@
       + result.total.toFixed(2) + ' hours.'
       + (result.pending.length ? ' Pending (not reviewed as zero): '+result.pending.join('; ')+'.' : '');
   }
+  // Compare the visible calculator field, not an assumed effective pricing rate or saved time.
+  function quoteHoursNote(result, raw) {
+    if (!String(raw).trim()) return 'Quick Quote hours field is blank; pricing basis not verified.';
+    let amount;
+    try { amount = hundredths(raw); } catch (_) { return 'Quick Quote hours field needs review; pricing basis not verified.'; }
+    const chosen = amount / 100;
+    if (chosen === result.total) return '';
+    return 'Quick Quote hours field: '+chosen.toFixed(2)+'h; entered-stage '+(result.pending.length?'subtotal':'total')+
+      ': '+result.total.toFixed(2)+'h. Different figures; pricing basis not verified.';
+  }
   // Optional owner-entered planning bounds. Never use these as saved time or approved hours.
   function rangePlan(read) {
     const scope = read('bqScope');
@@ -515,12 +525,10 @@
       get('bqBlendFields').hidden = !blend;
       try {
         const result = plan(read);
-        const current = read('hours').trim() === '' ? null : Number(read('hours'));
         const guide = reference && reference.median_hours;
         const warnings = [];
-        if (current !== null && Number.isFinite(current) && current < result.total) {
-          warnings.push('Quick Quote is using less time than your stage estimate.');
-        }
+        const comparison = quoteHoursNote(result, read('hours'));
+        if (comparison) warnings.push(comparison);
         if (guide != null) warnings.push(historicalScopeNote(read('bqScope')));
         get('bqEstimate').textContent = stageEstimateText(result) + ' ' + warnings.join(' ');
         get('bqCustomerScope').value = result.customerScope;
@@ -588,7 +596,8 @@
         override.dispatchEvent(new Event('change'));
       }
       get('hours').value = result.total.toFixed(2);
-      get('hours').dispatchEvent(new Event('input'));
+      get('hours').dispatchEvent(new Event('input',{bubbles:true}));
+      clearDraftPreview();
       get('bqFeedback').textContent = result.pending.length
         ? 'Partial hours copied. Review pending stages (enter 0 only if not needed), then review costs and price before quoting.'
         : 'Hours copied. Review costs and the calculated selling price before quoting.';
@@ -604,7 +613,7 @@
         description, 'Customer scope for review: ' + result.customerScope,
         'Internal planning estimate — ' + stageEstimateText(result) + ' '
           + result.lines.map(x => x.label + ': ' + (x.amount / 100).toFixed(2) + 'h').join('; ') + '.',
-        rangeEvidence?.draftNote(), optionNote, photos?.draftNote(), ownerOffer?.draftNote(),
+        quoteHoursNote(result, read('hours')), rangeEvidence?.draftNote(), optionNote, photos?.draftNote(), ownerOffer?.draftNote(),
         'Confirm scope and price before work starts. This draft is not customer approval.'
       ].filter(Boolean).join('\n\n');
     }
@@ -660,6 +669,6 @@
     });
     render();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, rangePlan, rangePointSuggestions, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend, mountOwnerOffer};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {mount, plan, stageEstimateText, quoteHoursNote, rangePlan, rangePointSuggestions, mountRange, photoKind, validatePhoto, previewDimensions, photoPrompt, mountPhotos, historicalScopeNote, optionalTradeBlend, mountTradeBlend, mountOwnerOffer};
   if (typeof window !== 'undefined') window.HQBodyworkQuote = {mount};
 })();
