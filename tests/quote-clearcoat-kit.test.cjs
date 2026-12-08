@@ -210,3 +210,50 @@ test('backgrounding and closing quote sections invalidate reviewed and in-flight
   await get('qKitApply').emit('click');
   assert.equal(get('quoteMaterials').value,'38.51');
 });
+
+
+test('clearcoat Apply requires the same visible repair, quantity and saved kit revision', async () => {
+  const {mount} = require('../static/hq-quote-kits.js');
+  class Field {
+    value=''; checked=false; open=true; textContent=''; listeners={};
+    addEventListener(name,fn){(this.listeners[name] ||= []).push(fn);}
+    emit(name,extra={}){return Promise.all((this.listeners[name]||[]).map(fn=>fn({type:name,target:this,...extra})));}
+    dispatchEvent(event){return this.emit(event.type);}
+    replaceChildren(){} append(){}
+  }
+  const fields=new Map(), get=id=>{if(!fields.has(id))fields.set(id,new Field());return fields.get(id);};
+  const view=new Field(), doc=new Field(), observers=[];
+  let hidden=false;
+  get('calculator').classList={contains:()=>hidden};
+  view.MutationObserver=class {constructor(fn){observers.push(fn);} observe(){}};
+  Object.assign(doc,{getElementById:get,defaultView:view,hidden:false,createElement:()=>new Field(),querySelector:()=>({content:'csrf'})});
+  get('service').value='Synthetic repair';get('tier').value='trade';get('bqScope').value='panel';
+  get('quoteMaterials').value='38.51';get('qKitOther').value='26.51';
+  const response=value=>({ok:true,json:async()=>value});
+  let pending;
+  mount(doc,async (_url,options)=>{
+    if(!options.body)return response({kits:[
+      {id:'kit',name:'Synthetic',revision:1,basis:{clear_ml:'5000',hardener_ml:'2500',purchase_price:'100'}},
+      {id:'other',name:'Other synthetic',revision:2,basis:{clear_ml:'5000',hardener_ml:'2500',purchase_price:'150'}}]});
+    const data=JSON.parse(options.body);
+    if(data.used==='400') return new Promise(resolve=>{pending=()=>resolve(response({cost_pence:533}));});
+    return response({cost_pence:Number(data.used)===600?800:400});
+  },()=> 'synthetic');
+  await new Promise(resolve=>setImmediate(resolve));
+  get('qKitProduct').value='kit';await get('qKitProduct').emit('change');
+  const calc=async()=>{get('qKitUsed').value='300';await get('qKitPreview').emit('click');assert.match(get('qKitResult').textContent,/£4\.00/);};
+  const noApply=async()=>{await get('qKitApply').emit('click');assert.equal(get('quoteMaterials').value,'38.51');assert.equal(get('qKitApplyFields').hidden,true);};
+  await calc();get('tier').value='retail';await get('tier').emit('change');await noApply();
+  await calc();get('service').value='Other repair';await get('service').emit('change');await noApply();
+  await calc();get('bqScope').value='blend';await get('bqScope').emit('change');await noApply();
+  await calc();get('bqPanels').value='wing';await get('bqPanels').emit('input');await noApply();
+  await calc();get('qKitUsed').value='600';await noApply(); // silent input update
+  await calc();get('qKitProduct').value='other';await noApply(); // silent kit change
+  get('qKitProduct').value='kit';await calc();
+  hidden=true;for(const fn of observers)fn();hidden=false;for(const fn of observers)fn();await noApply();
+  get('qKitUsed').value='400';const old=get('qKitPreview').emit('click');
+  get('qKitUsed').value='600';pending();await old;await noApply();
+  await calc();await get('qKitApply').emit('click');
+  assert.equal(get('quoteMaterials').value,'30.51');
+  await get('qKitApply').emit('click');assert.equal(get('quoteMaterials').value,'30.51');
+});
