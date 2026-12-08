@@ -578,3 +578,57 @@ test('owner-entered offer handoff is opt-in private text, invalidated by changed
     assert.equal(review.disabled,true);assert.equal(ctl.draftNote(),'');
   }
 });
+
+
+test('private note preview uses the actual draft submit composer, never saves and rechecks the budget', () => {
+  const {mount}=require('../static/hq-bodywork-quote.js');
+  const stages=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve'];
+  const ids=[...stages.flatMap(id=>[id,id+'Low',id+'High']),
+    'bodyworkQuote','bqScope','bqPanels','bqBlendFields','bqEstimate','bqCustomerScope',
+    'bqApply','bqOpenDraft','service','bqHistory','bqReference','hours','quoteUseJobFigures',
+    'bqFeedback','bqDraft','bqDraftTier','bqDraftNotes','tier','workDescription',
+    'bqRangeStatus','bqRangeBlend','bqRangeFill','bqRangeFillStatus',
+    'bqPreviewDraft','bqDraftPreview','bqDraftPreviewStatus',
+    'bqCarryOffer','bqCarryOfferStatus','quoted','quoteMaterials'];
+  const listen=function(name,fn){(this.events[name]??=[]).push(fn);};
+  const fire=(target,name,event={})=>{for(const fn of target.events[name]??[])fn(event);};
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,events:{},addEventListener:listen,
+    dispatchEvent(event){fire(this,event.type,event);}}]));
+  const view={events:{},addEventListener:listen};
+  const doc={events:{},addEventListener:listen,getElementById:id=>el[id],defaultView:view};
+  const set=(id,value)=>{el[id].value=value;fire(el[id],'input');fire(doc,'input');};
+  const submit=()=>{let blocked=false;fire(el.bqDraft,'submit',{preventDefault(){blocked=true;}});return blocked;};
+  Object.assign(el.bqScope,{value:'panel'});
+  el.bqRepair.value='2';el.bqPaint.value='1.5';el.tier.value='trade';
+  el.hours.value='7';el.quoted.value='350';el.quoteMaterials.value='34.51';
+  mount(doc,()=>{throw Error('No remote fetch expected');});
+  fire(el.bqPreviewDraft,'click');
+  const first=el.bqDraftPreview.value;
+  assert.match(first,/Partial entered-stage subtotal: 3.50 hours/);
+  assert.match(first,/Pending \(not reviewed as zero\)/);
+  assert.match(el.bqDraftPreviewStatus.textContent,new RegExp(Array.from(first).length+' / 1500'));
+  assert.equal(el.bqDraftNotes.value,'');assert.equal(el.bqDraftTier.value,'');
+  assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,first);
+  assert.equal(el.bqDraftTier.value,'trade');
+  set('bqRepair','2.25');
+  assert.equal(el.bqDraftPreview.hidden,true);assert.equal(el.bqDraftPreview.value,'');
+  fire(el.bqPreviewDraft,'click');
+  el.bqRepair.value='2.5'; // silent programmatic edit; never submit the stale preview
+  assert.equal(submit(),false);assert.match(el.bqDraftNotes.value,/4.00 hours/);
+  fire(view,'pagehide');assert.equal(el.bqDraftPreview.value,'');
+  // A long, fully bounded scope plus an explicitly reviewed offer exceeds the existing limit.
+  set('bqScope','blend');set('bqPanels','x'.repeat(100));set('workDescription','y'.repeat(300));
+  for(const id of stages){set(id,'1');set(id+'Low','.50');set(id+'High','1.50');}
+  el.bqCarryOffer.checked=true;fire(el.bqCarryOffer,'change');
+  fire(el.bqPreviewDraft,'click');
+  assert.ok(Array.from(el.bqDraftPreview.value).length>1500);
+  assert.match(el.bqDraftPreviewStatus.textContent,/Too long/);
+  assert.equal(submit(),true);assert.equal(el.bqDraftNotes.value,'');
+  assert.match(el.bqFeedback.textContent,/exceed 1500 characters/);
+  set('workDescription','');
+  el.bqCarryOffer.checked=false;fire(el.bqCarryOffer,'change');
+  fire(el.bqPreviewDraft,'click');
+  assert.ok(Array.from(el.bqDraftPreview.value).length<=1500);
+  assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,el.bqDraftPreview.value);
+  assert.equal(el.hours.value,'7');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'34.51');
+});
