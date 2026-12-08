@@ -14,7 +14,7 @@
   <nav class="tools" aria-label="Document actions">
     <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
     <div class="file-actions">
-      {% if rate_form and rate_form.is_job %}<a href="{{ url_for('native_work.grouped_job_breakdown', job_id=job_key, include_usage=1) }}">Customer PDF (labour + materials)</a>{% endif %}
+      {% if rate_form and rate_form.is_job %}<a href="{{ url_for('native_work.grouped_job_breakdown', job_id=job_key, include_usage=1, origin='labour') }}">Customer PDF (labour + materials)</a>{% endif %}
       <a class="download" href="#document-preview">View document</a>
       <a class="print" href="?format=pdf" download>{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
       <button type="button" class="print" data-hq-print hidden>Print</button>

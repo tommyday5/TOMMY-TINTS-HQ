@@ -169,6 +169,60 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertEqual(read_work_record(self.job)['revision'], before['revision'])
         self.assertEqual(read_work_record(self.job)['price_pence'], before['price_pence'])
 
+    @patch('hq_grouped_job_pdf.PICKER_PAGE_SIZE', 1)
+    def test_same_job_return_origin_survives_picker_and_review_only_for_exact_selection(self):
+        import re
+        from html import unescape
+        from urllib.parse import parse_qs, urlsplit
+        def picker(page):
+            return unescape(re.search(r'id="jobPicker" action="([^"]+)"',
+                                      page.get_data(as_text=True))[1])
+        def entry_link(path):
+            page = self.client.get(path).get_data(as_text=True)
+            return unescape(re.search(r'href="([^"]+)"[^>]*>Customer PDF \(labour \+ materials\)', page)[1])
+        with connect() as db:
+            customer = db.execute('SELECT customer_id FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0]
+        other = create_test_job()
+        for origin, entry, back in (
+            ('timer', entry_link(f'/hq/work/{self.job}/time'), f'/hq/work/{self.job}/time'),
+            ('labour', entry_link(f'/hq/work/{self.job}/labour-breakdown'), f'/hq/work/{self.job}/labour-breakdown'),
+            ('job_card', f'/hq/jobs/breakdown?job_id={self.job}&review=1', f'/?page=jobs&amp;job_id={self.job}'),
+        ):
+            with self.subTest(origin=origin):
+                start = self.client.get(entry)
+                self.assertEqual(start.status_code, 200)
+                self.assertIn(f'href="{back}"'.encode(), start.data)
+                target = picker(start)
+                params = parse_qs(urlsplit(target).query)
+                self.assertEqual(params['origin'], [origin])
+                self.assertEqual(params['origin_job'], [self.job])
+                self.assertEqual(params['customer_id'], [customer])
+                form = dict(csrf='test', jobs=self.job, action='search', find='nonexistent')
+                for action in ('search', 'next', 'previous', 'preview'):
+                    form['action'] = action
+                    result = self.client.post(target, data=form)
+                    self.assertEqual(result.status_code, 200)
+                    self.assertIn(f'href="{back}"'.encode(), result.data)
+                    target = picker(result)
+                    self.assertEqual(parse_qs(urlsplit(target).query)['origin_job'], [self.job])
+                self.assertIn(b'name="preview"', result.data)
+                self.assertNotIn(b'name="materials" value="yes" checked', result.data)
+                self.assertNotIn(b'PRIVATE SECRET INTERNAL COST', result.data)
+                for ids in ([self.second], [self.job, self.second], [other], []):
+                    changed = self.client.post(target, data=dict(csrf='test', action='preview', jobs=ids))
+                    self.assertNotIn('origin_job=', picker(changed))
+                    self.assertNotIn(f'href="{back}"'.encode(), changed.data)
+                bad = self.client.post(target.replace('origin='+origin, 'origin=https://example.invalid'),
+                                       data=dict(csrf='test', action='preview', jobs=self.job))
+                self.assertNotIn('origin_job=', picker(bad))
+                self.assertNotIn(b'href="https://example.invalid', bad.data)
+        wrong = self.client.post(f'/hq/jobs/breakdown?customer_id={customer}&origin=timer&origin_job={other}',
+                                 data=dict(csrf='test', action='search', jobs=other))
+        self.assertNotIn(f'href="/hq/work/{other}/time"'.encode(), wrong.data)
+        self.assertNotIn('origin_job=', picker(wrong))
+        group = self.client.get(f'/hq/jobs/breakdown?customer_id={customer}&origin=timer&origin_job={self.job}')
+        self.assertNotIn('origin_job=', picker(group))
+
     def test_job_card_pdf_review_has_back_print_share_and_no_private_amounts(self):
         import io
         import re
