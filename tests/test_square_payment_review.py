@@ -94,7 +94,29 @@ class PaymentReviewTests(unittest.TestCase):
         self.assertIsNone(data["verified_job_receipts_pence"])
         self.assertIsNone(data["verified_job_outstanding_pence"])
         self.assertNotIn("private@example.invalid", result.get_data(as_text=True))
-        self.assertNotIn("1234", result.get_data(as_text=True))
+        # A random hexadecimal work ID or SHA-256 digest can legitimately
+        # contain the same four digits as the fixture's card suffix.
+        # Pin the public response schema and validate the opaque values before
+        # checking every remaining field for disclosure.
+        self.assertEqual(set(data), {
+            "work_id", "payment_id", "job_status", "snapshot_current",
+            "payment_evidence_found", "provider_status", "provider_amount_pence",
+            "reported_refund_pence", "provider_currency", "price_pence",
+            "planned_deposit_pence", "matches_approved_price",
+            "matches_planned_deposit", "candidate_evidence_complete",
+            "payment_verified_for_job", "bank_settlement_verified",
+            "job_marked_paid", "verified_job_receipts_pence",
+            "verified_job_outstanding_pence", "notice", "warnings",
+            "draft_evidence", "draft_work_revision",
+        })
+        self.assertEqual(data["work_id"], job_id)
+        self.assertRegex(data["work_id"], r"^[0-9a-f]{32}$")
+        self.assertRegex(data["draft_evidence"], r"^[0-9a-f]{64}$")
+        self.assertEqual(data["draft_work_revision"], 3)
+        self.assertNotIn('"1234"', result.get_data(as_text=True))
+        for key, value in data.items():
+            if key not in ("work_id", "draft_evidence"):
+                self.assertNotIn("1234", str(value), key)
         self.assertNotIn("registration", result.get_data(as_text=True))
         self.assertEqual(read_work_record(job_id)["status"], "approved")
         with sqlite3.connect(square._path()) as db:
