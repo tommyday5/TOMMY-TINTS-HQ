@@ -22,6 +22,29 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;bor
 <h1>Native HQ maintenance visit ledger</h1>
 <p class="warning">These are private HQ visit records, not Calendar/Square bookings or verified receipts. A completed visit does <strong>not</strong> mean invoiced or paid. Planned prices are estimates, not bank transactions. Historical Google Sheets records are not imported or altered.</p>
 {% if listing %}
+{% if not archived %}
+<details class="panel">
+<summary>Square scheduled booking evidence (separate from HQ visits)</summary>
+<p>Review the existing Square snapshot before re-entering a visit. These are upcoming source records for the configured Square location, not necessarily maintenance washes. Calendar mirrors, native visits, invoices and receipts are not matched here. No combined visit count or revenue is inferred.</p>
+<p><a href="/hq/square-bookings">Open Square booking snapshot / refresh</a> · <a href="/hq/square-payment-evidence">Review separate Square payment evidence</a></p>
+{% if square_rows is none %}
+<p>Square source evidence unavailable. The native ledger below is still available.</p>
+{% elif not square_rows %}
+<p>No upcoming records in the stored Square snapshot. This does not establish availability or absence of bookings.</p>
+{% else %}
+<ul>{% for source in square_rows %}
+<li><strong>{{ source.start_at }} (UTC) · {{ source.status }}</strong><br>
+<small>Square booking <code>{{ source.id }}</code> · version {{ source.version }}</small>
+{% if source.service_lines is not none %}
+<p>{{ source.service_lines|length }} scheduled service segment(s) — one source booking.</p>
+<ol>{% for line in source.service_lines %}<li>Variation <code>{{ line.service_variation_id }}</code> · version {{ line.version }} · {{ line.scheduled_minutes }} scheduled minutes</li>{% endfor %}</ol>
+{% else %}<p>Service segment evidence unavailable for this version.</p>{% endif %}
+<p>Native visit not matched here. Completion and payment not established.</p></li>
+{% endfor %}</ul>
+<p>Showing up to 100 upcoming records from the stored snapshot; verify current bookings in Square.</p>
+{% endif %}
+</details>
+{% endif %}
 <p><a class="button" href="/hq/maintenance/visits/new">＋ Create maintenance visit</a> ·
 <a href="/hq/maintenance/visits">Active</a> · <a href="/hq/maintenance/visits?archived=1">Archived</a></p>
 <div class="panel scroll"><table><thead><tr><th>Visit</th><th>HQ customer</th><th>Vehicle</th><th>Stage</th><th>Action</th></tr></thead><tbody>
