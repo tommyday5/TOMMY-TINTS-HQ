@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Today · Tommy Tints HQ</title>
+<style>
+:root{color-scheme:dark;background:#0b0f16;color:#f5f7fb;font:16px system-ui,sans-serif}*{box-sizing:border-box}
+body{margin:0}main{max-width:650px;margin:auto;padding:1rem 1rem 3rem}a{color:#ffa9af}
+h1{margin-bottom:.2rem}p{line-height:1.5;color:#ccd2df}h2{font-size:1.15rem}
+section,.quick{background:#17202c;border:1px solid #465469;border-radius:12px;padding:1rem;margin-top:1rem}
+input,select,button{font:inherit;min-height:44px;border:1px solid #657690;border-radius:8px;padding:.5rem;background:#101723;color:inherit}
+input[type=text]{width:100%;margin:.3rem 0 .5rem}input[type=checkbox]{min-height:auto;accent-color:#ff9197}
+button{cursor:pointer}button.primary{background:#9b1226;border-color:#e98692;font-weight:700}
+.options,.row{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}.options{margin:.4rem 0}
+ul{list-style:none;margin:0;padding:0}li{padding:.75rem 0;border-top:1px solid #465469;overflow-wrap:anywhere}small{display:block;color:#ccd2df}
+summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-items:end}
+</style></head><body><main>
+<a href="/">← HQ home</a><h1>Today</h1>
+<p><strong>{{ due|length }} due or overdue · {{ waiting|length }} waiting</strong></p>
+{% if notice %}<p role="alert">{{ notice }}</p>{% endif %}
+<form class="quick" method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add">
+<input type="hidden" name="entry_id" value="{{ new_checklist_id() }}">
+<label for="task-title">Quick add</label>
+<input id="task-title" name="title" type="text" maxlength="160" required placeholder="e.g. Confirm a deposit" autocomplete="off">
+<button class="primary" type="submit">Add task</button>
+<details><summary>Set a date or priority</summary><div class="options">
+<label>Default <select name="due_mode"><option value="today">Today</option><option value="later">No deadline</option></select></label>
+<label>Or choose a date <input type="date" name="due"></label>
+<label><input type="checkbox" name="urgent" value="yes"> Important</label>
+</div></details>
+</form>
+{% macro action(task, value, label) %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ task.id }}">
+<input type="hidden" name="revision" value="{{ task.revision }}">
+<button name="action" value="{{ value }}" aria-label="{{ label }}: {{ task.title }}">{{ label }}</button></form>
+{% endmacro %}
+{% macro task_list(items) %}
+<ul>{% for task in items %}<li><strong>{{ task.title }}</strong>
+<small>{% if task.urgent %}Important · {% endif %}{% if task.state == 'waiting' %}Waiting · {% endif %}{% if task.due %}{% if task.due < day and task.state != 'done' %}Overdue · {% endif %}<time datetime="{{ task.due }}">{{ task.due }}</time>{% else %}No deadline{% endif %}</small>
+<div class="row">
+{% if task.state == 'done' %}{{ action(task,'open','↶ Reopen') }}
+{% elif task.state == 'waiting' %}{{ action(task,'done','✓ Done') }}{{ action(task,'open','Move to open') }}
+{% else %}{{ action(task,'done','✓ Done') }}{{ action(task,'waiting','Mark waiting') }}{% endif %}
+</div></li>{% endfor %}</ul>
+{% endmacro %}
+<section><h2>Due now</h2>{% if due %}{{ task_list(due) }}{% else %}<p>Nothing due right now.</p>{% endif %}</section>
+<section><details><summary>Waiting ({{ waiting|length }})</summary>{{ task_list(waiting) }}</details>
+<details><summary>Later ({{ later|length }})</summary>{{ task_list(later) }}</details>
+<details><summary>Recently done ({{ done|length }})</summary>{{ task_list(done) }}</details></section>
+<p>Private checklist. Ticking a task does not send messages, change bookings or make payments. Phone alerts are not enabled.</p>
+</main></body></html>
