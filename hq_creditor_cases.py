@@ -28,6 +28,32 @@ AMOUNTS = ("claimed_balance", "current_monthly", "proposed_monthly", "committed_
 TEXT = {"creditor": 160, "reference": 120, "evidence": 160, "notes": 500}
 DEADLINE_FIELDS = ("deadline_date", "deadline_action", "deadline_reference")
 
+SCOPE_LABELS = {
+    "business": "Company debts",
+    "personal": "Personal debts",
+    "joint_or_guarantee": "Joint or guarantee review",
+    "unknown": "Liability not confirmed",
+}
+
+
+def _desk_sections(records):
+    today = datetime.now(ZoneInfo("Europe/London")).date().isoformat()
+    groups = {scope: [] for scope in SCOPE_LABELS}
+    reviews = []
+    archived = []
+    for case in records:
+        if case["archived"] or case["status"] == "closed_reported":
+            archived.append(case)
+            continue
+        groups.get(case["scope"], groups["unknown"]).append(case)
+        when = case.get("review_date")
+        if when:
+            reviews.append(dict(case, review_label="Review overdue" if when < today else
+                                "Review today" if when == today else "Review upcoming"))
+    reviews.sort(key=lambda case: (case["review_date"], case["id"]))
+    return groups, reviews, archived
+
+
 
 def _tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS hq_creditor_cases (
@@ -336,7 +362,9 @@ def register(bp):
             selected = dict(id=uuid.uuid4().hex, revision=0, creditor="", reference="", scope="unknown",
                             status="unreviewed", inclusion="unknown", archived=False, evidence="", notes="",
                             review_date="", last_confirmed="", **{key:None for key in AMOUNTS})
+        groups, reviews, archived = _desk_sections(records)
         return render_template("hq_creditor_cases.html", records=records, count=count, selected=selected,
+                               groups=groups, reviews=reviews, archived=archived, scope_labels=SCOPE_LABELS,
                                history=history, history_count=history_count, deadlines=deadlines, deadline_count=deadline_count,
                                scopes=SCOPES, statuses=STATUSES,
                                inclusions=INCLUSION, amounts=AMOUNTS, csrf=session.get("csrf", ""),
