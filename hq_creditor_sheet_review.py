@@ -58,6 +58,13 @@ def _refs(value):
             if len(s) >= 6 and any(c.isdigit() for c in s)}
 
 
+def _same_reference(a, b):
+    # Formatting differences are ambiguity signals, never proof of identity.
+    compact = lambda value: re.sub(r"[^A-Z0-9]", "", value.upper())
+    left, right = compact(a), compact(b)
+    return bool(left and right and (left == right or _refs(a) & _refs(b)))
+
+
 def reconcile(payload, native, native_count):
     financial, details, casework = checked_ranges(payload)
     rows = []
@@ -80,7 +87,7 @@ def reconcile(payload, native, native_count):
                           stage=_cell(item, 9), received=_cell(item, 10), deadline=_cell(item, 11),
                           claimed=_cell(item, 14), judgment=_cell(item, 15)))
     def possible(a, b):
-        return bool(_refs(a["reference"]) & _refs(b["reference"]))
+        return _same_reference(a["reference"], b["reference"])
     for row in rows:
         peers = [x["row"] for x in rows if x is not row and
                  (_name(row["name"]) == _name(x["name"]) or possible(row, x))]
@@ -127,10 +134,11 @@ def _transfer_form(row, cases, native_count, native, replay_id=""):
     if (native_count != len(native) or not scope or not _name(row["reference"])
             or not _name(row["name"]) or row["peers"] or row["support"]
             or any(_name(row["name"]) == _name(c["name"]) for c in cases)
-            or row["status"].casefold() in ("completed", "closed", "settled", "paid")
+            or _name(row["status"]) not in ("open", "active", "in progress", "disputed",
+                "arrangement proposed", "arrangement agreed", "arrangement active",
+                "hold requested", "hold reported")
             or any(n["id"] != replay_id and (_name(n["creditor"]) == _name(row["name"])
-                   or _name(n["reference"]) == _name(row["reference"])
-                   or _refs(n["reference"]) & _refs(row["reference"])) for n in native)):
+                   or _same_reference(n["reference"], row["reference"])) for n in native)):
         raise ValueError("Source needs manual reconciliation.")
     # The source amount may be arrears, a claim or a historical observation.
     # Keep it and its date as evidence; never use it as verified current debt.
