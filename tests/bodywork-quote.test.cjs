@@ -719,3 +719,56 @@ test('remove a single local preview, retain other pixels and quote figures, and 
   assert.equal(remove.disabled,true);assert.equal(carry.disabled,true);assert.equal(ctl.draftNote(),'');
   assert.equal(el.bqScope.value,'panel');assert.equal(el.bqRepair.value,'4.75');assert.equal(el.quoted.value,'350');
 });
+
+test('unclear damage evidence remains optional private text through actual preview and draft composer', async () => {
+  const {mount}=require('../static/hq-bodywork-quote.js');
+  const ids=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve',
+    'bodyworkQuote','bqScope','bqPanels','bqBlendFields','bqEstimate','bqCustomerScope',
+    'bqApply','bqOpenDraft','service','bqHistory','bqReference','hours','quoteUseJobFigures',
+    'bqFeedback','bqDraft','bqDraftTier','bqDraftNotes','tier','workDescription',
+    'bqPreviewDraft','bqDraftPreview','bqDraftPreviewStatus','quoted','quoteMaterials',
+    'bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation',
+    'bqPhotoPrompt','bqPhotoClear','bqPhotoCarry'];
+  const listen=function(name,fn){(this.events[name]??=[]).push(fn);};
+  const fire=async(target,name,event={})=>{for(const fn of target.events[name]??[])await fn(event);};
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener:listen,appendChild(child){this.children.push(child);},
+    replaceChildren(){this.children=[];}}]));
+  const urls=[];
+  const view={events:{},addEventListener:listen,Blob:globalThis.Blob,
+    URL:{createObjectURL:()=> 'blob:synthetic-local',revokeObjectURL:url=>urls.push(url)},
+    Image:class {constructor(){this.naturalWidth=800;this.naturalHeight=600;}
+      set src(value){this.onload();} removeAttribute(){} }};
+  const doc={events:{},addEventListener:listen,getElementById:id=>el[id],defaultView:view,
+    createElement:()=>({style:{},setAttribute(){},getContext:()=>({drawImage(){}})})};
+  const submit=async()=>{let blocked=false;await fire(el.bqDraft,'submit',{preventDefault(){blocked=true;}});return blocked;};
+  Object.entries({bqScope:'panel',bqRepair:'2',bqPaint:'1.5',hours:'3.50',tier:'trade',quoted:'350',
+    quoteMaterials:'34.51'}).forEach(([id,value])=>el[id].value=value);
+  mount(doc,()=>{throw Error('No remote fetch expected');});
+  const obs=el.bqPhotoObservation,carry=el.bqPhotoCarry,gallery=el.bqPhotoGallery;
+  obs.value='unclear';await fire(obs,'change');
+  assert.match(el.bqPhotoPrompt.textContent,/sharp close-up and whole-panel daylight view/);
+  assert.match(el.bqPhotoPrompt.textContent,/Do not infer damage-specific stages, hours, materials or blending/);
+  assert.equal(carry.disabled,true);
+  gallery.files=[new Blob([jpeg],{type:'image/jpeg'})];await fire(gallery,'change');
+  assert.deepEqual(urls,['blob:synthetic-local']);
+  assert.equal(carry.disabled,false);assert.equal(carry.checked,false);
+  await fire(el.bqPreviewDraft,'click');
+  assert.doesNotMatch(el.bqDraftPreview.value,/Damage extent unverified/);
+  carry.checked=true;await fire(carry,'change');
+  await fire(el.bqPreviewDraft,'click');
+  const preview=el.bqDraftPreview.value;
+  assert.match(preview,/Private owner photo observation.*Damage extent unverified — photo detail inadequate/);
+  assert.match(preview,/Partial entered-stage subtotal: 3.50 hours/);
+  assert.doesNotMatch(preview,/blob:|synthetic-local/);
+  assert.doesNotMatch(el.bqCustomerScope.value,/Damage extent unverified|photo detail inadequate|sharp close-up/);
+  assert.equal(el.bqDraftNotes.value,'');
+  assert.equal(await submit(),false);assert.equal(el.bqDraftNotes.value,preview);
+  obs.value='scuff';await fire(obs,'change');
+  assert.equal(carry.checked,false);
+  assert.equal(await submit(),false);assert.doesNotMatch(el.bqDraftNotes.value,/Damage extent unverified|Visible surface scuff/);
+  await fire(el.bqPhotoClear,'click');
+  assert.equal(await submit(),false);assert.doesNotMatch(el.bqDraftNotes.value,/Private owner photo observation/);
+  assert.equal(el.bqScope.value,'panel');assert.equal(el.bqBlend.value,'');
+  assert.equal(el.hours.value,'3.50');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'34.51');
+});
