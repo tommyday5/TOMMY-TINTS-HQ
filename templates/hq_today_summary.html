@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Daily summary preview · Tommy Tints HQ</title>
+<style>
+:root{color-scheme:dark;background:#0b0f16;color:#f5f7fb;font:16px system-ui,sans-serif}*{box-sizing:border-box}
+body{margin:0}main{max-width:650px;margin:auto;padding:1rem}a{color:#ffa9af;display:inline-block;padding:.75rem 0}
+section{background:#17202c;border:1px solid #465469;border-radius:12px;padding:1rem}p{line-height:1.5;color:#ccd2df}
+dl{display:grid;grid-template-columns:1fr auto;gap:.75rem;margin:0}dd{margin:0;font-weight:700}
+</style></head><body><main>
+<a href="{{ url_for('today_board.board') }}">← Back to Today</a>
+<h1>Daily summary preview</h1><p>London date: <time datetime="{{ day }}">{{ day }}</time></p>
+<section aria-label="Private checklist counts"><dl>
+<dt>Completed today</dt><dd>{{ counts.completed_today }}</dd>
+<dt>Due today</dt><dd>{{ counts.due_today }}</dd>
+<dt>Overdue</dt><dd>{{ counts.overdue }}</dd>
+<dt>Waiting for a later review or no deadline</dt><dd>{{ counts.waiting }}</dd>
+</dl></section>
+<p>Preview only. Completed counts tasks still marked done today; reopened tasks are excluded. Waiting tasks with a review date today or earlier count under due or overdue instead.</p>
+<p>Phone alerts are not enabled. This preview does not request permission, schedule or send notifications. No task names or customer or financial details are included.</p>
+<a href="{{ url_for('today_board.board') }}">Open Today checklist</a>
+</main></body></html>

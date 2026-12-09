@@ -59,5 +59,6 @@ summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-
 <section><details><summary>Waiting ({{ waiting|length }})</summary>{{ task_list(waiting) }}</details>
 <details><summary>Later ({{ later|length }})</summary>{{ task_list(later) }}</details>
 <details><summary>Recently done ({{ done|length }})</summary>{{ task_list(done) }}</details></section>
+<p><a href="{{ url_for('today_board.summary') }}">Preview daily summary</a></p>
 <p>Private checklist. Ticking a task does not send messages, change bookings or make payments. Phone alerts are not enabled.</p>
 </main></body></html>
