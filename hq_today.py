@@ -45,19 +45,24 @@ def _render(day, notice=None, status=200):
                            day=day, csrf=session["csrf"], notice=notice), status, NO_STORE
 
 
+def checklist_counts(day):
+    """Canonical count-only checklist evidence for preview and future reminders."""
+    with closing(_connect()) as db:
+        return dict(db.execute("""SELECT
+            COUNT(CASE WHEN state='done' AND substr(completed,1,10)=? THEN 1 END) AS completed_today,
+            COUNT(CASE WHEN state!='done' AND due=? THEN 1 END) AS due_today,
+            COUNT(CASE WHEN state!='done' AND due<? THEN 1 END) AS overdue,
+            COUNT(CASE WHEN state='waiting' AND (due IS NULL OR due>?) THEN 1 END) AS waiting,
+            COUNT(CASE WHEN state='open' AND due IS NULL THEN 1 END) AS undated_open
+            FROM owner_checklist""", (day, day, day, day)).fetchone())
+
+
 @today_board.get("/hq/today/summary")
 @required
 def summary():
     """Read-only, count-only preview; never enrol, schedule or send push."""
     day = datetime.now(LONDON).date().isoformat()
-    with closing(_connect()) as db:
-        counts = db.execute("""SELECT
-            COUNT(CASE WHEN state='done' AND substr(completed,1,10)=? THEN 1 END) AS completed_today,
-            COUNT(CASE WHEN state!='done' AND due=? THEN 1 END) AS due_today,
-            COUNT(CASE WHEN state!='done' AND due<? THEN 1 END) AS overdue,
-            COUNT(CASE WHEN state='waiting' AND (due IS NULL OR due>?) THEN 1 END) AS waiting
-            FROM owner_checklist""", (day, day, day, day)).fetchone()
-    return render_template("hq_today_summary.html", day=day, counts=counts), 200, NO_STORE
+    return render_template("hq_today_summary.html", day=day, counts=checklist_counts(day)), 200, NO_STORE
 
 
 @today_board.route("/hq/today", methods=["GET", "POST"])
