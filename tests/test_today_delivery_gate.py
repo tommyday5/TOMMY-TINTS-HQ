@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from customer_request_store import connect
 from hq_today import _connect, checklist_counts
-from hq_today_delivery import reserve_attempt
+from hq_today_delivery import reserve_attempt, dispatch_once
 from hq_today_push import set_consent, _tables
 
 
@@ -128,3 +128,80 @@ class TodayDeliveryGateTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["london_day"], self.day)
             self.assertNotIn("sent_at", rows[0].keys())
+
+
+    def dispatch(self, transport, **kwargs):
+        return dispatch_once("owner", "a", 0, 1, transport=transport,
+                             at=self.at, **kwargs)
+
+    def test_handoff_only_typed_payload_and_provider_acceptance_not_receipt(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        calls = []
+        def fake_transport(subscription, payload):
+            calls.append((subscription, payload))
+            return True
+        self.assertEqual(self.dispatch(fake_transport), "accepted")
+        self.assertEqual(self.dispatch(fake_transport), "skipped")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], {"kind": "today"})
+        self.assertEqual(set(calls[0][0]), {"endpoint", "keys"})
+        with closing(connect()) as db:
+            row = db.execute("SELECT * FROM hq_today_push_outcomes").fetchone()
+            self.assertEqual(row["outcome"], "accepted")
+            self.assertNotIn("delivered_at", row.keys())
+            self.assertNotIn("endpoint", row.keys())
+
+    def test_uncertain_transport_not_retried(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        calls = []
+        def fake_transport(subscription, payload):
+            calls.append(payload)
+            raise TimeoutError("Synthetic transport exception")
+        self.assertEqual(self.dispatch(fake_transport), "uncertain")
+        self.assertEqual(self.dispatch(fake_transport), "skipped")
+        self.assertEqual(len(calls), 1)
+
+    def test_revoked_between_reservation_and_handoff_is_withheld(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        def reserve_then_revoke(*args, **kwargs):
+            result = reserve_attempt(*args, **kwargs)
+            set_consent("owner", "a", 0, 1, False)
+            return result
+        with patch("hq_today_delivery.reserve_attempt", side_effect=reserve_then_revoke):
+            self.assertEqual(self.dispatch(lambda *_: self.fail("Unexpected transport")), "withheld")
+        set_consent("owner", "a", 0, 2, True)
+        self.assertEqual(dispatch_once("owner", "a", 0, 3,
+            transport=lambda *_: self.fail("Unexpected retry"), at=self.at), "skipped")
+
+    def test_no_action_or_no_consent_never_invokes_transport(self):
+        fake = lambda *_: self.fail("Unexpected transport")
+        self.assertEqual(self.dispatch(fake), "skipped")
+        set_consent("owner", "a", 0, 0, True)
+        self.task("undated", None)
+        self.assertEqual(self.dispatch(fake), "skipped")
+
+    def test_concurrent_dispatch_only_one_handoff(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        calls = []
+        def fake_transport(subscription, payload):
+            calls.append(payload)
+            return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.dispatch(fake_transport), range(2)))
+        self.assertCountEqual(results, ["skipped", "uncertain"])
+        self.assertEqual(len(calls), 1)
+
+    def test_action_completed_between_reservation_and_handoff_is_withheld(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        def reserve_then_complete(*args, **kwargs):
+            result = reserve_attempt(*args, **kwargs)
+            with closing(_connect()) as db, db:
+                db.execute("UPDATE owner_checklist SET state='done' WHERE id='due'")
+            return result
+        with patch("hq_today_delivery.reserve_attempt", side_effect=reserve_then_complete):
+            self.assertEqual(self.dispatch(lambda *_: self.fail("Unexpected transport")), "withheld")

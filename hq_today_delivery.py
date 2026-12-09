@@ -1,4 +1,4 @@
-"""Dormant Today reminder attempt gate; no network, sender, route or scheduler.
+"""Dormant Today reminder gate and transport handoff; no concrete sender or scheduler.
 
 A reservation is NOT delivery evidence. A future transport must recheck consent
 at handoff; do not retry an uncertain attempt on the same London date.
@@ -81,3 +81,62 @@ def reserve_attempt(actor, device_id, device_revision, consent_revision, *, at=N
             VALUES (?,?,?,?,?) ON CONFLICT(device_id,london_day) DO NOTHING""",
             (device_id, day, device_revision, consent_revision, int(local.timestamp())))
         return {"kind": "today"} if changed.rowcount == 1 else None
+
+
+def dispatch_once(actor, device_id, device_revision, consent_revision, *, transport, at=None):
+    """Dormant internal handoff; no concrete transport or scheduler is installed.
+
+    The trusted caller must supply an authenticated owner identity and a bounded,
+    non-retrying transport. The transport receives only validated subscription
+    fields and the fixed typed payload. True means provider acceptance, not
+    receipt on the phone. False, exceptions or interrupted attempts are uncertain
+    and deliberately never retried on that London day. Never log the exception
+    or subscription. No user-facing route calls this function.
+    """
+    if not callable(transport):
+        raise ValueError("A bounded transport is required")
+    local = _local(at)
+    payload = reserve_attempt(actor, device_id, device_revision, consent_revision, at=local)
+    if payload is None:
+        return "skipped"
+    day = local.date().isoformat()
+    with closing(connect()) as db, db:
+        _attempt_tables(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS hq_today_push_outcomes(
+            device_id TEXT NOT NULL, london_day TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK(outcome IN ('withheld','accepted','uncertain')),
+            recorded_at INTEGER NOT NULL, PRIMARY KEY(device_id,london_day))""")
+        # Serialize the final check and bounded transport with consent revocation.
+        # The earlier reservation is already durable even if this process dies.
+        db.execute("BEGIN IMMEDIATE")
+        handoff = _local(at)
+        key = push.public_key()
+        row = db.execute("""SELECT d.endpoint,d.p256dh,d.auth_key
+            FROM hq_timer_push_devices d JOIN hq_today_push_consent c
+              ON d.id=c.device_id AND c.device_revision=d.revision
+            WHERE d.id=? AND d.owner_sub=? AND d.revoked_at IS NULL
+              AND d.application_key=? AND d.revision=? AND c.revision=? AND c.enabled=1""",
+            (device_id, actor, key, device_revision, consent_revision)).fetchone()
+        outcome = "withheld"
+        if (key and row and handoff.date().isoformat() == day
+                and WINDOW_START <= handoff.time() < WINDOW_END):
+            try:
+                endpoint = push._endpoint(row["endpoint"])
+                point = push._point(row["p256dh"])
+                push._bytes(row["auth_key"], 16)
+            except ValueError:
+                pass
+            else:
+                counts = checklist_counts(day)
+                if counts["due_today"] or counts["overdue"]:
+                    subscription = {"endpoint": endpoint,
+                                    "keys": {"p256dh": point, "auth": row["auth_key"]}}
+                    try:
+                        accepted = transport(subscription, {"kind": "today"})
+                        outcome = "accepted" if accepted is True else "uncertain"
+                    except Exception:
+                        outcome = "uncertain"
+        db.execute("""INSERT INTO hq_today_push_outcomes
+            (device_id,london_day,outcome,recorded_at) VALUES (?,?,?,?)""",
+            (device_id, day, outcome, int(_local(at).timestamp())))
+        return outcome
