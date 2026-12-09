@@ -41,6 +41,11 @@ class BodyworkQuoteTests(unittest.TestCase):
 
     def test_draft_search_retains_exact_selected_customer_vehicle_without_save(self):
         from hq_native_work import create_native_work, native_work_record
+        if stale:
+            notes = notes.replace(" (earlier midpoint 4.50h)", "").replace(
+                "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.",
+                "Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.")
+        origin_phrase = b"origin invalidated" if stale else b"earlier midpoint 4.50h"
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
                 HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
@@ -141,6 +146,11 @@ class BodyworkQuoteTests(unittest.TestCase):
 
 
     def test_private_range_evidence_survives_prefill_search_save_and_customer_documents(self):
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                self._check_private_range_handoff(stale)
+
+    def _check_private_range_handoff(self, stale):
         import io
         import re
         from pypdf import PdfReader
@@ -151,7 +161,8 @@ class BodyworkQuoteTests(unittest.TestCase):
                  "Private owner-entered planning bounds (panel): 4.00–5.00h. "
                  "Panel repair and preparation: 4.00–5.00h (earlier midpoint 4.50h); chosen 4.75h; "
                  "Extra time allowance: 0.00–0.00h; chosen 0.00h. "
-                 "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.\n\n"
+                 "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours. "
+                 "Historical calculator snapshot; recheck scope or tier changes.\n\n"
                  "Private owner-entered proposed selling amount: £350.00. VAT basis not recorded; "
                  "verify scope, pending stages and pricing at price review. Not saved as a price or approved.")
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
@@ -167,7 +178,8 @@ class BodyworkQuoteTests(unittest.TestCase):
             prefill = c.post("/hq/work/new", data=dict(intent="bodywork_prefill",
                 csrf="test", customer_tier="trade", notes=notes))
             self.assertEqual(prefill.status_code, 200)
-            self.assertIn(b"earlier midpoint 4.50h", prefill.data)
+            self.assertIn(origin_phrase, prefill.data)
+            self.assertIn(b"Historical calculator snapshot", prefill.data)
             operation = re.search(rb'name="operation_id" value="([^"]+)"', prefill.data)[1].decode()
             data = dict(intent="bodywork_search", bodywork_draft="1", csrf="test", operation_id=operation,
                         kind="quote", service="Bodywork & Paint", customer_tier="trade",
@@ -177,7 +189,7 @@ class BodyworkQuoteTests(unittest.TestCase):
             self.assertEqual(found.status_code, 200)
             for key in ("customer_id", "vehicle_id"):
                 self.assertIn(('value="' + original[key] + '" selected').encode(), found.data)
-            for phrase in (b"earlier midpoint 4.50h", b"chosen 4.75h", b"Extra time allowance",
+            for phrase in (origin_phrase, b"chosen 4.75h", b"Extra time allowance", b"Historical calculator snapshot",
                            "proposed selling amount: £350.00".encode()):
                 self.assertIn(phrase, found.data)
             with connect() as db:
@@ -188,7 +200,9 @@ class BodyworkQuoteTests(unittest.TestCase):
             record = native_work_record(work_id)
             self.assertEqual(record["notes"], notes)
             self.assertEqual(record["status"], "draft")
-            self.assertIn(b"earlier midpoint 4.50h", c.get(saved.location).data)
+            self.assertIn(origin_phrase, c.get(saved.location).data)
+            if stale:
+                self.assertNotIn("earlier midpoint 4.50h", record["notes"])
             self.assertEqual(c.post("/hq/work/new", data={**data, "intent": "bodywork_save"}).location,
                              saved.location)
             with connect() as db:
@@ -198,6 +212,7 @@ class BodyworkQuoteTests(unittest.TestCase):
             # Check the actual single-job customer-facing HTML and PDF, not just a serializer.
             path = "/hq/work/" + work_id + "/labour-breakdown"
             private = ("planning bounds", "earlier midpoint", "chosen 4.75h", "Extra time allowance",
+                       "Historical calculator snapshot", "origin invalidated",
                        "Private owner-entered proposed selling amount", "VAT basis not recorded", "350.00")
             view = c.get(path)
             self.assertEqual(view.status_code, 200)
