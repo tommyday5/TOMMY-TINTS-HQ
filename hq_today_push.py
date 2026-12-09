@@ -23,11 +23,10 @@ def summary(actor):
         _tables(db)
         return {r["id"]: dict(r) for r in db.execute("""SELECT d.id,
             COALESCE(c.revision,0) AS consent_revision,
-            CASE WHEN c.device_revision=d.revision AND c.enabled=1
-                 AND d.application_key=? THEN 1 ELSE 0 END AS enabled
+            CASE WHEN c.device_revision=d.revision AND c.enabled=1 THEN 1 ELSE 0 END AS enabled
             FROM hq_timer_push_devices d
             LEFT JOIN hq_today_push_consent c ON c.device_id=d.id
-            WHERE d.owner_sub=? AND d.revoked_at IS NULL""", (push.public_key(), actor))}
+            WHERE d.owner_sub=? AND d.revoked_at IS NULL""", (actor,))}
 
 
 def set_consent(actor, device_id, device_revision, revision, enabled):
