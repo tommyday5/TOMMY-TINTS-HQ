@@ -317,6 +317,8 @@ def evidence_snapshot(case_id):
 
 
 def register(bp):
+    from hq_creditor_sheet_review import register as register_sheet_review
+    register_sheet_review(bp)
     from hq_asset_register import register as register_assets
     register_assets(bp)
     from hq_contract_reviews import register as register_contract_reviews
