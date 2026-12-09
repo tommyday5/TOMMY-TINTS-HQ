@@ -136,7 +136,7 @@ def _collision(db, identifier, state):
             raise ValueError("Possible duplicate creditor case (including archives). Review the existing case.")
 
 
-def save_case(identifier, operation, revision, form, owner):
+def save_case(identifier, operation, revision, form, owner, *, sheet_transfer=False):
     if not storage_ready():
         raise RuntimeError("Persistent storage required.")
     if (not isinstance(identifier, str) or not ID.fullmatch(identifier)
@@ -164,6 +164,18 @@ def save_case(identifier, operation, revision, form, owner):
         if old is None and state["archived"]:
             raise ValueError("Save a new case before archiving it.")
         _collision(db, identifier, state)
+        if sheet_transfer:
+            # Recheck within the existing case transaction, including archives.
+            # A newly arrived same-name or reference candidate requires review.
+            from hq_creditor_sheet_review import _name, _refs
+            if revision != 0 or old or not state['reference'] or state['scope'] not in ('business', 'personal'):
+                raise ValueError('Transfer must create a reviewed new identity.')
+            for candidate in db.execute('SELECT state FROM hq_creditor_cases'):
+                other = json.loads(candidate['state'])
+                if (_name(other['creditor']) == _name(state['creditor'])
+                        or _name(other['reference']) == _name(state['reference'])
+                        or _refs(other['reference']) & _refs(state['reference'])):
+                    raise ValueError('New possible overlap. Refresh and review the existing case.')
         now = datetime.now(timezone.utc).isoformat()
         if old:
             db.execute("UPDATE hq_creditor_cases SET revision=?,identity=?,state=?,archived=?,updated_at=? WHERE id=?",
