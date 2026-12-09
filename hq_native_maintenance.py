@@ -365,8 +365,21 @@ def owner_index():
     if not storage_ready():
         abort(503)
     try:
+        archived = request.args.get("archived") == "1"
+        visits = visit_index(show_archived=archived)
+        square_rows = None
+        if not archived:
+            # The existing snapshot is read-only. Keep the source records separate
+            # from native visits: no matching by date, price, customer or text.
+            import hq_square_bookings as square
+            try:
+                if square.configured():
+                    square_rows = square.upcoming_booking_evidence()
+            except (OSError, sqlite3.Error, ValueError):
+                # A source snapshot failure must not hide the native ledger.
+                square_rows = None
         return render_template("hq_native_maintenance.html", listing=True,
-                               visits=visit_index(show_archived=request.args.get("archived") == "1"))
+                               visits=visits, archived=archived, square_rows=square_rows)
     except (OSError, sqlite3.Error):
         current_app.logger.exception("Maintenance visits unavailable")
         abort(503)
