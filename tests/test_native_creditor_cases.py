@@ -86,6 +86,40 @@ class CreditorCaseTests(unittest.TestCase):
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone():
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
 
+    def test_debt_desk_groups_liability_and_separates_reviews_from_external_dates(self):
+        self.login()
+        def add(name, scope, **overrides):
+            identifier = uuid.uuid4().hex
+            self.assertEqual(self.client.post(URL, data=self.fields(
+                id=identifier, creditor=name, reference=identifier, scope=scope, **overrides)).status_code, 303)
+            return identifier
+        personal = add("Synthetic Personal", "personal", review_date="2000-01-02", claimed_balance="")
+        add("Synthetic Company", "business", review_date="2099-01-02", claimed_balance="0")
+        add("Synthetic Guarantor", "joint_or_guarantee", review_date="")
+        add("Synthetic Unclassified", "unknown", review_date="")
+        add("Synthetic Closed", "personal", status="closed_reported", review_date="2000-01-01",
+            deadline_date="2099-01-20", deadline_action="Check closure", deadline_reference="Synthetic notice")
+        page = self.client.get(URL)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.headers["Cache-Control"], "no-store")
+        content = page.get_data(as_text=True)
+        groups = content.split('data-case-scope=')[1:]
+        self.assertEqual(len(groups), 4)
+        for group, name in zip(groups, ("Company", "Personal", "Guarantor", "Unclassified")):
+            self.assertIn("Synthetic " + name, group.split("</div>")[0])
+        self.assertIn("Reported balance Unknown", groups[1])
+        self.assertIn("Reported balance £0.00", groups[0])
+        legal = content.split('id="planned-reviews"')[0]
+        planned = content.split('id="planned-reviews"')[1].split('id="saved-cases"')[0]
+        self.assertIn("Check closure", legal)
+        self.assertNotIn("Synthetic Closed", planned)
+        self.assertLess(planned.index("Synthetic Personal"), planned.index("Synthetic Company"))
+        self.assertIn("Review overdue", planned)
+        self.assertIn("Review upcoming", planned)
+        detail = self.client.get(URL + "?case=" + personal).get_data(as_text=True)
+        self.assertLess(detail.index('id="edit-case"'), detail.index('id="saved-cases"'))
+        self.assertNotIn(b"Synthetic Personal", app.test_client().get(URL).data)
+
     def test_validation_duplicate_csrf_and_replay_conflict(self):
         self.login()
         self.assertEqual(self.client.post(URL,data=self.fields(csrf="wrong")).status_code,403)
