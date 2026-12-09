@@ -167,14 +167,13 @@ def save_case(identifier, operation, revision, form, owner, *, sheet_transfer=Fa
         if sheet_transfer:
             # Recheck within the existing case transaction, including archives.
             # A newly arrived same-name or reference candidate requires review.
-            from hq_creditor_sheet_review import _name, _refs
+            from hq_creditor_sheet_review import _name, _same_reference
             if revision != 0 or old or not state['reference'] or state['scope'] not in ('business', 'personal'):
                 raise ValueError('Transfer must create a reviewed new identity.')
             for candidate in db.execute('SELECT state FROM hq_creditor_cases'):
                 other = json.loads(candidate['state'])
                 if (_name(other['creditor']) == _name(state['creditor'])
-                        or _name(other['reference']) == _name(state['reference'])
-                        or _refs(other['reference']) & _refs(state['reference'])):
+                        or _same_reference(other['reference'], state['reference'])):
                     raise ValueError('New possible overlap. Refresh and review the existing case.')
         now = datetime.now(timezone.utc).isoformat()
         if old:
