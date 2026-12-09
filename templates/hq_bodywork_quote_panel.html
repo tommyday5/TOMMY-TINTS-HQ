@@ -16,17 +16,18 @@
 <select id="bqPhotoRemoveChoice" disabled></select>
 <button type="button" id="bqPhotoRemove" disabled>Remove selected photo</button>
 <p class="muted">Keep the other local photos; removing one resets the observation review. Wait for any current photo check to finish first.</p>
-<label for="bqPhotoObservation">Your visible observation (not AI)</label>
+<label for="bqPhotoObservation">Your visible observation or evidence gap (not AI)</label>
 <select id="bqPhotoObservation">
 <option value="">Choose after visual review</option>
 <option value="scuff">Visible surface scuff</option>
 <option value="second">Possible second panel / wing involvement</option>
 <option value="framing">Photo does not show adjacent panels or joins</option>
 <option value="sensor">Obscured bumper / sensor area</option>
+<option value="unclear">Damage detail inadequate (blur, glare or obstruction)</option>
 </select>
 <p id="bqPhotoPrompt" role="status">Review the whole panel and damage before choosing stages.</p>
 <label><input type="checkbox" id="bqPhotoCarry" disabled> Carry this reviewed observation and next inspection prompt into the private draft (text only).</label>
-<p class="muted">Optional; resets when you change the observation or photo selection, or clear photos. No photos, names, metadata, hours or price are copied by this option.</p>
+<p class="muted">Optional; resets when you change the observation or photo selection, or clear photos. If damage detail is inadequate, you can record that evidence gap without claiming a repair scope. The normal manual estimate remains available. No photos, names, metadata, hours or price are copied by this option.</p>
 <p class="muted">Photos cannot confirm hidden damage, safety, mountings, sensor work or blending. Enter your own reviewed active stage hours and costs below; no automatic price or original estimate approval.</p>
 </details>
 <div class="grid">
