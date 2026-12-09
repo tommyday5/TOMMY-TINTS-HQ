@@ -69,7 +69,7 @@ class TodayTests(unittest.TestCase):
         self.login()
         create_task({"title": "Review assistant draft"})
         key, _ = self.add("Await deposit", due="2099-01-31")
-        self.assertEqual(self.post(action="waiting", id=key, revision="0").status_code, 303)
+        self.assertEqual(self.post(action="waiting", id=key, revision="0", due_mode="date", due="2099-01-31").status_code, 303)
         self.add("Past deadline", due="2020-03-01")
         html = self.client.get("/hq/today").data
         self.assertIn(b"Waiting (1)", html)
@@ -77,3 +77,43 @@ class TodayTests(unittest.TestCase):
         self.assertNotIn(b"Review assistant draft", html)
         self.assertEqual(list_tasks()[0]["status"], "draft")
         self.assertEqual(self.post(action="add", title="Wrong date", due="2026-99-99").status_code, 400)
+
+    def test_waiting_and_reschedule_explicit_date_and_clear(self):
+        self.login()
+        key, _ = self.add("Synthetic follow-up")
+        self.assertIn(b"1 due or overdue", self.client.get("/hq/today").data)
+        self.assertEqual(self.post(action="waiting", id=key, revision="0").status_code, 400)
+        self.assertEqual(self.post(action="waiting", id=key, revision="0", due_mode="date", due="2099-02-30").status_code, 400)
+        html = self.client.get("/hq/today").data
+        self.assertIn(b"Wait without deadline", html)
+        self.assertIn(b"1 due or overdue", html)
+        self.assertEqual(self.post(action="waiting", id=key, revision="0", due_mode="clear").status_code, 303)
+        html = self.client.get("/hq/today").data
+        self.assertIn(b"0 due or overdue", html)
+        self.assertIn(b"Waiting (1)", html)
+        self.assertIn(b"No deadline", html)
+        self.assertEqual(self.post(action="reschedule", id=key, revision="0", due_mode="date", due="2020-03-01").status_code, 409)
+        self.assertEqual(self.post(action="reschedule", id=key, revision="1", due_mode="date", due="2099-01-31").status_code, 303)
+        self.assertIn(b"Waiting (1)", self.client.get("/hq/today").data)
+        self.assertEqual(self.post(action="reschedule", id=key, revision="2", due_mode="date", due="2020-03-01").status_code, 303)
+        html = self.client.get("/hq/today").data
+        self.assertIn(b"1 due or overdue", html)
+        self.assertIn(b"Waiting (0)", html)
+        self.assertIn(b"Overdue", html)
+        self.assertEqual(self.post(action="reschedule", id=key, revision="3", due_mode="date", due=datetime.now(LONDON).date().isoformat()).status_code, 303)
+        self.assertIn(b"1 due or overdue", self.client.get("/hq/today").data)
+        self.assertEqual(self.post(action="done", id=key, revision="4").status_code, 303)
+        self.assertEqual(self.post(action="reschedule", id=key, revision="5", due_mode="clear").status_code, 409)
+        self.assertIn(b"Recently done (1)", self.client.get("/hq/today").data)
+
+    def test_open_task_reschedule_and_wait_until(self):
+        self.login()
+        key, _ = self.add("Synthetic open task", urgent="yes")
+        self.assertEqual(self.post(action="reschedule", id=key, revision="0", due_mode="clear").status_code, 303)
+        html = self.client.get("/hq/today").data
+        self.assertIn(b"Later (1)", html)
+        self.assertIn(b"Important", html)
+        self.assertEqual(self.post(action="waiting", id=key, revision="1", due_mode="date", due="2099-01-31").status_code, 303)
+        self.assertIn(b"Waiting (1)", self.client.get("/hq/today").data)
+        self.assertEqual(self.post(action="open", id=key, revision="2").status_code, 303)
+        self.assertIn(b"Later (1)", self.client.get("/hq/today").data)
