@@ -34,14 +34,26 @@ summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-
 <input type="hidden" name="revision" value="{{ task.revision }}">
 <button name="action" value="{{ value }}" aria-label="{{ label }}: {{ task.title }}">{{ label }}</button></form>
 {% endmacro %}
+{% macro date_action(task, waiting=false) %}
+<details><summary>{{ 'Mark waiting / follow-up' if waiting else 'Change date' }}</summary>
+<form method="post" class="options">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ task.id }}">
+<input type="hidden" name="revision" value="{{ task.revision }}">
+<input type="hidden" name="action" value="{{ 'waiting' if waiting else 'reschedule' }}">
+<label>{{ 'Follow-up date' if waiting else 'Review date' }} <input type="date" name="due" value="{{ '' if waiting else (task.due or '') }}"></label>
+<button name="due_mode" value="date">{{ 'Wait until date' if waiting else 'Save date' }}</button>
+<button name="due_mode" value="clear">{{ 'Wait without deadline' if waiting else 'Clear date' }}</button>
+</form>
+</details>
+{% endmacro %}
 {% macro task_list(items) %}
 <ul>{% for task in items %}<li><strong>{{ task.title }}</strong>
 <small>{% if task.urgent %}Important · {% endif %}{% if task.state == 'waiting' %}Waiting · {% endif %}{% if task.due %}{% if task.due < day and task.state != 'done' %}Overdue · {% endif %}<time datetime="{{ task.due }}">{{ task.due }}</time>{% else %}No deadline{% endif %}</small>
 <div class="row">
 {% if task.state == 'done' %}{{ action(task,'open','↶ Reopen') }}
 {% elif task.state == 'waiting' %}{{ action(task,'done','✓ Done') }}{{ action(task,'open','Move to open') }}
-{% else %}{{ action(task,'done','✓ Done') }}{{ action(task,'waiting','Mark waiting') }}{% endif %}
-</div></li>{% endfor %}</ul>
+{% else %}{{ action(task,'done','✓ Done') }}{% endif %}
+</div>{% if task.state != 'done' %}{{ date_action(task) }}{% if task.state == 'open' %}{{ date_action(task, true) }}{% endif %}{% endif %}</li>{% endfor %}</ul>
 {% endmacro %}
 <section><h2>Due now</h2>{% if due %}{{ task_list(due) }}{% else %}<p>Nothing due right now.</p>{% endif %}</section>
 <section><details><summary>Waiting ({{ waiting|length }})</summary>{{ task_list(waiting) }}</details>

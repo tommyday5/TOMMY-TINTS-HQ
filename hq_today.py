@@ -83,7 +83,32 @@ def board():
             db.execute("""INSERT INTO owner_checklist (id,title,due,urgent,created)
                 VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
                 (key, title, due, int(request.form.get("urgent") == "yes"), now.isoformat()))
-    elif action in ("open", "waiting", "done"):
+    elif action in ("waiting", "reschedule"):
+        key, revision = request.form.get("id", ""), request.form.get("revision", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", key) or not re.fullmatch(r"[0-9]{1,9}", revision):
+            abort(400)
+        mode = request.form.get("due_mode")
+        due = None
+        if mode == "date":
+            value = request.form.get("due", "").strip()
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                    raise ValueError()
+                due = date.fromisoformat(value).isoformat()
+            except ValueError:
+                return _render(day, "Pick a valid follow-up date or explicitly clear the date.", 400)
+        elif mode != "clear":
+            return _render(day, "Choose a follow-up date or explicitly clear the date.", 400)
+        with closing(_connect()) as db, db:
+            row = db.execute("""UPDATE owner_checklist
+                SET state=CASE WHEN ?='waiting' THEN 'waiting' ELSE state END,
+                    due=?, revision=revision+1
+                WHERE id=? AND revision=? AND state IN ('open','waiting')""",
+                (action, due, key, int(revision)))
+            changed = row.rowcount == 1
+        if not changed:
+            return _render(day, "That task changed. Check its latest status before trying again.", 409)
+    elif action in ("open", "done"):
         key, revision = request.form.get("id", ""), request.form.get("revision", "")
         if not re.fullmatch(r"[0-9a-f]{32}", key) or not re.fullmatch(r"[0-9]{1,9}", revision):
             abort(400)
