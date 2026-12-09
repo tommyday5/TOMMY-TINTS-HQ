@@ -1,10 +1,13 @@
 import os
+import base64
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from unittest.mock import patch
+from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from customer_request_store import connect
 from hq_today import _connect, checklist_counts
@@ -24,12 +27,17 @@ class TodayDeliveryGateTests(unittest.TestCase):
         self.addCleanup(key.stop)
         self.at = datetime(2026, 7, 10, 16, 0, tzinfo=timezone.utc)
         self.day = "2026-07-10"
+        raw = generate_private_key(SECP256R1()).public_key().public_bytes(
+            Encoding.X962, PublicFormat.UncompressedPoint)
+        point = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        auth = base64.urlsafe_b64encode(bytes(16)).decode().rstrip("=")
         with closing(connect()) as db, db:
             _tables(db)
             for ident, actor in (("a", "owner"), ("b", "owner"), ("c", "other")):
                 db.execute("""INSERT INTO hq_timer_push_devices
-                    (id,owner_sub,application_key,enrolled_at,revision)
-                    VALUES (?,?,?,0,0)""", (ident, actor, "synthetic-key"))
+                    (id,owner_sub,application_key,endpoint,p256dh,auth_key,enrolled_at,revision)
+                    VALUES (?,?,?,?,?,?,0,0)""", (ident, actor, "synthetic-key",
+                        "https://web.push.apple.com/synthetic-"+ident, point, auth))
 
     def task(self, ident, due, state="open"):
         with closing(_connect()) as db, db:
@@ -97,6 +105,16 @@ class TodayDeliveryGateTests(unittest.TestCase):
         set_consent("owner", "a", 1, 3, True)
         self.assertIsNone(self.claim(consent=4, rev=1))
         self.assertEqual(self.claim(consent=4, rev=1, at=self.at.replace(day=11)), {"kind":"today"})
+
+    def test_invalid_subscription_or_revoked_device_cannot_reserve(self):
+        self.task("due", self.day)
+        set_consent("owner", "a", 0, 0, True)
+        with closing(connect()) as db, db:
+            db.execute("UPDATE hq_timer_push_devices SET endpoint='https://example.invalid/path' WHERE id='a'")
+        self.assertIsNone(self.claim())
+        with closing(connect()) as db, db:
+            db.execute("UPDATE hq_timer_push_devices SET endpoint='https://web.push.apple.com/synthetic-a',revoked_at=1 WHERE id='a'")
+        self.assertIsNone(self.claim())
 
     def test_concurrent_reservations_once_and_no_delivery_receipt(self):
         self.task("due", self.day)
