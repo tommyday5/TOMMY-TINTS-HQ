@@ -73,7 +73,7 @@ class TodayWebPushTests(unittest.TestCase):
         request.assert_called_once()
         args, kwargs = request.call_args
         self.assertEqual(args[0].lower(), "post")
-        self.assertEqual(kwargs["url"], self.subscription["endpoint"])
+        self.assertEqual(args[1], self.subscription["endpoint"])
         self.assertFalse(kwargs["allow_redirects"])
         self.assertEqual(kwargs["timeout"], 2)
         headers = {k.lower(): v for k, v in kwargs["headers"].items()}
