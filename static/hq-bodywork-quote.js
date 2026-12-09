@@ -97,7 +97,7 @@
     // invalidate it even if the owner subsequently restores the old bounds.
     let origin = null;
     let invalidated = false;
-    const contextIds = ['bqScope','bqPanels','service','tier',
+    const contextIds = ['bqScope','bqPanels','service','tier','workDescription',
       ...stages.flatMap(([id])=>[id+'Low',id+'High'])];
     const context = () => JSON.stringify(contextIds.map(id=>get(id)?.value ?? ''));
     function checkOrigin() {
@@ -110,7 +110,9 @@
       checkOrigin();
       let range;
       try { range=rangePlan(read); } catch (_) { range=null; }
-      const invalid = invalidated ? ' Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.' : '';
+      const invalid = invalidated ? (origin
+        ? ' Older midpoint origin invalidated by changed planning context; only the newly filled stages above have current origin evidence.'
+        : ' Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.') : '';
       if (!range) return invalidated ? 'Private planning evidence:'+invalid : '';
       const fmt = n => (n/100).toFixed(2);
       const details = range.lines.map(x => x.label+': '+fmt(x.min)+'–'+fmt(x.max)+'h'
@@ -172,7 +174,7 @@
       get(id).addEventListener('input',renderRange);
       get(id).addEventListener('change',renderRange);
     }
-    for (const id of ['service','tier']) {
+    for (const id of ['service','tier','workDescription']) {
       const el=get(id);
       if (el) for (const event of ['input','change']) el.addEventListener(event,checkOrigin);
     }
