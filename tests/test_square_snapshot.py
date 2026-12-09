@@ -164,3 +164,68 @@ class SquareSnapshotTests(unittest.TestCase):
             health = client.get("/api/hq/integrations").json["integrations"]
             status = next(item for item in health if item["name"] == "Square")
             self.assertEqual(status["status"], "Last read succeeded")
+
+
+    def test_versioned_service_segments_are_one_booking_and_not_receipt_evidence(self):
+        item = self.response(3, "ACCEPTED").json()["bookings"][0]
+        item["appointment_segments"] = [
+            dict(service_variation_id="synthetic-wash", service_variation_version=11,
+                 duration_minutes=40, team_member_id="PRIVATE-STAFF"),
+            dict(service_variation_id="synthetic-interior", service_variation_version=12,
+                 duration_minutes=20, customer_note="PRIVATE-SEGMENT-NOTE"),
+        ]
+        item["customer_id"] = "PRIVATE-CUSTOMER"
+        def refresh(value):
+            with patch.object(square.requests, "get", return_value=Mock(
+                    json=Mock(return_value={"bookings": [value]}))):
+                return square.refresh_bookings()
+        # Existing snapshots without segments stay readable; enrichment of the
+        # same exact version is safe, but does not create another appointment.
+        old = dict(item)
+        del old["appointment_segments"]
+        self.assertEqual(refresh(old), 1)
+        self.assertIsNone(square.upcoming_booking_evidence()[0]["service_lines"])
+        self.assertEqual(refresh(item), 0)
+        self.assertEqual(refresh(item), 0)
+        booking, = square.upcoming_booking_evidence()
+        self.assertEqual(booking["version"], 3)
+        self.assertEqual(booking["service_lines"], [
+            dict(service_variation_id="synthetic-wash", version=11, scheduled_minutes=40),
+            dict(service_variation_id="synthetic-interior", version=12, scheduled_minutes=20),
+        ])
+        with app.test_client() as client:
+            self.assertEqual(client.get("/hq/square-bookings").status_code, 302)
+            with client.session_transaction() as session:
+                with auth_db() as db:
+                    session["hq_sid"] = issue_session(db, "test-owner")
+                session.update(csrf="csrf")
+            with patch.object(square.requests, "get", side_effect=AssertionError("GET must not refresh")):
+                page = client.get("/hq/square-bookings")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"booking version 3", page.data)
+            self.assertIn(b"2 scheduled service segment(s)", page.data)
+            self.assertIn(b"Completion and payment are not established", page.data)
+            self.assertIn(b"synthetic-wash", page.data)
+            self.assertIn(b"synthetic-interior", page.data)
+            self.assertNotIn(b"PRIVATE-", page.data)
+        conflict = dict(item, appointment_segments=[dict(
+            item["appointment_segments"][0], duration_minutes=41)])
+        with self.assertRaisesRegex(RuntimeError, "conflicting service evidence"):
+            refresh(conflict)
+        self.assertEqual(square.upcoming_booking_evidence()[0], booking)
+        self.assertEqual(refresh(dict(old, version=4)), 1)
+        self.assertIsNone(square.upcoming_booking_evidence()[0]["service_lines"])
+        self.assertEqual(refresh(item), 0)
+        self.assertIsNone(square.upcoming_booking_evidence()[0]["service_lines"])
+        self.assertNotIn(b"PRIVATE-", square._path().read_bytes())
+
+    def test_legacy_snapshot_read_does_not_create_service_table(self):
+        with sqlite3.connect(square._path()) as db:
+            db.execute("""CREATE TABLE bookings(location TEXT, id TEXT, version INTEGER,
+                       status TEXT, start_at TEXT, PRIMARY KEY(location,id))""")
+            db.execute("INSERT INTO bookings VALUES (?,?,?,?,?)",
+                       ("location", "legacy", 1, "ACCEPTED", "2099-07-10T09:00:00+00:00"))
+        row, = square.upcoming_booking_evidence()
+        self.assertIsNone(row["service_lines"])
+        with sqlite3.connect(square._path()) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='booking_service_evidence'").fetchone())

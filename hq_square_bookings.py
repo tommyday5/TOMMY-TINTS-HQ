@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import os
+import json
 from pathlib import Path
 import sqlite3
 
@@ -20,6 +21,30 @@ def _path():
     return Path(os.environ["HQ_DATA_DIR"]).resolve() / "square_bookings.sqlite3"
 
 
+def _service_lines(item):
+    # The source may omit segment evidence. Never equate unknown with zero.
+    segments = item.get("appointment_segments")
+    if not isinstance(segments, list) or not 1 <= len(segments) <= 50:
+        return None
+    lines = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            return None
+        ref = segment.get("service_variation_id")
+        version = segment.get("service_variation_version")
+        minutes = segment.get("duration_minutes")
+        if (not isinstance(ref, str) or not 1 <= len(ref) <= 36
+                or not ref.isascii() or not ref.isprintable()
+                or any(ch.isspace() for ch in ref)
+                or type(version) is not int or not 0 <= version <= 2**63 - 1
+                or type(minutes) is not int or not 0 <= minutes <= 1500):
+            return None
+        lines.append({"service_variation_id": ref, "version": version,
+                      "scheduled_minutes": minutes})
+    # Do not collect customer, staff, address, notes, or payment fields.
+    return json.dumps(lines, sort_keys=True, separators=(",", ":"))
+
+
 def refresh_bookings():
     if not configured():
         raise RuntimeError("Square credentials unavailable")
@@ -33,6 +58,7 @@ def refresh_bookings():
     headers = {"Authorization": "Bearer " + os.environ["HQ_SQUARE_READ_TOKEN"],
                "Square-Version": "2026-09-16"}
     rows = []
+    service_evidence = {}
     cursors = set()
     seen_ids = set()
     for _ in range(10):
@@ -65,6 +91,7 @@ def refresh_bookings():
             seen_ids.add(ref)
             start = timestamp(item.get("start_at")).astimezone(timezone.utc)
             rows.append((location, ref, version, status, start.isoformat()))
+            service_evidence[ref] = _service_lines(item)
         # An omitted cursor is the only unambiguous end-of-pages signal.
         # Empty, non-string and repeated cursors must not be mistaken for
         # a successfully complete read-and-persist operation.
@@ -92,6 +119,9 @@ def refresh_bookings():
             db.execute("""CREATE TABLE IF NOT EXISTS bookings (
                 location TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
                 status TEXT NOT NULL, start_at TEXT NOT NULL, PRIMARY KEY(location, id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS booking_service_evidence (
+                location TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
+                lines_json TEXT NOT NULL, PRIMARY KEY(location,id,version))""")
             for scoped_location, ref, version, status, start_at in rows:
                 previous = db.execute(
                     "SELECT version,status,start_at FROM bookings WHERE location=? AND id=?",
@@ -100,10 +130,24 @@ def refresh_bookings():
                         and (previous[1] != status or previous[2] != start_at)):
                     raise RuntimeError(
                         "Square returned conflicting evidence for an unchanged booking version")
+                lines = service_evidence[ref]
+                if lines is None or (previous is not None and previous[0] > version):
+                    continue
+                existing = db.execute(
+                    "SELECT lines_json FROM booking_service_evidence WHERE location=? AND id=? AND version=?",
+                    (scoped_location, ref, version)).fetchone()
+                if existing is not None and existing[0] != lines:
+                    raise RuntimeError("Square returned conflicting service evidence for an unchanged booking version")
+                db.execute("INSERT OR IGNORE INTO booking_service_evidence VALUES (?,?,?,?)",
+                           (scoped_location, ref, version, lines))
             changed = db.executemany("""INSERT INTO bookings VALUES (?,?,?,?,?)
                 ON CONFLICT(location,id) DO UPDATE SET
                 version=excluded.version, status=excluded.status, start_at=excluded.start_at
                 WHERE excluded.version > bookings.version""", rows).rowcount
+            # Retain only evidence matching the current booking revision.
+            db.execute("""DELETE FROM booking_service_evidence WHERE EXISTS (
+                SELECT 1 FROM bookings b WHERE b.location=booking_service_evidence.location
+                AND b.id=booking_service_evidence.id AND b.version!=booking_service_evidence.version)""")
         return changed
     except (OSError, sqlite3.Error) as exc:
         raise PersistedSyncError("Square booking snapshot commit failed") from exc
@@ -118,3 +162,32 @@ def upcoming_bookings():
         return db.execute("""SELECT id, status, start_at FROM bookings
             WHERE location=? AND start_at>=? ORDER BY start_at LIMIT 100""",
             (os.environ["HQ_SQUARE_LOCATION_ID"], now)).fetchall()
+
+
+
+def upcoming_booking_evidence():
+    """Owner snapshot view; no refresh, no native work or payment linkage."""
+    if not storage_ready() or not configured() or not _path().exists():
+        return []
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(sqlite3.connect(_path().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        has_lines = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='booking_service_evidence'"
+        ).fetchone()
+        if has_lines:
+            query = """SELECT b.id,b.version,b.status,b.start_at,e.lines_json
+                FROM bookings b LEFT JOIN booking_service_evidence e
+                ON b.location=e.location AND b.id=e.id AND b.version=e.version
+                WHERE b.location=? AND b.start_at>=? ORDER BY b.start_at,b.id LIMIT 100"""
+        else:
+            query = """SELECT id,version,status,start_at,NULL AS lines_json FROM bookings
+                WHERE location=? AND start_at>=? ORDER BY start_at,id LIMIT 100"""
+        result = []
+        for row in db.execute(query, (os.environ["HQ_SQUARE_LOCATION_ID"], now)):
+            record = dict(row)
+            encoded = record.pop("lines_json")
+            record["service_lines"] = json.loads(encoded) if encoded is not None else None
+            result.append(record)
+        return result

@@ -1570,7 +1570,7 @@ def hq_square_snapshot():
                     "could not be recorded. Check Integration Health storage; "
                     "do not treat this refresh as a verified sync."), 503
     try:
-        rows = square.upcoming_bookings()
+        rows = square.upcoming_booking_evidence()
     except (OSError, sqlite3.Error):
         return "Square snapshot storage is unavailable", 503
     return render_template_string("""<!doctype html><html lang="en"><head>
@@ -1579,11 +1579,15 @@ def hq_square_snapshot():
 body{max-width:800px;margin:auto;padding:24px;background:#0b0f16;color:#eef2f8;font:16px system-ui}
 a{color:#ff8088}li{margin:8px 0}</style></head><body><main>
 <a href="/hq/integrations">Integration health</a><h1>Square booking snapshot</h1>
-<p>Last observed booking versions. Times are UTC. Use Square to confirm current availability.</p>
+<p>Last observed booking versions. Times are UTC. Use Square to confirm current availability. Calendar copies are not additional visits; this page does not link native jobs, invoices or receipts.</p>
 {% if configured %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <button>Refresh from Square</button></form>{% else %}<p>Square read-only connection requires configuration.</p>{% endif %}
 {% if changed is not none %}<p>{{ changed }} new or updated records.</p>{% endif %}
-<ul>{% for row in rows %}<li>{{ row.start_at }} · {{ row.status }} · {{ row.id }}</li>
+<ul>{% for row in rows %}<li>{{ row.start_at }} · {{ row.status }} · {{ row.id }} (booking version {{ row.version }})
+<p>Scheduled source record only. Completion and payment are not established by this snapshot.</p>
+{% if row.service_lines is not none %}<p>{{ row.service_lines|length }} scheduled service segment(s) — one booking.</p><ol>
+{% for line in row.service_lines %}<li>Service variation {{ line.service_variation_id }} (version {{ line.version }}) · {{ line.scheduled_minutes }} scheduled minutes</li>{% endfor %}</ol>
+{% else %}<p>Service segment evidence unavailable for this booking version.</p>{% endif %}</li>
 {% else %}<li>No upcoming bookings recorded.</li>{% endfor %}</ul>
 </main></body></html>""", configured=square.configured(), rows=rows, changed=changed,
         csrf=session.get("csrf")), 200, {"Cache-Control": "no-store"}
