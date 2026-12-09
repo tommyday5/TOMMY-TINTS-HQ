@@ -92,6 +92,12 @@ class CreditorSheetsReviewTest(unittest.TestCase):
                     key: re.search(rb'name="' + key.encode() + rb'" value="([^"]+)"', response.data).group(1).decode()
                     for key in ("transfer_id", "signature")})
             form = preview()
+            closed = fixture()
+            closed["valueRanges"][1]["values"][4][0] = "Arrangement completed"
+            read.return_value = closed
+            self.assertEqual(client.post(URL, data=form).status_code, 409)
+            self.assertEqual(client.post(URL, data=dict(base, row="8")).status_code, 409)
+            read.return_value = fixture()
             self.assertEqual(client.post(URL, data=dict(form, confirm="")).status_code, 409)
             self.assertEqual(client.post(URL, data=dict(form, signature="0"*64)).status_code, 409)
             changed = fixture()
@@ -127,11 +133,11 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             form = dict(csrf="test-csrf", action="confirm", row="8", confirm="yes", **{
                 key: re.search(rb'name="' + key.encode() + rb'" value="([^"]+)"', response.data).group(1).decode()
                 for key in ("transfer_id", "signature")})
-            other = dict(creditor="Another synthetic claimant", reference="ABCD9876",
+            other = dict(creditor="Another synthetic claimant", reference="ABCD-9876",
                          scope="personal", status="unreviewed", inclusion="unknown")
             save_case("a"*32, "b"*32, 0, other, "synthetic-owner")
             self.assertEqual(client.post(URL, data=form).status_code, 409)
             with self.assertRaises(ValueError):
-                save_case("c"*32, "d"*32, 0, dict(other, creditor="Synthetic Other"),
+                save_case("c"*32, "d"*32, 0, dict(other, creditor="Synthetic Other", reference="ABCD9876"),
                           "synthetic-owner", sheet_transfer=True)
             self.assertEqual(snapshot()[1], 1)
