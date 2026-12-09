@@ -80,10 +80,8 @@ test("unsupported browser and failed private save never claim enrollment", async
   assert.equal(failed.elements["push-enable"].disabled,false);
 });
 
-test("isolated service worker ignores supplied private payload and external links", async () => {
-  const listeners = {};
-  const notifications = [];
-  const navigation = [];
+test("isolated worker accepts only typed notices and legacy timer without payload", async () => {
+  const listeners = {}, notifications = [], navigation = [];
   const self = {
     addEventListener: (type, fn) => { listeners[type] = fn; },
     registration: { showNotification: async (title, options) => notifications.push({title,options}) },
@@ -91,15 +89,29 @@ test("isolated service worker ignores supplied private payload and external link
   };
   vm.runInNewContext(source("timer-push-sw.js"), {self});
   assert.equal(listeners.fetch, undefined);
-  let pending;
-  listeners.push({data: {json() { throw new Error("Must not read private payload"); }}, waitUntil(p) { pending = p; }});
-  await pending;
-  assert.equal(notifications.length,1);
-  assert.equal(notifications[0].title,"Tommy Tints HQ");
-  assert.equal(notifications[0].options.body,"Open HQ to review a private workshop alert.");
-  let closed = false;
-  listeners.notificationclick({notification:{data:{url:"https://evil.invalid/"},close(){closed=true;}},waitUntil(p){pending=p;}});
-  await pending;
-  assert.equal(closed,true);
-  assert.deepEqual(navigation,["/hq/timer/alerts"]);
+  const push = async data => {
+    let pending;
+    listeners.push({data, waitUntil(p) { pending = p; }});
+    await pending;
+  };
+  await push(undefined);
+  await push({json: () => ({kind:"timer", body:"Private synthetic", url:"https://evil.invalid/"})});
+  await push({json: () => ({kind:"today", body:"Private synthetic", url:"https://evil.invalid/"})});
+  await push({json: () => ({kind:"unknown"})});
+  await push({json: () => ({})});
+  await push({json: () => { throw new Error("Invalid"); }});
+  assert.equal(notifications.length,3);
+  assert.equal(notifications[0].options.tag,"hq-private-workshop-alert");
+  assert.equal(notifications[1].options.body,"Open HQ to review a private workshop alert.");
+  assert.equal(notifications[2].options.tag,"hq-private-today-reminder");
+  assert.equal(notifications[2].options.body,"Open HQ to review your Today checklist.");
+  assert.equal(notifications[2].title,"Tommy Tints HQ");
+  assert.doesNotMatch(JSON.stringify(notifications), /Private synthetic|evil.invalid/);
+  for (const tag of ["hq-private-workshop-alert","hq-private-today-reminder","unknown"]) {
+    let pending, closed = false;
+    listeners.notificationclick({notification:{tag,data:{url:"https://evil.invalid/"},close(){closed=true;}},waitUntil(p){pending=p;}});
+    await pending;
+    assert.equal(closed,true);
+  }
+  assert.deepEqual(navigation,["/hq/timer/alerts","/hq/today"]);
 });
