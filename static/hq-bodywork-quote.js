@@ -269,13 +269,29 @@
     const status = get('bqPhotoStatus'), observation = get('bqPhotoObservation');
     const prompt = get('bqPhotoPrompt');
     const reviewed = get('bqPhotoCarry');
+    const removeChoice = get('bqPhotoRemoveChoice'), removeButton = get('bqPhotoRemove');
     const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area'};
     let revision = 0, busy = false, activeDecode = null, reviewedContext = null;
     // A photo observation is an owner-reviewed note about the selected repair,
     // not an assertion about a newly selected panel or Cost Library service.
     const contextIds = ['service', 'bqScope', 'bqPanels', 'workDescription'];
     const context = () => JSON.stringify([revision, observation.value, ...contextIds.map(id => get(id)?.value ?? '')]);
+    function updateRemoval() {
+      if (!removeChoice || !removeButton) return;
+      const previous = removeChoice.value;
+      const options = Array.from(previews.children, (canvas, index) => {
+        const option = doc.createElement('option');
+        option.value = String(index + 1);
+        option.textContent = 'Photo ' + (index + 1);
+        canvas.setAttribute('aria-label', 'Private damage photo ' + (index + 1));
+        return option;
+      });
+      removeChoice.replaceChildren(...options);
+      removeChoice.value = options.some(option => option.value === previous) ? previous : (options[0]?.value || '');
+      removeChoice.disabled = removeButton.disabled = busy || !options.length;
+    }
     function updateReview() {
+      updateRemoval();
       if (!reviewed) return;
       reviewed.disabled = busy || !previews.children.length || !Object.hasOwn(observations, observation.value);
       if (reviewed.disabled) reviewed.checked = false;
@@ -361,6 +377,20 @@
         }
       }
     }
+    removeButton?.addEventListener('click', () => {
+      if (busy || !removeChoice) return;
+      const index = Number(removeChoice.value) - 1;
+      if (!Number.isInteger(index) || String(index + 1) !== removeChoice.value || index < 0 || index >= previews.children.length) return;
+      const canvas = previews.children[index];
+      previews.removeChild(canvas);
+      // Release the removed preview's pixel buffer; the other canvases stay intact.
+      canvas.width = canvas.height = 0;
+      ++revision;
+      invalidateReview();
+      status.textContent = previews.children.length
+        ? 'Photo removed locally. Review the remaining photos again before carrying an observation.'
+        : 'Last photo removed. Choose a new photo to review. Nothing uploaded or saved.';
+    });
     gallery.addEventListener('change', () => add(gallery));
     camera.addEventListener('change', () => add(camera));
     observation.addEventListener('change', () => { prompt.textContent = photoPrompt(observation.value); invalidateReview(); });
@@ -669,6 +699,7 @@
       doc.addEventListener('input', clearDraftPreview);
       doc.addEventListener('change', clearDraftPreview);
       get('bqPhotoClear')?.addEventListener('click', clearDraftPreview);
+      get('bqPhotoRemove')?.addEventListener('click', clearDraftPreview);
       get('bqRangeFill')?.addEventListener('click', clearDraftPreview);
       const view = doc.defaultView, pane = get('calculator');
       view?.addEventListener('pagehide', clearDraftPreview);

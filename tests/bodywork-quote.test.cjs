@@ -680,3 +680,42 @@ test('calculator hours comparison distinguishes zero, blank, invalid and differi
   assert.equal(quoteHoursNote(partial,'3.50'),'');
   assert.match(quoteHoursNote({total:4.75,pending:[]},'4.50'),/entered-stage total: 4.75h/);
 });
+
+
+test('remove a single local preview, retain other pixels and quote figures, and require fresh review', async () => {
+  const ids=['bqPhotoCamera','bqPhotoGallery','bqPhotoPreviews','bqPhotoStatus','bqPhotoObservation','bqPhotoPrompt','bqPhotoClear','bqPhotoCarry','bqPhotoRemoveChoice','bqPhotoRemove','bqScope','bqRepair','quoted'];
+  const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,children:[],events:{},
+    addEventListener(name,fn){this.events[name]=fn;},
+    appendChild(child){this.children.push(child);},
+    removeChild(child){this.children.splice(this.children.indexOf(child),1);},
+    replaceChildren(...children){this.children=children;}
+  }]));
+  const canvas=()=>({width:800,height:600,setAttribute(name,value){this[name]=value;}});
+  const first=canvas(), second=canvas(), third=canvas();
+  let finish;
+  const ctl=mountPhotos({getElementById:id=>el[id],createElement:tag=>{assert.equal(tag,'option');return {};}},
+    {addEventListener(){}},async (_doc,_view,file)=>file==='pending'?new Promise(resolve=>{finish=resolve;}):file);
+  const gallery=el.bqPhotoGallery, carry=el.bqPhotoCarry, choice=el.bqPhotoRemoveChoice, remove=el.bqPhotoRemove;
+  el.bqScope.value='panel';el.bqRepair.value='4.75';el.quoted.value='350';
+  el.bqPhotoObservation.value='scuff';el.bqPhotoObservation.events.change();
+  assert.equal(remove.disabled,true);
+  gallery.files=[first,second,third];await gallery.events.change();
+  assert.deepEqual(choice.children.map(x=>x.textContent),['Photo 1','Photo 2','Photo 3']);
+  carry.checked=true;carry.events.change();assert.match(ctl.draftNote(),/Visible surface scuff/);
+  choice.value='2';remove.events.click();
+  assert.deepEqual(el.bqPhotoPreviews.children,[first,third]);
+  assert.equal(second.width,0);assert.equal(second.height,0);
+  assert.equal(first.width,800);assert.equal(third.width,800);
+  assert.equal(third['aria-label'],'Private damage photo 2');
+  assert.equal(carry.checked,false);assert.equal(ctl.draftNote(),'');
+  carry.checked=true;carry.events.change();assert.match(ctl.draftNote(),/Visible surface scuff/);
+  choice.value='99';remove.events.click();assert.equal(el.bqPhotoPreviews.children.length,2);
+  gallery.files=['pending'];const pending=gallery.events.change();
+  assert.equal(remove.disabled,true);choice.value='1';remove.events.click();
+  assert.equal(el.bqPhotoPreviews.children.length,2);
+  const replacement=canvas();finish(replacement);await pending;
+  assert.equal(remove.disabled,false);assert.equal(el.bqPhotoPreviews.children.length,3);
+  for(let i=0;i<3;i++){choice.value='1';remove.events.click();}
+  assert.equal(remove.disabled,true);assert.equal(carry.disabled,true);assert.equal(ctl.draftNote(),'');
+  assert.equal(el.bqScope.value,'panel');assert.equal(el.bqRepair.value,'4.75');assert.equal(el.quoted.value,'350');
+});
