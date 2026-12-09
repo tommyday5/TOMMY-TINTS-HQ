@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Check a payment proposal · Tommy Tints HQ</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui;background:#090b0f;color:#f4f5f7}*{box-sizing:border-box}main{max-width:760px;margin:1rem auto;padding:1rem}body{margin:0}a{color:#ff9197}section,fieldset{background:#181c24;border:1px solid #5f6570;border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.75rem 0}input,select,button{font:inherit;padding:.55rem;border-radius:8px;max-width:100%}input:not([type=checkbox]),select{display:block;width:100%}button{background:#9b1226;color:white}p,li{line-height:1.5}
+</style></head><body><main>
+<nav><a href="/hq/finance/creditors">Debt desk</a> · <a href="/hq/finance/creditor-capacity">Affordability calculator</a> · <a href="/hq/finance/statement-evidence">Reviewed statement records</a></nav>
+<h1>Check a payment proposal</h1>
+<p>Compare one budget at a time using figures you’ve checked. This preview does not pull a live bank balance, save an arrangement, establish a hold, send a message or move money.</p>
+{% macro gbp(amount) %}£{{ '%.2f'|format(amount/100) }}{% endmacro %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if result %}<section aria-labelledby="comparison"><h2 id="comparison">{{ scopes[form.scope] }} · draft comparison</h2>
+<p>First 30 days: {{ gbp(result.first_due) }} from your one-off and first monthly payment together, against {{ gbp(result.first_room) }} after listed costs and your buffer.</p>
+<p>After that: {{ gbp(result.monthly) }} per month proposed. Your weakest of three reviewed months had {{ gbp(result.repeat_room) }} left.</p>
+{% if result.first_gap or result.repeat_gap %}<p><strong>This proposal exceeds the figures you entered.</strong></p>
+<ul>{% if result.first_gap %}<li>First 30 days: {{ gbp(result.first_gap) }} short. Consider leaving out or reducing the one-off, or asking for a revised date in writing.</li>{% endif %}
+{% if result.repeat_gap %}<li>Future months: {{ gbp(result.repeat_gap) }} above the weakest month. Consider a lower amount or ask for time to review the balance.</li>{% endif %}</ul>
+{% else %}<p>It fits these figures only. Before making an offer, recheck upcoming bills, next month’s receipts and any competing deadlines. No creditor has agreed to anything.</p>{% endif %}
+<p>For company debts, if you cannot pay debts as they fall due, get qualified advice before agreeing or prioritising repayments. Ask the creditor for the confirmed balance, terms and whether recovery is on hold in writing.</p></section>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<fieldset><legend>One budget and today’s cash</legend>
+<label>Budget<select required name="scope"><option value="">Choose</option>{% for key,label in scopes.items() %}<option value="{{ key }}" {% if form.get('scope')==key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Date you checked cleared cash<input required type="date" name="cash_date" max="{{ today }}" value="{{ form.get('cash_date','') }}"></label>
+{% for key in ('cash','existing','reserve') %}<label>{{ fields[key] }} (£)<input name="{{ key }}" inputmode="decimal" maxlength="10" required value="{{ form.get(key,'') }}"></label>{% endfor %}
+<p>Exclude pending card payouts, unpaid invoices and transfers not yet cleared. Include scheduled bills and payments you are already committed to, once each.</p></fieldset>
+<fieldset><legend>Review the last three completed months</legend>
+<p>Use each month’s cash left after essentials and existing repayments. Exclude borrowed money or one-off funding. If a reviewed month had a shortfall, enter zero available for that month.</p>
+{% for key in ('month_1','month_2','month_3') %}<label>{{ fields[key] }} (£)<input name="{{ key }}" inputmode="decimal" maxlength="10" required value="{{ form.get(key,'') }}"></label>{% endfor %}</fieldset>
+<fieldset><legend>Test a possible arrangement</legend>
+<p>Enter the combined new amounts across the creditors in this budget. Use zero when no one-off or monthly payment is proposed. This preview assumes the first monthly payment falls within the first 30 days.</p>
+{% for key in ('now','monthly') %}<label>{{ fields[key] }} (£)<input name="{{ key }}" inputmode="decimal" maxlength="10" required value="{{ form.get(key,'') }}"></label>{% endfor %}
+<label><input type="checkbox" name="reviewed" value="yes" required {% if form.get('reviewed')=='yes' %}checked{% endif %}> I checked these figures against statements and known commitments for this budget.</label><button>Compare without saving</button></fieldset>
+</form></main></body></html>

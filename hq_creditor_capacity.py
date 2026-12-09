@@ -415,6 +415,8 @@ def saved_draft_revision(revision):
 
 
 def register(bp):
+    from hq_payment_plan_review import register as register_payment_plan_review
+    register_payment_plan_review(bp)
     @bp.get("/hq/finance/creditor-capacity/draft/<int:revision>.pdf")
     @required
     def creditor_capacity_draft(revision):
