@@ -477,13 +477,13 @@ test('explicit midpoint fill rechecks current bounds, preserves overrides and le
 test('private draft range evidence retains the earlier midpoint separately from chosen hours', () => {
   const ids=['bqRepair','bqLines','bqMatch','bqPaint','bqBlend','bqReserve'];
   const all=[...ids.flatMap(id=>[id,id+'Low',id+'High']),'bqScope','bqPanels','bqRangeStatus',
-    'bqRangeBlend','bqRangeFill','bqRangeFillStatus','service','tier','hours','quoted','quoteMaterials'];
+    'bqRangeBlend','bqRangeFill','bqRangeFillStatus','service','tier','workDescription','hours','quoted','quoteMaterials'];
   const values={bqScope:'panel',bqRepairLow:'4',bqRepairHigh:'5',
     bqLines:'0',bqMatch:'0',bqPaint:'0',bqReserve:'0',
     bqLinesLow:'0',bqLinesHigh:'0',bqMatchLow:'0',bqMatchHigh:'0',
     bqPaintLow:'0',bqPaintHigh:'0',bqReserveLow:'0',bqReserveHigh:'0',
     bqBlend:'8',bqBlendLow:'7',bqBlendHigh:'9',service:'Door Repair & Paint',
-    tier:'trade',hours:'6',quoted:'350',quoteMaterials:'30'};
+    tier:'trade',workDescription:'Panel-only repair',hours:'6',quoted:'350',quoteMaterials:'30'};
   const el=Object.fromEntries(all.map(id=>[id,{value:values[id]??'',events:{},
     addEventListener(name,fn){this.events[name]=fn;},
     dispatchEvent(event){return this.events[event.type]?.(event);}
@@ -510,6 +510,24 @@ test('private draft range evidence retains the earlier midpoint separately from 
   el.bqScope.value='check'; // silent context change must also invalidate on handoff
   assert.match(ctl.draftNote(),/origin invalidated/);
   assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
+  el.bqScope.value='panel';el.bqScope.events.input();
+  el.bqRepair.value='';el.bqRepair.events.input();
+  el.bqRangeFill.events.click();
+  assert.match(ctl.draftNote(),/earlier midpoint 4.50h/);
+  assert.match(ctl.draftNote(),/Older midpoint origin invalidated.*only the newly filled stages/);
+  assert.doesNotMatch(ctl.draftNote(),/current hours are not attributed/);
+  el.workDescription.value='Different panel repair';el.workDescription.events.input();
+  el.workDescription.value='Panel-only repair';el.workDescription.events.change();
+  assert.match(ctl.draftNote(),/origin invalidated/);
+  assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
+  assert.match(ctl.draftNote(),/chosen 4.50h/);
+  el.bqRepair.value='';el.bqRepair.events.input();
+  el.bqRangeFill.events.click();
+  el.workDescription.value='Revised repair description'; // silent change on handoff
+  assert.match(ctl.draftNote(),/origin invalidated/);
+  assert.doesNotMatch(ctl.draftNote(),/earlier midpoint 4.50h/);
+  assert.equal(el.hours.value,'6');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'30');
+
 });
 
 
