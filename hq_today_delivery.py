@@ -56,13 +56,19 @@ def reserve_attempt(actor, device_id, device_revision, consent_revision, *, at=N
         if not key:
             return None
         row = db.execute("""SELECT d.revision AS device_revision,
-            c.revision AS consent_revision
+            c.revision AS consent_revision, d.endpoint, d.p256dh, d.auth_key
             FROM hq_timer_push_devices d JOIN hq_today_push_consent c
               ON d.id=c.device_id AND c.device_revision=d.revision
             WHERE d.id=? AND d.owner_sub=? AND d.revoked_at IS NULL
               AND d.application_key=? AND c.enabled=1""",
             (device_id, actor, key)).fetchone()
         if not row or (row["device_revision"], row["consent_revision"]) != (device_revision, consent_revision):
+            return None
+        try:
+            push._endpoint(row["endpoint"])
+            push._point(row["p256dh"])
+            push._bytes(row["auth_key"], 16)
+        except ValueError:
             return None
         # Read only the canonical Today checklist, not creditors or bookings.
         # Unscheduled items remain open; no "all done" conclusion is made.
