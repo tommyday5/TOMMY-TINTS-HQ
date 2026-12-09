@@ -60,6 +60,51 @@ class NativeMaintenanceTests(unittest.TestCase):
         value.update(updates)
         return value
 
+    def test_owner_visits_show_separate_square_source_without_import_or_payment(self):
+        import hq_square_bookings as square
+        from unittest.mock import Mock
+        self.login()
+        ref = save_visit(self.details(visit_day="2099-07-10", visit_time="09:00",
+                                      planned_price="80.00", portal_visible="1"))
+        before = visit_snapshot(ref)
+        booking = dict(id="synthetic-square-one", version=3, status="ACCEPTED",
+                       location_id="synthetic-location", start_at="2099-07-10T09:00:00Z",
+                       appointment_segments=[
+                           dict(service_variation_id="wash", service_variation_version=11,
+                                duration_minutes=40),
+                           dict(service_variation_id="interior", service_variation_version=12,
+                                duration_minutes=20)])
+        with patch.dict(os.environ, {"HQ_SQUARE_READ_TOKEN": "fixture",
+                                    "HQ_SQUARE_LOCATION_ID": "synthetic-location"}):
+            with patch.object(square.requests, "get", return_value=Mock(
+                    json=Mock(return_value={"bookings": [booking]}))):
+                self.assertEqual(square.refresh_bookings(), 1)
+                self.assertEqual(square.refresh_bookings(), 0)
+            with patch.object(square.requests, "get", side_effect=AssertionError("GET must not refresh")):
+                page = self.owner.get("/hq/maintenance/visits")
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.data.count(b"synthetic-square-one"), 1)
+                self.assertIn(b"2 scheduled service segment(s)", page.data)
+                self.assertIn(b"40 scheduled minutes", page.data)
+                self.assertIn(b"20 scheduled minutes", page.data)
+                self.assertIn(b"Native visit not matched here. Completion and payment not established.", page.data)
+                self.assertIn(b"/hq/square-payment-evidence", page.data)
+                self.assertIn(ref.encode(), page.data)
+                self.assertEqual(self.public.get("/hq/maintenance/visits").status_code, 302)
+                with patch("hq_native_maintenance.active_customer", return_value=self.customer_a):
+                    portal = self.public.get("/customer/maintenance")
+                self.assertNotIn(b"synthetic-square-one", portal.data)
+                self.assertNotIn(b"Square scheduled booking evidence", portal.data)
+            with patch.object(square, "upcoming_booking_evidence", side_effect=OSError("fixture")):
+                page = self.owner.get("/hq/maintenance/visits")
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(b"Square source evidence unavailable", page.data)
+                self.assertIn(ref.encode(), page.data)
+        self.assertEqual(visit_snapshot(ref), before)
+        self.assertEqual(len(visit_index()), 1)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+
     def test_prepare_provisional_visit_from_current_plan(self):
         from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
         from hq_maintenance_entitlements import change_link
