@@ -41,11 +41,6 @@ class BodyworkQuoteTests(unittest.TestCase):
 
     def test_draft_search_retains_exact_selected_customer_vehicle_without_save(self):
         from hq_native_work import create_native_work, native_work_record
-        if stale:
-            notes = notes.replace(" (earlier midpoint 4.50h)", "").replace(
-                "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.",
-                "Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.")
-        origin_phrase = b"origin invalidated" if stale else b"earlier midpoint 4.50h"
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
                 HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
@@ -165,6 +160,11 @@ class BodyworkQuoteTests(unittest.TestCase):
                  "Historical calculator snapshot; recheck scope or tier changes.\n\n"
                  "Private owner-entered proposed selling amount: £350.00. VAT basis not recorded; "
                  "verify scope, pending stages and pricing at price review. Not saved as a price or approved.")
+        if stale:
+            notes = notes.replace(" (earlier midpoint 4.50h)", "").replace(
+                "Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.",
+                "Earlier midpoint origin invalidated by changed planning context; current hours are not attributed to it.")
+        origin_phrase = b"origin invalidated" if stale else b"earlier midpoint 4.50h"
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, HQ_DATA_DIR=d,
                 HQ_SESSION_SECRET="test", GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
                 HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
