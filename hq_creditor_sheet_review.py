@@ -146,10 +146,15 @@ def _transfer_form(row, cases, native_count, native, replay_id=""):
 
 
 def _transfer_token(csrf, identifier, row, form):
-    payload = json.dumps([identifier, {k: row[k] for k in
+    payload = json.dumps([csrf, identifier, {k: row[k] for k in
         ("row", "name", "reference", "scope", "amount", "status", "date", "inclusion")}, form],
         sort_keys=True, ensure_ascii=True).encode()
-    return hmac.new(csrf.encode(), payload, hashlib.sha256).hexdigest()
+    key = current_app.secret_key
+    if not key:
+        raise ValueError('Private signing unavailable.')
+    if isinstance(key, str):
+        key = key.encode()
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
 def register(bp):
