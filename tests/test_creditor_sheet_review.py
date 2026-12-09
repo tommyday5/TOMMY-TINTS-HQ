@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from app import app
 from hq_auth import issue_session
 from hq_auth_store import auth_db
 from hq_creditor_sheet_review import RANGES, reconcile
+from hq_creditor_cases import snapshot, save_case
 from hq_sheets_live import SPREADSHEET_ID
 
 URL = "/hq/finance/creditor-sheets-review"
@@ -58,7 +60,7 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             client = app.test_client()
             self.assertEqual(client.get(URL).status_code, 302)
             with client.session_transaction() as sess, auth_db() as db:
-                sess.update(hq_sid=issue_session(db, "synthetic-owner"), csrf="test-csrf")
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
             self.assertEqual(client.get(URL).status_code, 200)
             self.assertEqual(client.post(URL, data={"csrf": "bad"}).status_code, 403)
             read.assert_not_called()
@@ -66,3 +68,77 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertIn("no-store", result.headers["Cache-Control"])
             self.assertIn(b"TEST-01", result.data)
+
+    def test_reviewed_transfer_stale_source_and_replay(self):
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as folder, patch.dict(os.environ, {
+            "HQ_DATA_DIR": folder, "HQ_SESSION_SECRET": "synthetic",
+            "GOOGLE_CLIENT_ID": "synthetic", "GOOGLE_CLIENT_SECRET": "synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL": "owner@example.invalid",
+        }), patch("hq_creditor_sheet_review._read", return_value=fixture()) as read:
+            client = app.test_client()
+            self.assertEqual(client.post(URL, data={"action": "preview", "row": "8"}).status_code, 302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
+            base = {"csrf": "test-csrf", "action": "preview"}
+            for row in ("5", "6", "9"):
+                self.assertEqual(client.post(URL, data=dict(base, row=row)).status_code, 409)
+            def preview():
+                response = client.post(URL, data=dict(base, row="8"))
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"Confirm and save case", response.data)
+                self.assertIn(b"Sheet listed amount: ", response.data)
+                self.assertEqual(snapshot()[1], 0)
+                return dict(csrf="test-csrf", action="confirm", row="8", confirm="yes", **{
+                    key: re.search(rb'name="' + key.encode() + rb'" value="([^"]+)"', response.data).group(1).decode()
+                    for key in ("transfer_id", "signature")})
+            form = preview()
+            closed = fixture()
+            closed["valueRanges"][1]["values"][4][0] = "Arrangement completed"
+            read.return_value = closed
+            self.assertEqual(client.post(URL, data=form).status_code, 409)
+            self.assertEqual(client.post(URL, data=dict(base, row="8")).status_code, 409)
+            read.return_value = fixture()
+            self.assertEqual(client.post(URL, data=dict(form, confirm="")).status_code, 409)
+            self.assertEqual(client.post(URL, data=dict(form, signature="0"*64)).status_code, 409)
+            changed = fixture()
+            changed["valueRanges"][0]["values"][4][1] = "£200"
+            read.return_value = changed
+            self.assertEqual(client.post(URL, data=form).status_code, 409)
+            self.assertEqual(snapshot()[1], 0)
+            read.return_value = fixture()
+            self.assertEqual(client.post(URL, data=form).status_code, 303)
+            self.assertEqual(client.post(URL, data=form).status_code, 303)
+            records, count, selected, events, _ = snapshot(form["transfer_id"])
+            self.assertEqual(count, 1)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(selected["scope"], "personal")
+            self.assertEqual(selected["reference"], "ABCD9876")
+            self.assertEqual(selected["inclusion"], "unknown")
+            self.assertIsNone(selected["claimed_balance"])
+            self.assertIn("£100", selected["notes"])
+            self.assertIn("Recorded date", selected["notes"])
+            self.assertEqual(client.post(URL, data=dict(base, row="8")).status_code, 409)
+
+    def test_new_overlap_blocks_confirm_and_atomic_guard(self):
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as folder, patch.dict(os.environ, {
+            "HQ_DATA_DIR": folder, "HQ_SESSION_SECRET": "synthetic",
+            "GOOGLE_CLIENT_ID": "synthetic", "GOOGLE_CLIENT_SECRET": "synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL": "owner@example.invalid",
+        }), patch("hq_creditor_sheet_review._read", return_value=fixture()):
+            client = app.test_client()
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
+            response = client.post(URL, data={"csrf":"test-csrf","action":"preview","row":"8"})
+            self.assertEqual(response.status_code, 200)
+            form = dict(csrf="test-csrf", action="confirm", row="8", confirm="yes", **{
+                key: re.search(rb'name="' + key.encode() + rb'" value="([^"]+)"', response.data).group(1).decode()
+                for key in ("transfer_id", "signature")})
+            other = dict(creditor="Another synthetic claimant", reference="ABCD-9876",
+                         scope="personal", status="unreviewed", inclusion="unknown")
+            with app.app_context():
+                save_case("a"*32, "b"*32, 0, other, "synthetic-owner")
+            self.assertEqual(client.post(URL, data=form).status_code, 409)
+            with app.app_context(), self.assertRaises(ValueError):
+                save_case("c"*32, "d"*32, 0, dict(other, creditor="Synthetic Other", reference="ABCD9876"),
+                          "synthetic-owner", sheet_transfer=True)
+            self.assertEqual(snapshot()[1], 1)

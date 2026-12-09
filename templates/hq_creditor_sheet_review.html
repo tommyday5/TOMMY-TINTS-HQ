@@ -5,6 +5,12 @@
 <p>See the existing commitments and casework in one place before saving into HQ. No amounts are added together, no cases are auto-merged or imported, and nothing in Sheets changes. A matching balance alone is not an identity match.</p>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Read creditor rows from Sheets</button></form>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if preview %}<section aria-labelledby="transfer-review"><h2 id="transfer-review">Review new case before saving</h2>
+<p>{{ preview.form.creditor }} · {{ preview.form.reference }} · {{ preview.form.scope }}</p>
+<p>Source: {{ preview.form.evidence }}. {{ preview.form.notes }}</p>
+<p>New unreviewed case. Current claimed balance and monthly payments remain unknown; the listed amount is retained as historical evidence. No affordability inclusion, payment, message or Sheet edit.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="confirm"><input type="hidden" name="row" value="{{ preview.row }}"><input type="hidden" name="transfer_id" value="{{ transfer_id }}"><input type="hidden" name="signature" value="{{ signature }}">
+<p><label><input type="checkbox" required name="confirm" value="yes"> I reviewed the original creditor, reference and liability scope and approve saving this new case only.</label></p><button>Confirm and save case</button></form><p><a href="/hq/finance/creditor-sheets-review">Cancel without saving</a></p></section>{% endif %}
 {% if rows is not none %}<p>Checked Cashflow &amp; Debt rows 5–1003 and Creditor Casework rows 8–600. The counts below are source rows, not unique debts. New rows beyond these windows are not covered.</p>
 {% if truncated %}<p role="alert">Only the current HQ review window is compared. No match shown is not proof a debt is missing.</p>{% endif %}
 <section><h2>Cashflow &amp; Debt · {{ rows|length }} source rows</h2>
@@ -13,7 +19,8 @@
 <p>Sheet status: {{ item.status or 'not recorded' }} · Last confirmed in Sheets: {{ item.date or 'not recorded' }} · Included in Sheets affordability: {{ item.inclusion or 'not recorded' }}</p>
 {% if item.peers %}<p>Check related commitment rows {{ item.peers|join(', ') }}; these can represent different accounts.</p>{% endif %}
 {% if item.support %}<p>Connected reference appears in casework: {{ item.support|join(', ') }}.</p>{% endif %}
-{% if item.native %}<p>Review HQ record{% if item.native|length > 1 %}s{% endif %}: {% for n in item.native %}<a href="/hq/finance/creditors?case={{ n.id }}">{{ n.creditor }}{% if n.archived %} (archived){% endif %}</a>{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}</article>
+{% if item.native %}<p>Review HQ record{% if item.native|length > 1 %}s{% endif %}: {% for n in item.native %}<a href="/hq/finance/creditors?case={{ n.id }}">{{ n.creditor }}{% if n.archived %} (archived){% endif %}</a>{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+{% if item.transfer_eligible %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="row" value="{{ item.row }}"><button>Preview new case</button></form>{% else %}<p>Review existing, historical or ambiguous evidence manually before any transfer.</p>{% endif %}</article>
 {% else %}<p>No commitment rows found in this range.</p>{% endfor %}</section>
 <section><h2>Creditor Casework · {{ cases|length }} source rows</h2><p>May include service notices and other non-debt items. These are evidence, not extra balances.</p>
 {% for item in cases %}<article><h3>{{ item.name }}</h3><p>Row {{ item.row }} · {{ item.key }} · {{ item.reference or 'No reference' }}</p>

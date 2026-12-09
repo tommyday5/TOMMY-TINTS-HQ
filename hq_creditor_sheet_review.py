@@ -1,9 +1,13 @@
-"""Private, read-only review of creditor rows. No migration or payment writes."""
+"""Private worksheet review and explicitly confirmed single-case handoff."""
+import hashlib
+import hmac
+import json
 import re
+import uuid
 import secrets
 import sqlite3
 
-from flask import abort, current_app, render_template, request, session
+from flask import abort, current_app, redirect, render_template, request, session, url_for
 import requests
 
 from hq_auth import required
@@ -54,6 +58,13 @@ def _refs(value):
             if len(s) >= 6 and any(c.isdigit() for c in s)}
 
 
+def _same_reference(a, b):
+    # Formatting differences are ambiguity signals, never proof of identity.
+    compact = lambda value: re.sub(r"[^A-Z0-9]", "", value.upper())
+    left, right = compact(a), compact(b)
+    return bool(left and right and (left == right or _refs(a) & _refs(b)))
+
+
 def reconcile(payload, native, native_count):
     financial, details, casework = checked_ranges(payload)
     rows = []
@@ -76,7 +87,7 @@ def reconcile(payload, native, native_count):
                           stage=_cell(item, 9), received=_cell(item, 10), deadline=_cell(item, 11),
                           claimed=_cell(item, 14), judgment=_cell(item, 15)))
     def possible(a, b):
-        return bool(_refs(a["reference"]) & _refs(b["reference"]))
+        return _same_reference(a["reference"], b["reference"])
     for row in rows:
         peers = [x["row"] for x in rows if x is not row and
                  (_name(row["name"]) == _name(x["name"]) or possible(row, x))]
@@ -114,11 +125,53 @@ def _read():
     return _oauth_batch(credentials.token, RANGES)
 
 
+
+def _transfer_form(row, cases, native_count, native, replay_id=""):
+    """Only clear, single new identities qualify for the guided handoff."""
+    from hq_creditor_cases import _fields
+    scope = {"business": "business", "personal": "personal"}.get(_name(row["scope"]))
+    # Do not silently truncate identity, invent a balance type or mark a closure.
+    if (native_count != len(native) or not scope or not _name(row["reference"])
+            or not _name(row["name"]) or row["peers"] or row["support"]
+            or any(_name(row["name"]) == _name(c["name"]) for c in cases)
+            or _name(row["status"]) not in ("open", "active", "in progress", "disputed",
+                "arrangement proposed", "arrangement agreed", "arrangement active",
+                "hold requested", "hold reported")
+            or any(n["id"] != replay_id and (_name(n["creditor"]) == _name(row["name"])
+                   or _same_reference(n["reference"], row["reference"])) for n in native)):
+        raise ValueError("Source needs manual reconciliation.")
+    # The source amount may be arrears, a claim or a historical observation.
+    # Keep it and its date as evidence; never use it as verified current debt.
+    source = f"Cashflow & Debt row {row['row']}"
+    note = (f"Sheet listed amount: {row['amount'] or 'not recorded'}; "
+            f"Sheet status: {row['status'] or 'not recorded'}; "
+            f"Sheet last confirmed: {row['date'] or 'not recorded'}. "
+            "Historical source; balance type and current liability not verified.")
+    form = dict(creditor=row["name"], reference=row["reference"], scope=scope,
+                status="unreviewed", inclusion="unknown", evidence=source, notes=note)
+    _fields(form)
+    return form
+
+
+def _transfer_token(csrf, identifier, row, form):
+    payload = json.dumps([csrf, identifier, {k: row[k] for k in
+        ("row", "name", "reference", "scope", "amount", "status", "date", "inclusion")}, form],
+        sort_keys=True, ensure_ascii=True).encode()
+    key = current_app.secret_key
+    if not key:
+        raise ValueError('Private signing unavailable.')
+    if isinstance(key, str):
+        key = key.encode()
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
 def register(bp):
     @bp.route("/hq/finance/creditor-sheets-review", methods=["GET", "POST"])
     @required
     def creditor_sheets_review():
         rows, cases, error, truncated = None, None, None, False
+        preview, transfer_id, signature = None, None, None
+        code = 200
         if request.method == "POST":
             if request.content_length is None or request.content_length > 1024:
                 abort(413)
@@ -126,15 +179,49 @@ def register(bp):
             if not token or not secrets.compare_digest(request.form.get("csrf", ""), token):
                 abort(403)
             try:
-                from hq_creditor_cases import snapshot
+                from hq_creditor_cases import snapshot, save_case, ID
                 native, count, *_ = snapshot()
                 truncated = count > len(native)
                 rows, cases = reconcile(_read(), native, count)
+                action = request.form.get("action", "read")
+                if action not in ("read", "preview", "confirm"):
+                    abort(400)
+                for row in rows:
+                    try:
+                        _transfer_form(row, cases, count, native)
+                        row["transfer_eligible"] = True
+                    except ValueError:
+                        row["transfer_eligible"] = False
+                if action in ("preview", "confirm"):
+                    selected = next((r for r in rows if str(r["row"]) == request.form.get("row")), None)
+                    try:
+                        if selected is None:
+                            raise ValueError("Source row unavailable.")
+                        transfer_id = uuid.uuid4().hex if action == "preview" else request.form.get("transfer_id", "")
+                        if not ID.fullmatch(transfer_id):
+                            raise ValueError("Invalid transfer.")
+                        form = _transfer_form(selected, cases, count, native,
+                                              replay_id=transfer_id if action == "confirm" else "")
+                        signature = _transfer_token(token, transfer_id, selected, form)
+                        if action == "confirm":
+                            if (request.form.get("confirm") != "yes" or not secrets.compare_digest(
+                                    request.form.get("signature", ""), signature)):
+                                raise ValueError("Source changed or confirmation missing.")
+                            save_case(transfer_id, transfer_id, 0, form, session.get("google_sub"),
+                                      sheet_transfer=True)
+                            response = redirect(url_for(".creditor_cases", case=transfer_id, saved="1"), 303)
+                            response.headers["Cache-Control"] = "private, no-store"
+                            return response
+                        preview = dict(row=selected["row"], form=form)
+                    except ValueError:
+                        code = 409
+                        error = "Transfer not saved. Source or HQ identity needs review; refresh and compare again."
             except (ValueError, TypeError, KeyError, RuntimeError, requests.RequestException):
                 error = "Could not verify the worksheet read. Check the connection or worksheet layout before reconciling."
             except (GoogleAuthError, sqlite3.Error, OSError):
                 # Do not emit provider messages, workbook contents or credentials.
                 error = "Could not load the worksheet or private HQ records."
         return render_template("hq_creditor_sheet_review.html", rows=rows, cases=cases, error=error,
-                               truncated=truncated, csrf=session.get("csrf", "")), (503 if error else 200), {
+                               truncated=truncated, preview=preview, transfer_id=transfer_id,
+                               signature=signature, csrf=session.get("csrf", "")), (code if code != 200 else 503 if error else 200), {
                                    "Cache-Control": "private, no-store"}
