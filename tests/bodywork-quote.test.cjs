@@ -669,6 +669,31 @@ test('private note preview uses the actual draft submit composer, never saves an
   el.bqRepair.value='2.5'; // silent programmatic edit; never submit the stale preview
   assert.equal(submit(),false);assert.match(el.bqDraftNotes.value,/4.00 hours/);
   fire(view,'pagehide');assert.equal(el.bqDraftPreview.value,'');
+  // Real preview and submit path, not just the range controller in isolation.
+  set('workDescription','Panel-only repair');
+  for(const id of ['bqRepair','bqLines','bqMatch','bqPaint','bqReserve']){
+    set(id,id==='bqRepair'?'':'0');
+    set(id+'Low',id==='bqRepair'?'4':'0');
+    set(id+'High',id==='bqRepair'?'5':'0');
+  }
+  fire(el.bqRangeFill,'click');
+  assert.equal(el.bqRepair.value,'4.50');
+  set('bqRepair','4.75');
+  fire(el.bqPreviewDraft,'click');
+  assert.match(el.bqDraftPreview.value,/earlier midpoint 4.50h\); chosen 4.75h/);
+  assert.match(el.bqDraftPreview.value,/Historical calculator snapshot/);
+  assert.doesNotMatch(el.bqCustomerScope.value,/midpoint|planning bounds|Extra time allowance/);
+  assert.equal(submit(),false);
+  assert.equal(el.bqDraftNotes.value,el.bqDraftPreview.value);
+  el.workDescription.value='Revised panel-only repair'; // silent edit at handoff
+  assert.equal(submit(),false);
+  assert.match(el.bqDraftNotes.value,/origin invalidated/);
+  assert.match(el.bqDraftNotes.value,/chosen 4.75h/);
+  assert.doesNotMatch(el.bqDraftNotes.value,/earlier midpoint 4.50h/);
+  assert.match(el.bqDraftNotes.value,/Historical calculator snapshot/);
+  assert.doesNotMatch(el.bqDraftNotes.value,/Adjacent-panel blending/);
+  assert.equal(el.bqLines.value,'0');
+  assert.equal(el.hours.value,'7');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'34.51');
   // A long, fully bounded scope plus an explicitly reviewed offer exceeds the existing limit.
   set('bqScope','blend');set('bqPanels','x'.repeat(100));set('workDescription','y'.repeat(300));
   for(const id of stages){set(id,'1');set(id+'Low','.50');set(id+'High','1.50');}
