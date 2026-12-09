@@ -1301,6 +1301,63 @@ class PersistentTimerTests(unittest.TestCase):
             self.assertEqual(time_ledger_snapshot(self.job)["minutes_total"],0)
             self.assertEqual(snapshot(self.job)["state"],"running")
 
+    def test_today_device_consent_independent_and_private(self):
+        import base64
+        import hq_timer_push as push
+        import hq_timer_push_preview as preview
+        import hq_today_push as today
+        from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        key = b64(generate_private_key(SECP256R1()).public_key().public_bytes(
+            Encoding.X962, PublicFormat.UncompressedPoint))
+        c = app.test_client()
+        url = "/hq/timer/alerts/push/"
+        self.assertEqual(c.get(url).status_code, 302)
+        self.assertEqual(c.post(url, data={"action":"today_consent"}).status_code, 302)
+        with c.session_transaction() as s, auth_db() as db:
+            s["hq_sid"] = issue_session(db, "owner")
+            s["google_sub"] = "owner"
+            s["csrf"] = "test"
+        def enroll(suffix):
+            return push.enroll("owner", endpoint="https://web.push.apple.com/synthetic-"+suffix,
+                p256dh=key, auth_key=b64(b"x"*16), application_key=key,
+                consent="yes", operation_id=uuid.uuid4().hex)
+        with patch.dict(os.environ, HQ_TIMER_PUSH_PUBLIC_KEY=key):
+            device, other = enroll("today"), enroll("other")
+            self.assertFalse(today.summary("owner")[device]["enabled"])
+            self.assertFalse(today.summary("owner")[other]["enabled"])
+            self.assertIn(b"Opt in to future Today reminders", c.get(url).data)
+            self.assertNotIn(b"https://web.push.apple.com/synthetic", c.get(url).data)
+            self.assertIn(b"Manage private phone devices", c.get("/hq/today/summary").data)
+            data = {"action":"today_consent","choice":"enable","device_id":device,
+                    "revision":"0","consent_revision":"0"}
+            self.assertEqual(c.post(url,data=data).status_code,403)
+            self.assertEqual(c.post(url,data={**data,"csrf":"test"}).status_code,303)
+            self.assertEqual(c.post(url,data={**data,"csrf":"test"}).status_code,400)
+            self.assertTrue(today.summary("owner")[device]["enabled"])
+            self.assertFalse(today.summary("owner")[other]["enabled"])
+            self.assertFalse(preview.summary("owner")[device]["enabled"])
+            self.assertEqual(today.summary("other"),{})
+            with self.assertRaises(ValueError):
+                today.set_consent("other",device,0,1,False)
+            self.assertIn(b"Turn off Today reminders", c.get(url).data)
+            with patch.dict(os.environ, HQ_TIMER_PUSH_PUBLIC_KEY=""):
+                self.assertIn(b"Turn off Today reminders", c.get(url).data)
+                self.assertEqual(c.post(url,data={**data,"choice":"disable","consent_revision":"1","csrf":"test"}).status_code,303)
+            self.assertFalse(today.summary("owner")[device]["enabled"])
+            self.assertEqual(c.post(url,data={**data,"consent_revision":"2","csrf":"test"}).status_code,303)
+            push.revoke("owner",device,0)
+            self.assertNotIn(device,today.summary("owner"))
+            self.assertEqual(enroll("today"),device)
+            self.assertFalse(today.summary("owner")[device]["enabled"])
+            self.assertEqual(c.post(url,data={**data,"consent_revision":"3","csrf":"test"}).status_code,400)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_today_push_consent_events").fetchone()[0],3)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_timer_push_consent_events").fetchone()[0],0)
+        self.assertIsNone(snapshot(self.job))
+
     def test_timer_search_combines_customer_vehicle_scope_and_literal_identity(self):
         from hq_core_records import search_work_records
         other = create_test_job()
