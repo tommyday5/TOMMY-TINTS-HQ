@@ -216,7 +216,8 @@
       scuff: 'Consider repair/prep and refinish/finish; get a close-up in daylight to check the visible extent. Colour match and blend still require review.',
       second: 'Do not include the second panel yet. Get a whole-panel photo showing the join and inspect whether the wing is actually affected.',
       framing: 'Take a wider daylight photo showing the whole damaged panel, its joins and adjacent panels. Colour matching and blending remain undecided until inspection; do not add blend hours or price from this photo.',
-      sensor: 'Inspect the obscured area in person before assigning repair stages. Do not assume sensor, mounting or safety scope from a photo.'
+      sensor: 'Inspect the obscured area in person before assigning repair stages. Do not assume sensor, mounting or safety scope from a photo.',
+      unclear: 'Get a sharp close-up and whole-panel daylight view; inspect in person if still unclear. Do not infer damage-specific stages, hours, materials or blending from this image.'
     })[value] || 'Review the whole panel and damage before choosing stages.';
   }
   async function drawPhoto(doc, view, file, signal) {
@@ -270,7 +271,7 @@
     const prompt = get('bqPhotoPrompt');
     const reviewed = get('bqPhotoCarry');
     const removeChoice = get('bqPhotoRemoveChoice'), removeButton = get('bqPhotoRemove');
-    const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area'};
+    const observations = {scuff:'Visible surface scuff', second:'Possible second panel / wing involvement', framing:'Adjacent panels or joins not shown', sensor:'Obscured bumper / sensor area', unclear:'Damage extent unverified — photo detail inadequate'};
     let revision = 0, busy = false, activeDecode = null, reviewedContext = null;
     // A photo observation is an owner-reviewed note about the selected repair,
     // not an assertion about a newly selected panel or Cost Library service.
