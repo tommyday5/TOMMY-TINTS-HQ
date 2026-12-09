@@ -122,7 +122,7 @@
         range.scope+'): '+range.low.toFixed(2)+'–'+range.high.toFixed(2)+'h. '+details.join('; ')+'.'
         +(range.pending.length?' Bounds pending: '+range.pending.join('; ')+'.':'')
         +(origin ? ' Earlier midpoint hours were editable planning suggestions, not recommendations or approved hours.' : '')
-        +invalid;
+        +invalid+' Historical calculator snapshot; recheck scope or tier changes.';
     }
     function renderSuggestions() {
       if (!fill || !fillStatus) return;
