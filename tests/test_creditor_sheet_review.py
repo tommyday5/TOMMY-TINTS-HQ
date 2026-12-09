@@ -60,7 +60,7 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             client = app.test_client()
             self.assertEqual(client.get(URL).status_code, 302)
             with client.session_transaction() as sess, auth_db() as db:
-                sess.update(hq_sid=issue_session(db, "synthetic-owner"), csrf="test-csrf")
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
             self.assertEqual(client.get(URL).status_code, 200)
             self.assertEqual(client.post(URL, data={"csrf": "bad"}).status_code, 403)
             read.assert_not_called()
@@ -78,7 +78,7 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             client = app.test_client()
             self.assertEqual(client.post(URL, data={"action": "preview", "row": "8"}).status_code, 302)
             with client.session_transaction() as sess, auth_db() as db:
-                sess.update(hq_sid=issue_session(db, "synthetic-owner"), csrf="test-csrf")
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
             base = {"csrf": "test-csrf", "action": "preview"}
             for row in ("5", "6", "9"):
                 self.assertEqual(client.post(URL, data=dict(base, row=row)).status_code, 409)
@@ -127,7 +127,7 @@ class CreditorSheetsReviewTest(unittest.TestCase):
         }), patch("hq_creditor_sheet_review._read", return_value=fixture()):
             client = app.test_client()
             with client.session_transaction() as sess, auth_db() as db:
-                sess.update(hq_sid=issue_session(db, "synthetic-owner"), csrf="test-csrf")
+                sess.update(hq_sid=issue_session(db, "synthetic-owner"), google_sub="synthetic-owner", csrf="test-csrf")
             response = client.post(URL, data={"csrf":"test-csrf","action":"preview","row":"8"})
             self.assertEqual(response.status_code, 200)
             form = dict(csrf="test-csrf", action="confirm", row="8", confirm="yes", **{
@@ -135,9 +135,10 @@ class CreditorSheetsReviewTest(unittest.TestCase):
                 for key in ("transfer_id", "signature")})
             other = dict(creditor="Another synthetic claimant", reference="ABCD-9876",
                          scope="personal", status="unreviewed", inclusion="unknown")
-            save_case("a"*32, "b"*32, 0, other, "synthetic-owner")
+            with app.app_context():
+                save_case("a"*32, "b"*32, 0, other, "synthetic-owner")
             self.assertEqual(client.post(URL, data=form).status_code, 409)
-            with self.assertRaises(ValueError):
+            with app.app_context(), self.assertRaises(ValueError):
                 save_case("c"*32, "d"*32, 0, dict(other, creditor="Synthetic Other", reference="ABCD9876"),
                           "synthetic-owner", sheet_transfer=True)
             self.assertEqual(snapshot()[1], 1)
