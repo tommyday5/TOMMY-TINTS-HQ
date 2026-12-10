@@ -134,6 +134,50 @@ class AssistantActionsTests(unittest.TestCase):
         with app.app_context():
             return create_native_work(values)
 
+    def test_saved_job_quote_brief_uses_private_native_estimate_without_writes(self):
+        ident = self.make_work(notes="Replace and test mirror")
+        command = f"Set draft estimate HQ-{ident}: 90 min | £54 materials | £70/h"
+        self.assertEqual(self.confirm_review(self.proposal(command)["action"]["token"]).status_code, 200)
+        before = native_work_record(ident)
+        history_before = history()
+        with connect() as db:
+            work_count = db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0]
+        lookup = "Could you draft a quote for the job ZZ00 ZZZ?"
+        result = self.proposal(lookup)
+        self.assertNotIn("action", result)
+        self.assertTrue(result["private_contact_review"])
+        for value in (f"HQ-{ident}", f"revision {before['revision']}", "Replace and test mirror",
+                      "90 minutes", "£54.00", "£70.00", f"/hq/work/{ident}/review", "No quote or price was saved"):
+            self.assertIn(value, result["reply"])
+        self.assertNotIn(before["email"], result["reply"])
+        self.assertEqual(native_work_record(ident), before)
+        self.assertEqual(history(), history_before)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], work_count)
+        self.assertEqual(app.test_client().post(self.chat, json={"message": lookup},
+                                                headers=self.headers).status_code, 302)
+        self.assertEqual(self.client.post(self.chat, json={"message": lookup}).status_code, 403)
+
+    def test_quote_brief_marks_missing_inputs_and_never_guesses_job(self):
+        first = self.make_work()
+        other = self.make_work(notes="Unrelated second job")
+        quote = self.make_work("quote", registration="XX10XXX")
+        exact = self.proposal(f"Prepare a quote for job HQ-{first}")
+        self.assertIn("estimated labour time, estimated materials, labour selling rate", exact["reply"])
+        self.assertNotIn("£0", exact["reply"])
+        cases = (("Prepare a quote for ZZ00ZZZ", "No unique"),
+                 ("Prepare a quote for the Peugeot mirror job", "won't guess"),
+                 (f"Prepare a quote for job HQ-{quote}", "non-historical native draft"),
+                 ("Prepare a quote for job HQ-" + "0" * 32, "No matching native draft"))
+        for message, expected in cases:
+            with self.subTest(message=message):
+                result = self.proposal(message)
+                self.assertIn(expected, result["reply"])
+                self.assertNotIn("action", result)
+                self.assertNotIn(other, result["reply"])
+                self.assertTrue(result["private_contact_review"])
+        self.assertEqual(history(), [])
+
     def test_review_exact_draft_description_confirm_and_replay(self):
         ident = self.make_work()
         before = native_work_record(ident)
