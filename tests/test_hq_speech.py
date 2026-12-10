@@ -25,4 +25,4 @@ class SpeechTests(unittest.TestCase):
  def test_provider_contract(self):
   response=Mock();response.headers={'Content-Type':'audio/mpeg'};response.iter_content.return_value=[b'ID3test']
   with patch('hq_speech.requests.post',return_value=response) as post:
-   self.assertEqual(hq_speech.generate('Hello'),b'ID3test');payload=post.call_args.kwargs['json'];self.assertEqual(payload['voice'],'cedar');self.assertIn('British',payload['instructions']);self.assertEqual(payload['response_format'],'mp3');response.close.assert_called_once()
+   self.assertEqual(hq_speech.generate('Hello'),b'ID3test');payload=post.call_args.kwargs['json'];self.assertEqual(payload['voice'],'cedar');self.assertIn('English butler',payload['instructions']);self.assertIn('adult male English voice',payload['instructions']);self.assertIn('verbatim',payload['instructions']);self.assertEqual(payload['input'],'Hello');self.assertEqual(payload['response_format'],'mp3');response.close.assert_called_once()
