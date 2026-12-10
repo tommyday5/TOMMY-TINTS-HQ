@@ -5,6 +5,7 @@ Google Sheets and external calendars remain read-only and untouched.
 """
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
