@@ -25,4 +25,7 @@
 <section><h2>Creditor Casework · {{ cases|length }} source rows</h2><p>May include service notices and other non-debt items. These are evidence, not extra balances.</p>
 {% for item in cases %}<article><h3>{{ item.name }}</h3><p>Row {{ item.row }} · {{ item.key }} · {{ item.reference or 'No reference' }}</p>
 <p>{{ item.stage or 'Stage not recorded' }}{% if item.deadline %} · Date recorded: {{ item.deadline }}{% endif %}</p>
+<p>{{ item.review }}. Casework liability and original creditor are not verified by these hints.</p>
+{% if item.native_candidates %}<p>Possible HQ records:</p><ul>{% for candidate in item.native_candidates %}<li><a href="/hq/finance/creditors?case={{ candidate.record.id }}">{{ candidate.record.creditor }}</a> · {{ candidate.record.reference or 'No reference' }} · {{ candidate.record.scope }}{% if candidate.record.archived %} · Archived{% endif %} · {{ candidate.reason }}</li>{% endfor %}</ul>{% endif %}
+{% if item.commitment_candidates %}<p>Possible commitment rows:</p><ul>{% for candidate in item.commitment_candidates %}<li>Row {{ candidate.row }} · {{ candidate.name }} · {{ candidate.reference or 'No reference' }} · {{ candidate.scope or 'Scope unknown' }} · {{ candidate.reason }}</li>{% endfor %}</ul>{% endif %}
 {% if item.claimed or item.judgment %}<p>Reported claim: {{ item.claimed or 'not recorded' }} · Reported judgment: {{ item.judgment or 'not recorded' }}. Do not add these together.</p>{% endif %}</article>{% else %}<p>No casework rows found in this range.</p>{% endfor %}</section>{% endif %}</main></body></html>
