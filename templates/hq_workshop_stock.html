@@ -14,10 +14,19 @@
 <label>Material name<input name="label" required maxlength="100" placeholder="e.g. 2K clearcoat"></label>
 <label>Fixed stock unit<select name="unit" required>{% for unit in units %}<option>{{ unit }}</option>{% endfor %}</select></label>
 {{ quantity('Physical opening quantity (in selected unit)') }}{{ evidence('Count reference or note') }}{{ confirm() }}<button>Create stock item</button></form></section>
-<section><h2>Saved materials</h2>{% for row in items %}<article><a href="/hq/workshop-stock/{{ row.id }}">{{ row.label }}</a><p>{{ '%.3f'|format(row.quantity/1000) }} {{ row.unit }}{% if row.archived %} · Archived{% endif %}</p></article>{% else %}<p>No native workshop stock records yet. Historical stock has not been imported.</p>{% endfor %}</section>
+<section><h2>Saved materials</h2>
+{% if not items %}<p>No native workshop stock records yet. Historical stock has not been imported.</p>{% endif %}
+{% for key, group in groups %}{% set grouped = items|selectattr('service_group','equalto',key)|list %}{% if grouped %}
+<h3>{{ group }}</h3>{% for row in grouped %}<article><a href="/hq/workshop-stock/{{ row.id }}">{{ row.label }}</a><p>{{ '%.3f'|format(row.quantity/1000) }} {{ row.unit }}{% if row.archived %} · Archived{% endif %}</p></article>{% endfor %}
+{% endif %}{% endfor %}</section>
 {% else %}
 <section><h2>Recorded stock: {{ '%.3f'|format(item.quantity/1000) }} {{ item.unit }}</h2><p>Revision {{ item.revision }}{% if item.archived %} · Archived{% endif %}. Not an independently verified physical count.</p>
-{% if not item.archived %}<form method="post">{{ security('rename',item.revision) }}<label>Material name<input name="label" maxlength="100" required value="{{ item.label }}"></label>{{ confirm() }}<button>Rename material</button></form>{% endif %}
+<p>Service group: {{ (dict(groups))[item.service_group] }}. This groups stock only and does not assign spending to a service.</p>
+{% if not item.archived %}<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="classify"><input type="hidden" name="group_revision" value="{{ item.group_revision }}">
+<label>Workshop service group<select name="service_group">{% for key, group in groups %}<option value="{{ key }}"{% if item.service_group==key %} selected{% endif %}>{{ group }}</option>{% endfor %}</select></label>
+<button>Save service group</button></form>
+<form method="post">{{ security('rename',item.revision) }}<label>Material name<input name="label" maxlength="100" required value="{{ item.label }}"></label>{{ confirm() }}<button>Rename material</button></form>{% endif %}
 {% if item.archived or item.quantity==0 %}<form method="post">{{ security('restore' if item.archived else 'archive',item.revision) }}{{ confirm() }}<button>{{ 'Restore material' if item.archived else 'Archive empty material' }}</button></form>{% endif %}</section>
 {% if not item.archived %}
 <section><h2>Record received purchase</h2><form method="post">{{ security('purchase',item.revision) }}{{ quantity('Quantity received (' ~ item.unit ~ ')') }}<label>Total reported purchase cost in GBP (blank = unknown)<input name="purchase_cost" type="number" min="0" max="1000000" step="0.01"></label>{{ evidence('Supplier / invoice line reference (unique for this material)') }}{{ confirm() }}<button>Save received purchase</button></form></section>
