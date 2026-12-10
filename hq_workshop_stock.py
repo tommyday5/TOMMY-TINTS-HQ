@@ -168,6 +168,14 @@ def purchase_current(db, link):
         return False
 
 
+def stock_count_known(db, item_id):
+    """A catalogue-only row has no physical baseline until an unreversed count."""
+    return bool(db.execute("""SELECT 1 FROM hq_workshop_stock_events e
+        WHERE e.item_id=? AND e.action IN ('create','count')
+        AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=e.operation)
+        LIMIT 1""", (item_id,)).fetchone())
+
+
 def apply(db, form, actor, item_id):
     op=ref(form.get("operation"))
     if not actor or form.get("confirm")!="yes":
@@ -179,15 +187,29 @@ def apply(db, form, actor, item_id):
     action=form.get("action")
     fields={"action":action,"revision":rev}
     if item_id is None:
-        if action!="create" or rev!=0:
+        if action not in ("create","create_catalogue") or rev!=0:
             raise ValueError("Invalid creation")
         item_id=op
         unit=form.get("unit")
         if unit not in UNITS:
             raise ValueError("Select a stock unit")
-        fields.update(label=note(form.get("label"),100,True),unit=unit,
-                      quantity=number(form.get("quantity"),3,MAX_Q),
-                      reference=note(form.get("reference"),180,True))
+        if action == "create_catalogue":
+            if any(form.get(key) for key in ("quantity", "purchase_cost", "reference")):
+                raise ValueError("Add the material separately from a count or received purchase")
+            group = form.get("service_group")
+            if group not in dict(GROUPS):
+                raise ValueError("Choose a workshop service group")
+            pack = form.get("catalogue_pack", "")
+            pack_size = number(pack, 3, MAX_Q) if pack else None
+            if pack_size is not None and (pack_size <= 0 or (unit == "each" and pack_size % 1000)):
+                raise ValueError("Enter a positive pack size in the selected unit")
+            fields.update(label=note(form.get("label"),100,True), unit=unit,
+                          quantity=0, reference="Catalogue only — physical count not entered",
+                          service_group=group, catalogue_pack=pack_size)
+        else:
+            fields.update(label=note(form.get("label"),100,True),unit=unit,
+                          quantity=number(form.get("quantity"),3,MAX_Q),
+                          reference=note(form.get("reference"),180,True))
     else:
         ref(item_id)
         if action=="rename":
@@ -268,17 +290,19 @@ def apply(db, form, actor, item_id):
     label=fields.get("label")
     if label and db.execute("SELECT 1 FROM hq_workshop_stock WHERE label_key=? AND id<>?",
                             (label.casefold(),item_id)).fetchone():
-        raise ValueError("Stock name already exists")
+        raise ValueError("Stock name already exists; use the saved material below instead")
     purchase=None
     work_id=None
     reverses=None
     reference=fields.get("reference","")
-    if action=="create":
+    if action in ("create","create_catalogue"):
         if row:
             raise ValueError("Stock item already exists")
         balance=delta=fields["quantity"]
         db.execute("INSERT INTO hq_workshop_stock VALUES(?,?,?,?,?,1,0)",
                    (item_id,label,label.casefold(),fields["unit"],balance))
+        if action == "create_catalogue":
+            assign_group(db, item_id, fields["service_group"], "0")
     else:
         if not row:
             raise LookupError("Stock item not found")
@@ -286,6 +310,8 @@ def apply(db, form, actor, item_id):
             raise ValueError("Stock changed; reload before saving")
         if row["archived"] and action!="restore":
             raise ValueError("Restore this item before editing")
+        if action in ("usage", "waste") and not stock_count_known(db, item_id):
+            raise ValueError("Record a physical count before deducting usage or waste")
         if "allocation_receipt" in fields:
             allocation = _receipt_cost_preview(db, row, fields["allocation_receipt"], form.get("quantity"))
             if fields["actual_cost_pence"] != allocation["total_pence"]:
@@ -498,6 +524,8 @@ def register(bp):
                     items=[dict(r) for r in db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group
                         FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
                         ORDER BY s.archived,s.label_key""")]
+                    for row in items:
+                        row["count_known"] = stock_count_known(db, row["id"])
                 else:
                     item=db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group,
                         COALESCE(g.revision,0) AS group_revision
@@ -505,6 +533,11 @@ def register(bp):
                         WHERE s.id=?""",(item_id,)).fetchone()
                     if not item:
                         abort(404)
+                    item = dict(item)
+                    item["count_known"] = stock_count_known(db, item_id)
+                    catalogue = db.execute("""SELECT payload FROM hq_workshop_stock_events
+                        WHERE item_id=? AND action='create_catalogue'""", (item_id,)).fetchone()
+                    item["catalogue_pack"] = json.loads(catalogue["payload"]).get("catalogue_pack") if catalogue else None
                     events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=json_extract(e.payload,'$.target')) AS source_reversed
