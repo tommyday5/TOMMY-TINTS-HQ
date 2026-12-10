@@ -1,4 +1,4 @@
-"""Dormant, bounded Apple Web Push adapter. No route, schedule or caller.
+"""Bounded Apple Web Push adapter. No automatic schedule.
 
 Only hq_today_delivery's reviewed handoff should use this transport. No timer
 messages, task content, URLs from payloads, retries, or subscription logging.
@@ -121,6 +121,16 @@ def make_transport():
             return False
 
     return transport
+
+
+def reviewed_transport():
+    """Explicit deployment gate for the owner-requested manual handoff only.
+
+    This does not enable a schedule or replace per-device consent.
+    """
+    if os.environ.get("HQ_TODAY_PUSH_MANUAL_ENABLED") != "1":
+        return None
+    return make_transport()
 
 
 if __name__ == "__main__":
