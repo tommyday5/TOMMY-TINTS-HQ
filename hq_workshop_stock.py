@@ -89,6 +89,21 @@ def _receipt_cost_preview(db, item, receipt, raw_used):
     )
 
 
+def quote_receipt_handoff(item_id, receipt, used):
+    """Read selected receipt evidence for a private estimate; never bootstrap/write here."""
+    item_id = ref(item_id)
+    if not storage_ready():
+        raise ValueError("Workshop Stock is unavailable")
+    with closing(connect()) as db:
+        item = db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item_id,)).fetchone()
+        if item is None:
+            raise ValueError("Select an existing stock item")
+        preview = _receipt_cost_preview(db, item, receipt, used)
+        if preview["used_amount"] <= 0:
+            raise ValueError("Enter a positive estimated quantity used")
+        return dict(preview, material=item["label"], unit=item["unit"])
+
+
 def note(value, limit, required=False):
     value=" ".join((value or "").split())
     if len(value)>limit or (required and not value):
