@@ -82,6 +82,7 @@ def _receipt_cost_preview(db, item, receipt, raw_used):
     per_unit_display = _round_ratio(100000 * cost, received)
     return dict(
         reference=row["reference"], cost=_pounds(cost), received=format(Decimal(received)/1000, "f"),
+        receipt=receipt, used_amount=used, total_pence=_round_ratio(cost * used, received),
         used=format(Decimal(used)/1000, "f"), total=_pounds(_round_ratio(cost * used, received)),
         per_unit=("less than £0.0001" if cost and not per_unit_display else
                   f"£{per_unit_display // 10000}.{per_unit_display % 10000:04d}"),
@@ -185,6 +186,10 @@ def apply(db, form, actor, item_id):
                 raw=form.get("purchase_cost","")
                 fields["purchase_pence"]=None if raw=="" else number(raw,2,MAX_COST)
             if action=="usage":
+                if form.get("allocation_receipt"):
+                    if not form.get("cost_job"):
+                        raise ValueError("Choose a job before saving a receipt-based allocation")
+                    fields["allocation_receipt"]=ref(form.get("allocation_receipt"))
                 if form.get("cost_job"):
                     choice=form["cost_job"].split(":")
                     if len(choice)!=2 or not re.fullmatch(r"[0-9]{1,18}",choice[1]) or form.get("work_id"):
@@ -266,6 +271,10 @@ def apply(db, form, actor, item_id):
             raise ValueError("Stock changed; reload before saving")
         if row["archived"] and action!="restore":
             raise ValueError("Restore this item before editing")
+        if "allocation_receipt" in fields:
+            allocation = _receipt_cost_preview(db, row, fields["allocation_receipt"], form.get("quantity"))
+            if fields["actual_cost_pence"] != allocation["total_pence"]:
+                raise ValueError("Receipt-based cost no longer matches; preview again or enter the usage manually")
         balance=row["quantity"]
         delta=0
         if action=="rename":
@@ -395,7 +404,8 @@ def apply(db, form, actor, item_id):
                     "operation_id":op,"material_name":row["label"],"unit":row["unit"],
                     "quantity":str(Decimal(fields["quantity"])/1000),
                     "actual_cost_pence":"" if fields["actual_cost_pence"] is None else str(fields["actual_cost_pence"]),
-                    "source_note":"Stock usage "+op},actor, late=fields.get("completed_review", False))
+                    "source_note":"Stock usage "+op+(" · allocated from receipt "+fields["allocation_receipt"]
+                        if "allocation_receipt" in fields else "")},actor, late=fields.get("completed_review", False))
             except StaleWorkRecordError as exc:
                 raise ValueError(str(exc)) from exc
         db.execute("UPDATE hq_workshop_stock SET quantity=?,revision=? WHERE id=?",
