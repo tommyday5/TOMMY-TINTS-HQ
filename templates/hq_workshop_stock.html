@@ -9,6 +9,7 @@
 {% macro quantity(label) %}<label>{{ label }}<input name="quantity" type="number" min="0" max="1000000" step="0.001" required></label>{% endmacro %}
 {% macro evidence(label) %}<label>{{ label }}<input name="reference" maxlength="180" required></label>{% endmacro %}
 {% if not item %}
+<section><h2>Shopping list</h2><p>Flag Low / Out on existing workshop materials without posting a purchase or changing stock.</p><a href="/hq/workshop-stock/shopping">Open workshop shopping list</a></section>
 <section><h2>Create material with counted opening stock</h2><form method="post">{{ security('create',0) }}
 <label>Material name<input name="label" required maxlength="100" placeholder="e.g. 2K clearcoat"></label>
 <label>Fixed stock unit<select name="unit" required>{% for unit in units %}<option>{{ unit }}</option>{% endfor %}</select></label>
