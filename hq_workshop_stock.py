@@ -372,6 +372,8 @@ def apply(db, form, actor, item_id):
 
 
 def register(bp):
+    from hq_workshop_restock import register as register_restock
+    register_restock(bp)
     @bp.route("/hq/workshop-stock",methods=["GET","POST"])
     @bp.route("/hq/workshop-stock/<item_id>",methods=["GET","POST"])
     @required
