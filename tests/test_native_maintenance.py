@@ -164,6 +164,12 @@ class NativeMaintenanceTests(unittest.TestCase):
             # A missing list or out-of-window evidence does not prove absence.
             refresh(Mock(json=Mock(return_value={})))
             self.assertEqual({x["id"]: x for x in square.upcoming_booking_evidence()}, original)
+            # Out-of-window row disables coverage, even when all pages return.
+            far = booking("fixture-far", 45)
+            refresh(response([far]))
+            unscoped = {x["id"]: x for x in square.upcoming_booking_evidence()}
+            self.assertEqual(unscoped["fixture-retained"], original["fixture-retained"])
+            self.assertIsNone(unscoped["fixture-far"]["missing_at"])
             self.assertEqual(refresh(response([seen], "next"), response([outside])), (0, 2))
             after = {x["id"]: x for x in square.upcoming_booking_evidence()}
             self.assertEqual(after["fixture-retained"]["status"], "ACCEPTED")
@@ -171,6 +177,7 @@ class NativeMaintenanceTests(unittest.TestCase):
             self.assertEqual(after["fixture-retained"]["start_at"], retained["start_at"])
             self.assertEqual(after["fixture-retained"]["last_seen_at"], now.isoformat())
             self.assertEqual(after["fixture-retained"]["missing_at"], clock.now.return_value.isoformat())
+            self.assertIsNone(after["fixture-far"]["missing_at"])
             self.assertIsNone(after["fixture-seen"]["missing_at"])
             self.assertEqual(after["fixture-seen"]["last_seen_at"], clock.now.return_value.isoformat())
             with patch.dict(os.environ, {"HQ_SQUARE_LOCATION_ID": "fixture-other-location"}):
