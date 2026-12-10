@@ -148,6 +148,16 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 {% include "hq_quote_kits.html" %}
 
 <label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">
+{% if quote_receipt_candidate %}
+<div id="receipt-quote-handoff" data-amount-pence="{{ quote_receipt_candidate.total_pence }}">
+<p>Receipt-based cost estimate: <strong>{{ quote_receipt_candidate.total }}</strong> for {{ quote_receipt_candidate.used }} {{ quote_receipt_candidate.unit }} of {{ quote_receipt_candidate.material }}. Source: recorded receipt {{ quote_receipt_candidate.reference }}. Estimate only, not a replacement price.</p>
+<button type="button" id="useReceiptQuoteEstimate">Use as materials estimate</button>
+<p id="receiptQuoteStatus" role="status"></p>
+</div>
+<script defer src="/static/hq-receipt-quote.js?v={{ hq_build }}"></script>
+{% elif quote_receipt_error %}
+<p id="receipt-quote-handoff" role="status">Receipt estimate is unavailable. Reopen the estimate from Workshop Stock.</p>
+{% endif %}
 <label for="consumables">Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" inputmode="decimal">
 <label for="overhead">Additional overhead allowance (£, optional)</label><input id="overhead" type="number" min="0" step=".01" inputmode="decimal" placeholder="0">
 <label for="quoted">Proposed customer price (£)</label><input id="quoted" type="number" min="0" step=".01" inputmode="decimal" aria-describedby="quickPriceGuide">
@@ -965,8 +975,27 @@ text-decoration:none;font-weight:700}</style></head><body>
 <p id="hq-passkey-status" role="status"></p>
 <p><a href="/login">Sign in with Google</a></p><script defer src="/static/hq-passkeys.js"></script></body></html>""", build_version(), automatic=True)
     version = build_version()
-    html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url())
-    return _with_updates(html, version)
+    handoff_fields = ("quote_stock", "quote_receipt", "quote_used")
+    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in handoff_fields)
+    quote_receipt_candidate = None
+    if has_receipt_handoff:
+        pieces = [request.args.getlist(k) for k in handoff_fields]
+        if all(len(p) == 1 for p in pieces):
+            from hq_workshop_stock import quote_receipt_handoff
+            try:
+                quote_receipt_candidate = quote_receipt_handoff(*(p[0] for p in pieces))
+            except (ValueError, OSError, sqlite3.Error):
+                pass
+    html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url(),
+        quote_receipt_candidate=quote_receipt_candidate,
+        quote_receipt_error=has_receipt_handoff and quote_receipt_candidate is None)
+    updated = _with_updates(html, version)
+    if has_receipt_handoff:
+        response = make_response(updated)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+    return updated
 @app.get("/api/quote/bodywork-reference")
 @required
 def quote_bodywork_reference():
