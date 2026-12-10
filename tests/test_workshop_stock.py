@@ -37,6 +37,17 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertEqual(post(path,"create",0,**opening).status_code,409)
             self.assertIn(path.encode(),client.get("/hq/cost-library").data)
             self.assertEqual(app.test_client().get(url).status_code,302)
+            self.assertIn(b"Unallocated",client.get(path).data)
+            self.assertEqual(client.post(url,data=dict(action="classify",service_group="bodywork",group_revision="0")).status_code,403)
+            self.assertEqual(post(url,"classify",1,service_group="bodywork",group_revision="0").status_code,303)
+            self.assertEqual(post(url,"classify",1,service_group="shared",group_revision="0").status_code,409)
+            self.assertIn(b"Bodywork &amp; paint",client.get(path).data)
+            self.assertIn(b"Service group: Bodywork &amp; paint",client.get(url).data)
+            with connect() as db:
+                row=db.execute("SELECT revision,quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()
+                self.assertEqual(tuple(row),(1,500000))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_events WHERE item_id=?",
+                                            (item,)).fetchone()[0],1)
             purchase=uuid.uuid4().hex
             self.assertEqual(post(url,"purchase",1,purchase,quantity="1000",purchase_cost="20.50",reference="Invoice A line 1").status_code,303)
             self.assertEqual(post(url,"purchase",2,quantity="1000",reference="Invoice A line 1").status_code,409)
