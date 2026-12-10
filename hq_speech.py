@@ -4,9 +4,14 @@ import time
 import requests
 from hq_auth_store import auth_db
 
-INSTRUCTIONS = ('Speak with a natural, refined British English accent. Calm, warm, intelligent and professional. '
- 'Use fluid conversational phrasing, subtle expression and natural pauses. Avoid a robotic cadence, '
- 'exaggerated formality or theatrical delivery. Do not imitate any actor or fictional character.')
+INSTRUCTIONS = (
+    'Read the supplied text verbatim in a warm, well-spoken adult male English voice. '
+    'Use a natural modern southern English accent, like a discreet English butler speaking one-to-one. '
+    'Sound friendly and assured, not grand or theatrical. Keep the tone comfortably low, '
+    'with varied emphasis, a relaxed conversational pace and short pauses between ideas. '
+    'Say Tommy, technical terms, numbers and prices clearly. Avoid a flat cadence, '
+    'announcer delivery, and imitating any actor or fictional character. Do not add words.'
+)
 
 def configured():
     return bool(os.environ.get('OPENAI_API_KEY'))
