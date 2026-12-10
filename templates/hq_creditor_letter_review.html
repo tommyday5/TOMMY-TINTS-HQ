@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Review a creditor letter · Tommy Tints HQ</title><style>
+:root{color-scheme:dark;font-family:system-ui;background:#090b0f;color:#f4f5f7}*{box-sizing:border-box}body{margin:0;padding:16px}main{max-width:680px;margin:auto}section{background:#181c24;border:1px solid #454954;border-radius:14px;padding:16px;margin:16px 0}a{color:#ff858e}p{line-height:1.5;overflow-wrap:anywhere}label{display:block;margin:14px 0}input,textarea,select,button{font:inherit;max-width:100%;padding:12px;border-radius:8px;border:1px solid #737783}input:not([type=checkbox]),textarea,select,button{width:100%}button{background:#ae182a;color:white}textarea{min-height:90px}input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #f9d448;outline-offset:3px}.notice{border-left:4px solid #edc64c;padding:8px 12px;background:#332a1b}
+</style></head><body><main><nav><a href="{{ url_for('.creditor_cases') }}">← Debt desk</a></nav><h1>Review a creditor letter</h1><p class="notice">Transcribe the original letter privately. No upload, AI extraction or external sharing. A confirmed entry appends evidence to an existing case only. It cannot change balances, deadlines, holds, payments or affordability. Keep the original separately.</p>
+{% if message %}<p role="status">{{ message }}</p>{% endif %}
+{% if case and signature %}
+<section><h2>Review proposed match</h2><p><strong>{{ case.creditor }}</strong> · {{ case.reference }} · {{ case.scope.replace('_',' ') }} · revision {{ case.revision }}</p>
+<p>Existing reported balance: {% if case.claimed_balance is none %}Unknown{% else %}£{{ '%.2f'|format(case.claimed_balance/100) }}{% endif %} (unchanged).</p><p>Received {{ evidence.occurred_on }} · {{ evidence.reference }}</p><p>{{ evidence.summary }}</p>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="confirm">
+{% for field in fields %}<input type="hidden" name="{{ field }}" value="{{ data[field] }}">{% endfor %}
+<input type="hidden" name="case_id" value="{{ case.id }}"><input type="hidden" name="revision" value="{{ case.revision }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="signature" value="{{ signature }}">
+<label><input type="checkbox" name="confirm" value="yes" required> I checked the original letter, case identity and evidence text. Save evidence only.</label><button>Confirm and save letter evidence</button></form>
+</section>
+{% endif %}
+<section><h2>{{ 'Edit and preview again' if case else 'Letter details' }}</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview">
+<label>Original creditor (not collection agent if different)<input name="creditor" required maxlength="160" value="{{ data.get('creditor','') }}"></label>
+<label>Original account or case reference<input name="account" required maxlength="120" value="{{ data.get('account','') }}"></label>
+<label>Liability scope<select name="scope">{% for value,label in [('unknown','Unknown — manual review'),('business','Company'),('personal','Personal'),('joint_or_guarantee','Joint or guarantee')] %}<option value="{{ value }}"{% if data.get('scope')==value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Actual date received<input type="date" name="occurred_on" required value="{{ data.get('occurred_on','') }}"></label>
+<label>Original letter identifier or retained document reference<input name="document" maxlength="160" required value="{{ data.get('document','') }}"></label>
+<label>Amount stated in letter (£, blank if unknown)<input name="amount" inputmode="decimal" maxlength="10" value="{{ data.get('amount','') }}"></label>
+<label>What does the amount represent?<select name="amount_kind">{% for value,label in [('not_stated','Not stated'),('arrears','Arrears only'),('full_balance','Reported full balance'),('unclear','Unclear')] %}<option value="{{ value }}"{% if data.get('amount_kind')==value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Hold wording<select name="hold">{% for value,label in [('not_stated','Not stated'),('requested','Requested only'),('reported_confirmed','Reported confirmed in letter'),('unclear','Unclear')] %}<option value="{{ value }}"{% if data.get('hold')==value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>External deadline stated in letter (optional)<input type="date" name="external_date" value="{{ data.get('external_date','') }}"></label>
+<label>My proposed internal review date (optional)<input type="date" name="review_date" value="{{ data.get('review_date','') }}"></label>
+<label>Short factual summary and requested action<textarea name="summary" maxlength="350" required>{{ data.get('summary','') }}</textarea></label><button>Preview existing case match</button></form></section></main></body></html>
