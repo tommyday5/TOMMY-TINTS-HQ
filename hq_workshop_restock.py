@@ -13,9 +13,11 @@ from urllib.parse import urlencode
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
+from hq_workshop_groups import LABELS, schema as groups_schema
 
 
 def schema(db):
+    groups_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_restock (
         item_id TEXT PRIMARY KEY REFERENCES hq_workshop_stock(id),
         signal TEXT NOT NULL CHECK(signal IN ('low','out')),
@@ -29,12 +31,14 @@ def schema(db):
 
 
 def rows(db):
-    return [dict(r) for r in db.execute("""SELECT s.id,s.label,s.unit,s.archived,
+    return [dict(r, group_label=LABELS[r["service_group"]]) for r in db.execute("""SELECT s.id,s.label,s.unit,s.archived,
+        COALESCE(g.service_group,'unallocated') AS service_group,
         s.quantity AS stock_quantity,r.signal,r.priority,r.pack_size,r.packs,
         r.checked,r.active,r.revision,r.updated_at
         FROM hq_workshop_stock s LEFT JOIN hq_workshop_restock r ON r.item_id=s.id
+        LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
         WHERE s.archived=0 OR r.active=1
-        ORDER BY s.archived,s.label_key""")]
+        ORDER BY s.archived,service_group,s.label_key""")]
 
 
 def flag_matches(all_rows, query):
