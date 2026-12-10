@@ -1,8 +1,27 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Workshop shopping list | Tommy Tints HQ</title><style>
-:root{color-scheme:dark;background:#090a0f;color:#fafafa;font-family:system-ui,sans-serif}body{margin:0;padding:16px}main{max-width:760px;margin:auto}a{color:#ff929b}section,article{border:1px solid #555;border-radius:12px;padding:14px;margin:12px 0}label{display:block;margin:8px 0}button,input,select{font:inherit;min-height:44px;padding:8px;box-sizing:border-box;max-width:100%;border-radius:8px}input,select{width:100%;display:block;background:#15171e;color:white;border:1px solid #888}button{background:#96202d;color:white;border:1px solid #ff929b;cursor:pointer;margin:4px 4px 4px 0}p{line-height:1.5;overflow-wrap:anywhere}.warning{color:#f3d576}.print-only{display:none}@media print{:root{color-scheme:light;background:white;color:black}.screen-only{display:none!important}.print-only{display:block}section{border:0;padding:0}li{margin:8px 0;overflow-wrap:anywhere}}
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{ 'Flag stock' if flag_view else 'Workshop shopping list' }} | Tommy Tints HQ</title><style>
+:root{color-scheme:dark;background:#090a0f;color:#fafafa;font-family:system-ui,sans-serif}body{margin:0;padding:16px}main{max-width:760px;margin:auto}a{color:#ff929b}section,article{border:1px solid #555;border-radius:12px;padding:14px;margin:12px 0}label{display:block;margin:8px 0}button,input,select{font:inherit;min-height:44px;padding:8px;box-sizing:border-box;max-width:100%;border-radius:8px}input,select{width:100%;display:block;background:#15171e;color:white;border:1px solid #888}button{background:#96202d;color:white;border:1px solid #ff929b;cursor:pointer;margin:4px 4px 4px 0}article:focus{outline:3px solid #ff929b;outline-offset:2px}textarea{width:100%;box-sizing:border-box}p{line-height:1.5;overflow-wrap:anywhere}.warning{color:#f3d576}.print-only{display:none}@media print{:root{color-scheme:light;background:white;color:black}.screen-only{display:none!important}.print-only{display:block}section{border:0;padding:0}li{margin:8px 0;overflow-wrap:anywhere}}
 </style></head><body><main>
 <nav class="screen-only"><a href="/hq/workshop-stock">Workshop material stock</a> · <a href="/hq/cost-library">Cost Library</a></nav>
+{% if flag_view %}
+<h1>Flag stock</h1>
+<p><a href="/hq/workshop-stock/shopping">Back to grouped shopping list</a></p>
+<p>Search an existing material by its saved code or name. Low / Out adds a shopping intention only; no order or stock movement.</p>
+{% if error %}<p role="alert" class="warning">{{ error }}</p>{% endif %}
+<form method="get" action="/hq/workshop-stock/shopping"><input type="hidden" name="view" value="flag"><label>Material code or name<input type="search" name="q" maxlength="100" value="{{ query }}" placeholder="Search saved materials"></label><button type="submit">Search</button></form>
+{% if query %}<p>{{ matches|length }} matching saved materials</p>
+{% for row in matches %}
+<article id="flag-{{ row.id }}" tabindex="-1"{% if saved==row.id and row.active %} data-saved="yes"{% endif %}><h2>{{ row.label }}</h2>
+{% if saved==row.id and row.active %}<p role="status">Saved — {{ row.signal|upper }} on your shopping list.</p>{% endif %}
+{% if row.active %}<p>Already on shopping list: {{ row.signal|upper }}. <a href="/hq/workshop-stock/shopping">Review plan</a></p>
+{% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="item_id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision or 0 }}"><button name="action" value="low">Low</button><button name="action" value="out">Out</button></form>{% endif %}
+</article>
+{% else %}<p>No matching saved material. Nothing has been created.</p>{% endfor %}
+{% else %}<p>Enter a saved code or name to find a material.</p>{% endif %}
+<script>const savedRow=document.querySelector('[data-saved="yes"]');if(savedRow){savedRow.focus();}</script>
+{% else %}
 <h1>Workshop shopping list</h1>
+<p><strong>Shopping list, not ordered</strong></p>
+<p class="screen-only"><a href="/hq/workshop-stock/shopping?view=flag">Flag stock — search saved materials</a></p>
 <p>Manual Low / Out signals for saved materials. No order, expenditure, stock movement or price change is recorded here. A shopping tick is not a purchase.</p>
 {% if error %}<p role="alert" class="warning screen-only">{{ error }}</p>{% endif %}
 {% macro fields(row) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="item_id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision or 0 }}">{% endmacro %}
@@ -22,6 +41,18 @@
 {% endif %}<form method="post">{{ fields(row) }}<button name="action" value="remove">Remove from list</button></form></article>
 {% else %}<p>No entries.</p>{% endfor %}</div></section>{% endfor %}
 <p class="screen-only">Use your browser’s Print or Share → Print action for a simple shopping checklist. Prices and VAT are not yet connected; checkout cost unavailable. Record actual received purchases separately in Workshop material stock.</p>
-<section class="screen-only"><h2>Flag existing stock</h2><p>Exact saved names are retained; no Octoral codes or package sizes are inferred.</p>
-{% for row in rows if not row.active and not row.archived %}<article><h3>{{ row.label }}</h3><p>Last recorded stock: {{ '%.3f'|format(row.stock_quantity/1000) }} {{ row.unit }}</p><form method="post">{{ fields(row) }}<button name="action" value="low">Low</button><button name="action" value="out">Out</button></form></article>{% else %}<p>No additional saved active materials.</p>{% endfor %}</section>
+<div class="screen-only"><button type="button" id="copy-list">Copy shopping list</button><p role="status" id="copy-status"></p><textarea id="copy-fallback" rows="8" readonly hidden aria-label="Shopping list text"></textarea></div>
+<script>
+document.getElementById('copy-list').addEventListener('click',async()=>{
+ const lines=['Shopping list, not ordered'];
+ document.querySelectorAll('main > section').forEach(section=>{
+  lines.push('',section.querySelector('h2').textContent);
+  section.querySelectorAll('ul.print-only li').forEach(li=>lines.push(li.textContent.trim()));
+ });
+ const value=lines.join('\n'), status=document.getElementById('copy-status'), fallback=document.getElementById('copy-fallback');
+ try{await navigator.clipboard.writeText(value);status.textContent='Copied shopping list.';fallback.hidden=true;}
+ catch{fallback.value=value;fallback.hidden=false;fallback.focus();fallback.select();status.textContent='Copy the selected text manually.';}
+});
+</script>
+{% endif %}
 </main></body></html>
