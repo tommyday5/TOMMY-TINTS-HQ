@@ -7,6 +7,7 @@ from unittest.mock import patch
 from flask import Blueprint, Flask
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from hq_workshop_restock import apply, rows, schema, register, flag_matches, flag_url
+from hq_workshop_groups import assign
 
 ITEM = "a" * 32
 OTHER = "b" * 32
@@ -74,6 +75,25 @@ class RestockTest(unittest.TestCase):
         self.assertIn("2 × 500.000 ml",html)
         self.assertIn("checkout cost unavailable",html)
         self.assertIn("A shopping tick is not a purchase",html)
+
+    def test_service_group_is_optional_metadata_in_stock_and_shopping(self):
+        self.assertEqual({r["group_label"] for r in rows(self.db)}, {"Unallocated"})
+        before = self.db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall()
+        assign(self.db, ITEM, "tinting", "0")
+        assign(self.db, OTHER, "shared", "0")
+        with self.assertRaisesRegex(ValueError, "has changed"):
+            assign(self.db, ITEM, "bodywork", "0")
+        with self.assertRaisesRegex(ValueError, "Choose a workshop service group"):
+            assign(self.db, ITEM, "guessed", "1")
+        self.act("low",0)
+        self.assertEqual(flag_matches(rows(self.db), "B-code A")[0]["group_label"], "Window tinting")
+        self.assertEqual(flag_matches(rows(self.db), "B-code B")[0]["group_label"], "Shared workshop")
+        env = Environment(loader=FileSystemLoader("templates"),autoescape=select_autoescape())
+        html = env.get_template("hq_workshop_restock.html").render(rows=rows(self.db),csrf="synthetic",error=None)
+        self.assertIn("Synthetic B-code A — Window tinting — LOW", html)
+        self.assertEqual(before, self.db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall())
+        assign(self.db, ITEM, "unallocated", "1")
+        self.assertEqual(flag_matches(rows(self.db), "B-code A")[0]["group_label"], "Unallocated")
 
     def test_search_86_saved_labels_no_match_and_archived(self):
         self.db.execute("DELETE FROM hq_workshop_stock")
