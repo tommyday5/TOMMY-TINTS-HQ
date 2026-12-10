@@ -10,7 +10,7 @@
 <form method="get" action="/hq/workshop-stock/shopping"><input type="hidden" name="view" value="flag"><label>Material code or name<input type="search" name="q" maxlength="100" value="{{ query }}" placeholder="Search saved materials"></label><button type="submit">Search</button></form>
 {% if query %}<p>{{ matches|length }} matching saved materials</p>
 {% for row in matches %}
-<article id="flag-{{ row.id }}" tabindex="-1"{% if saved==row.id and row.active %} data-saved="yes"{% endif %}><h2>{{ row.label }}</h2>
+<article id="flag-{{ row.id }}" tabindex="-1"{% if saved==row.id and row.active %} data-saved="yes"{% endif %}><h2>{{ row.label }}</h2><p>Service group: {{ row.group_label }}</p>
 {% if saved==row.id and row.active %}<p role="status">Saved — {{ row.signal|upper }} on your shopping list.</p>{% endif %}
 {% if row.active %}<p>Already on shopping list: {{ row.signal|upper }}. <a href="/hq/workshop-stock/shopping">Review plan</a></p>
 {% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="item_id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision or 0 }}"><button name="action" value="low">Low</button><button name="action" value="out">Out</button></form>{% endif %}
@@ -28,9 +28,9 @@
 {% macro pack(row) %}{% if row.pack_size is not none and row.packs is not none %}{{ row.packs }} × {{ '%.3f'|format(row.pack_size/1000) }} {{ row.unit }}{% else %}Pack and quantity not yet chosen{% endif %}{% endmacro %}
 {% for priority, heading in [('needed','Needed for booked work'),('wait','Can wait'),('review','Priority not yet reviewed')] %}
 <section><h2>{{ heading }}</h2>
-<ul class="print-only">{% for row in rows if row.active and row.priority==priority %}<li>{{ '[x]' if row.checked else '[ ]' }} {{ row.label }} — {{ row.signal|upper }} — {{ pack(row) }}{% if row.archived %} — archived, do not purchase{% endif %}</li>{% else %}<li>No entries</li>{% endfor %}</ul>
+<ul class="print-only">{% for row in rows if row.active and row.priority==priority %}<li>{{ '[x]' if row.checked else '[ ]' }} {{ row.label }} — {{ row.group_label }} — {{ row.signal|upper }} — {{ pack(row) }}{% if row.archived %} — archived, do not purchase{% endif %}</li>{% else %}<li>No entries</li>{% endfor %}</ul>
 <div class="screen-only">{% for row in rows if row.active and row.priority==priority %}
-<article><h3>{{ row.label }} · {{ row.signal|upper }}</h3><p>{{ pack(row) }} · {{ 'Checked while shopping' if row.checked else 'Not checked' }}</p>
+<article><h3>{{ row.label }} · {{ row.signal|upper }}</h3><p>{{ row.group_label }} · {{ pack(row) }} · {{ 'Checked while shopping' if row.checked else 'Not checked' }}</p>
 {% if row.archived %}<p class="warning">Archived material — remove from shopping list before continuing.</p>{% else %}
 <form method="post">{{ fields(row) }}<label>Signal<select name="signal"><option value="low"{% if row.signal=='low' %} selected{% endif %}>Low</option><option value="out"{% if row.signal=='out' %} selected{% endif %}>Out</option></select></label>
 <label>Priority<select name="priority">{% for key,label in [('review','Not yet reviewed'),('needed','Needed for booked work'),('wait','Can wait')] %}<option value="{{ key }}"{% if row.priority==key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>

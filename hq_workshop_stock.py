@@ -11,6 +11,7 @@ from decimal import Decimal
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
+from hq_workshop_groups import GROUPS, assign as assign_group, schema as groups_schema
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_work_materials import _tables as material_tables, post_stock_usage, reverse_stock_usage
 
@@ -26,6 +27,7 @@ def tables(db):
         id TEXT PRIMARY KEY, label TEXT NOT NULL, label_key TEXT NOT NULL UNIQUE,
         unit TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>=0),
         revision INTEGER NOT NULL, archived INTEGER NOT NULL CHECK(archived IN(0,1)))""")
+    groups_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock_events (
         operation TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES hq_workshop_stock(id),
         revision INTEGER NOT NULL, action TEXT NOT NULL, delta INTEGER NOT NULL,
@@ -408,7 +410,12 @@ def register(bp):
                         abort(403)
                     db.execute("BEGIN IMMEDIATE")
                     try:
-                        saved=apply(db,request.form,actor,item_id)
+                        if request.form.get("action") == "classify":
+                            assign_group(db, item_id, request.form.get("service_group"),
+                                         request.form.get("group_revision"))
+                            saved=item_id
+                        else:
+                            saved=apply(db,request.form,actor,item_id)
                     except ValueError as exc:
                         db.rollback()
                         error,status=str(exc),409
@@ -423,9 +430,14 @@ def register(bp):
                 debit_options=[]
                 purchase_evidence={}
                 if item_id is None:
-                    items=[dict(r) for r in db.execute("SELECT * FROM hq_workshop_stock ORDER BY archived,label_key")]
+                    items=[dict(r) for r in db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group
+                        FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
+                        ORDER BY s.archived,s.label_key""")]
                 else:
-                    item=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
+                    item=db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group,
+                        COALESCE(g.revision,0) AS group_revision
+                        FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
+                        WHERE s.id=?""",(item_id,)).fetchone()
                     if not item:
                         abort(404)
                     events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
@@ -462,7 +474,7 @@ def register(bp):
                         WHERE w.kind='job' AND COALESCE(a.is_archived,0)=0
                         ORDER BY w.created_at DESC LIMIT 200""")]
                 return render_template("hq_workshop_stock.html",item=item,items=items,
-                    events=events,jobs=jobs,latest=latest,units=UNITS,csrf=csrf,error=error,
+                    events=events,jobs=jobs,latest=latest,units=UNITS,groups=GROUPS,csrf=csrf,error=error,
                     debit_options=debit_options,purchase_evidence=purchase_evidence,
                     operation=lambda:secrets.token_hex(16)),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except LookupError:
