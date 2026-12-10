@@ -374,7 +374,9 @@ def owner_index():
             import hq_square_bookings as square
             try:
                 if square.configured():
-                    square_rows = square.upcoming_booking_evidence()
+                    square_rows = square.review_booking_occurrences(
+                        square.upcoming_booking_evidence(),
+                        location=os.environ.get("HQ_SQUARE_LOCATION_ID"))["bookings"]
             except (OSError, sqlite3.Error, ValueError):
                 # A source snapshot failure must not hide the native ledger.
                 square_rows = None
