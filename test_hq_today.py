@@ -177,3 +177,34 @@ class TodayTests(unittest.TestCase):
         self.assertIn("data-board-end", fragment)
         self.assertIn("/static/hq-today-refresh.js", html)
         self.assertIn(b"1 due or overdue", self.client.get("/hq/today").data)
+
+    def test_owner_home_reminders_open_the_private_today_board(self):
+        from app import app as hq_app
+        from hq_auth import issue_session
+        from hq_auth_store import auth_db
+
+        client = hq_app.test_client()
+        self.assertNotIn(b'dashboard-reminders', client.get("/").data)
+        self.assertEqual(client.get("/hq/today").status_code, 302)
+
+        with client.session_transaction() as state, auth_db() as db:
+            state.update(hq_sid=issue_session(db, "owner"), csrf="synthetic-token",
+                         google_sub="owner")
+
+        home = client.get("/")
+        self.assertEqual(home.status_code, 200)
+        html = home.get_data(as_text=True)
+        intro = html.split('<div class="dashboard-intro">', 1)[1].split('<div class="grid metric-grid">', 1)[0]
+        description, actions = intro.split('<div class="dashboard-intro-actions">', 1)
+        self.assertIn('href="/hq/integrations">Integration health</a>', description)
+        self.assertNotIn('href="/hq/today"', description)
+        self.assertEqual(intro.count('href="/hq/today"'), 1)
+        self.assertIn('<span aria-hidden="true">✓</span> Reminders</a>', actions)
+        self.assertIn('data-go="calculator">＋ New Quote</button>', actions)
+
+        destination = re.search(r'class="dashboard-reminders" href="([^"]+)"', actions)[1]
+        board = client.get(destination)
+        self.assertEqual(board.status_code, 200)
+        self.assertIn(b"<h1>Today</h1>", board.data)
+        self.assertIn(b'name="entry_id"', board.data)
+        self.assertEqual(board.headers["Cache-Control"], "no-store")
