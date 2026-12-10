@@ -82,8 +82,9 @@ def reconcile(payload, native, native_count):
         name = _cell(item, 1)
         if not name:
             continue
-        ref = " / ".join(x for x in (_cell(item, 4), _cell(item, 5), _cell(item, 6)) if x)
-        cases.append(dict(row=offset + 8, key=_cell(item, 0), name=name, reference=ref,
+        refs = tuple(x for x in (_cell(item, 4), _cell(item, 5), _cell(item, 6)) if x)
+        ref = " / ".join(refs)
+        cases.append(dict(row=offset + 8, key=_cell(item, 0), name=name, reference=ref, references=refs,
                           stage=_cell(item, 9), received=_cell(item, 10), deadline=_cell(item, 11),
                           claimed=_cell(item, 14), judgment=_cell(item, 15)))
     def possible(a, b):
@@ -92,7 +93,8 @@ def reconcile(payload, native, native_count):
         peers = [x["row"] for x in rows if x is not row and
                  (_name(row["name"]) == _name(x["name"]) or possible(row, x))]
         row["peers"] = peers
-        row["support"] = [x["key"] or str(x["row"]) for x in cases if possible(row, x)]
+        row["support"] = [x["key"] or str(x["row"]) for x in cases if possible(row, x)
+                          or any(_same_reference(row["reference"], ref) for ref in x["references"])]
         ref = _name(row["reference"])
         scope = {"business": "business", "personal": "personal"}.get(_name(row["scope"]))
         exact = [n for n in native if scope is not None and n["scope"] == scope
@@ -111,6 +113,25 @@ def reconcile(payload, native, native_count):
             row["review"] = "Confirm reference or liability"
         else:
             row["review"] = "No match in HQ records shown"
+    # Casework may contain agents, service notices and multiple references; it
+    # does not carry a verified original-creditor/liability identity here.
+    # Show candidates in both stores, not an inferred match or new debt.
+    for case in cases:
+        def reference_hint(value):
+            return any(_same_reference(ref, value) for ref in case["references"])
+        def hint(name, reference):
+            return ("Reference overlap" if reference_hint(reference) else
+                    "Name only — check separate accounts" if _name(name) == _name(case["name"]) else "")
+        case["native_candidates"] = [
+            dict(record=n, reason=reason) for n in native
+            if (reason := hint(n["creditor"], n["reference"]))]
+        case["commitment_candidates"] = [
+            dict(row=r["row"], name=r["name"], reference=r["reference"],
+                 scope=r["scope"], reason=reason) for r in rows
+            if (reason := hint(r["name"], r["reference"]))]
+        case["review"] = ("Review possible overlap — not a verified identity"
+                          if case["native_candidates"] or case["commitment_candidates"] else
+                          "No candidate in records shown — review source")
     return rows, cases
 
 
