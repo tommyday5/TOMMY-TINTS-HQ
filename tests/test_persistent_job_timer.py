@@ -1358,6 +1358,75 @@ class PersistentTimerTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_timer_push_consent_events").fetchone()[0],0)
         self.assertIsNone(snapshot(self.job))
 
+    def test_today_reviewed_send_requires_owner_csrf_opt_in_and_deployment_gate(self):
+        import base64
+        from contextlib import closing
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key, SECP256R1
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        import hq_timer_push as push
+        from hq_today_push import set_consent
+        from hq_today import _connect
+
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        key = b64(generate_private_key(SECP256R1()).public_key().public_bytes(
+            Encoding.X962, PublicFormat.UncompressedPoint))
+        c = app.test_client()
+        url = "/hq/timer/alerts/push/"
+        self.assertEqual(c.post(url, data={"action":"today_send_reviewed"}).status_code, 302)
+        with c.session_transaction() as s, auth_db() as db:
+            s["hq_sid"] = issue_session(db, "owner")
+            s["google_sub"] = "owner"
+            s["csrf"] = "test"
+        calls = []
+        def fake(subscription, payload):
+            calls.append(payload)
+            return True
+        local = datetime(2026,12,10,17,30,tzinfo=timezone.utc).astimezone(ZoneInfo("Europe/London"))
+        with patch.dict(os.environ, HQ_TIMER_PUSH_PUBLIC_KEY=key, HQ_TODAY_PUSH_MANUAL_ENABLED=""), \
+                patch("hq_today_webpush.make_transport", return_value=fake) as factory, \
+                patch("hq_today_delivery._local", return_value=local):
+            device = push.enroll("owner", endpoint="https://web.push.apple.com/synthetic-manual",
+                p256dh=key, auth_key=b64(b"x"*16), application_key=key,
+                consent="yes", operation_id=uuid.uuid4().hex)
+            data = {"action":"today_send_reviewed","device_id":device,
+                    "revision":"0","consent_revision":"1","choice":"send_reviewed"}
+            self.assertNotIn(b"Request today", c.get(url).data)
+            self.assertEqual(c.post(url,data={**data,"csrf":"test"}).status_code,503)
+            factory.assert_not_called()
+            with patch.dict(os.environ, HQ_TODAY_PUSH_MANUAL_ENABLED="1"):
+                self.assertNotIn(b"Request today", c.get(url).data)
+                self.assertEqual(c.post(url,data=data).status_code,403)
+                self.assertEqual(c.post(url,data={**data,"csrf":"test","choice":"enable"}).status_code,400)
+                self.assertIn(b"No notification sent", c.post(url,data={**data,"csrf":"test"}).data)
+                self.assertEqual(calls, [])
+                set_consent("owner",device,0,0,True)
+                self.assertIn(b"Request today", c.get(url).data)
+                self.assertEqual(calls, [])
+                with closing(_connect()) as db, db:
+                    db.execute("""INSERT INTO owner_checklist
+                        (id,title,due,urgent,state,created,completed)
+                        VALUES ('synthetic-manual','Synthetic task','2026-12-10',0,'open','2026-12-10',NULL)""")
+                with c.session_transaction() as s:
+                    s["google_sub"]="other"
+                self.assertEqual(c.post(url,data={**data,"csrf":"test"}).status_code,403)
+                with c.session_transaction() as s:
+                    s["google_sub"]="owner"
+                self.assertIn(b"No notification sent", c.post(url,data={**data,"csrf":"test","consent_revision":"0"}).data)
+                self.assertEqual(calls, [])
+                result = c.post(url,data={**data,"csrf":"test"})
+                self.assertEqual(result.status_code,200)
+                self.assertEqual(result.headers["Cache-Control"],"no-store")
+                self.assertIn(b"does not confirm",result.data)
+                self.assertNotIn(b"Synthetic task",result.data)
+                self.assertEqual(calls,[{"kind":"today"}])
+                self.assertIn(b"No notification sent",c.post(url,data={**data,"csrf":"test"}).data)
+                set_consent("owner",device,0,1,False)
+                self.assertNotIn(b"Request today", c.get(url).data)
+                self.assertEqual(calls,[{"kind":"today"}])
+
     def test_timer_search_combines_customer_vehicle_scope_and_literal_identity(self):
         from hq_core_records import search_work_records
         other = create_test_job()
