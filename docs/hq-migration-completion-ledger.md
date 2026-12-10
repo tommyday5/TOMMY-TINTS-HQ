@@ -4408,3 +4408,10 @@ Independent approved stock slice: owner-only Workshop material stock > Shopping 
 
 ### 10 December — #591 exact release; searchable stock flag view
 #591 main `14e5d8c38ab85eebb7d2522ea8178b5c051abcdd` exact push [CI 48627009646](https://github.com/tommyday5/TOMMY-TINTS-HQ/actions/runs/48627009646) completed successfully; Railway deployment `0dd18a8d-13e1-4b29-b9e5-25e9192c23fd` SUCCESS (updated 19:21:07 UTC). No open PR at initial check. Grouped shopping checklist is released, owner/physical iPhone acceptance pending. Next slice separates Flag stock from grouped list, searches saved labels (including codes already in labels), excludes archived, preserves query and focuses confirmed saved row, no match creates nothing. Existing revision/idempotency gates and pack choice preserved. Copy/print explicitly unordered and missing pack values retained. Tests use fictional 86-label catalogue and isolated POST/redirect fixtures. No separate SKU mapping, supplier price, VAT, delivery, purchase or bank change. Hosted CI and physical device acceptance separate; all existing priorities retained.
+
+
+### 10 December 2026 — workshop receipt combined acceptance
+
+- #600 exact main `f45a373272607bffcd8f1af6cc2d7b460a28af78`, Railway `95731abe-496e-4630-82d4-9a908cb332f6` SUCCESS. Private quote receipt handoff is a single editable estimate only.
+- #601 exact PR CI 48646794713 passed; merged main `eaeb49c7d1b4c173de1d4d19f46aab5b521ab55c`, Railway `aa814493-65f7-49d1-a18e-dfd34b5e0a59` SUCCESS at 21:58:39 UTC, exact push CI 48657251345 passed. Synthetic combined receipt preview and actual job usage regression only; no new production workflow or physical iPhone acceptance.
+- Proposed catalogue-only Add material in this branch: one canonical material label, service group, optional pack quantity; unknown physical stock until explicit unreversed count. Receipt and actual usage remain separate. Do not treat the new branch as released before exact CI, review of other quantity consumers, and Railway verification. No financial or historical migration, or backup cutover.
