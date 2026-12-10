@@ -15,6 +15,61 @@ from hq_work_materials import material_ledger_snapshot, correct_work_material_co
 
 
 class WorkshopStockTests(unittest.TestCase):
+    def test_receipt_unit_cost_preview_is_exact_owner_only_and_read_only(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client = app.test_client()
+            path = "/hq/workshop-stock"
+            self.assertEqual(client.get(path).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"), csrf="test-csrf",google_sub="test-owner")
+            def post(url, action, revision, op, **extra):
+                return client.post(url,data=dict(csrf="test-csrf",confirm="yes",
+                    action=action,revision=str(revision),operation=op,**extra))
+            def material(name, unit, received, cost):
+                item, receipt = uuid.uuid4().hex, uuid.uuid4().hex
+                self.assertEqual(post(path,"create",0,item,label=name,unit=unit,quantity="0",
+                                      reference="Initial count").status_code,303)
+                url = path + "/" + item
+                self.assertEqual(post(url,"purchase",1,receipt,quantity=received,purchase_cost=cost,
+                                      reference="Synthetic receipt").status_code,303)
+                return url, receipt
+            discs, pack = material("Synthetic P80 discs","each","50","25")
+            other, other_pack = material("Synthetic P120 discs","each","50","40")
+            fluid, can = material("Synthetic thinner","ml","1.5","0.01")
+            free, free_pack = material("Synthetic free pack","each","25","0")
+            unknown, unknown_pack = material("Synthetic unknown pack","each","50","")
+            def rows():
+                with connect() as db:
+                    return (db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall(),
+                            db.execute("SELECT * FROM hq_workshop_stock_events ORDER BY operation").fetchall())
+            baseline = rows()
+            def preview(url, receipt, used):
+                response = client.get(url,query_string=dict(preview_receipt=receipt,preview_usage=used))
+                self.assertEqual(response.status_code,200)
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                return response.get_data(as_text=True)
+            self.assertIn("Estimated cost used: £7.50",preview(discs,pack,"15"))
+            self.assertIn("Estimated cost used: £0.00",preview(discs,pack,"0"))
+            self.assertIn("Estimated cost used: £0.00",preview(free,free_pack,"15"))
+            self.assertIn("Estimated cost used: £0.01",preview(fluid,can,"0.75")) # exactly half a penny
+            self.assertIn("Estimated cost used: £0.01",preview(fluid,can,"0.750"))
+            self.assertIn("Enter a whole number",preview(discs,pack,"15.5"))
+            self.assertIn("exceeds the selected receipt",preview(discs,pack,"51"))
+            self.assertIn("Enter a valid exact",preview(discs,pack,""))
+            self.assertNotIn("Estimated cost used:",preview(unknown,unknown_pack,"15"))
+            self.assertNotIn("Estimated cost used:",preview(discs,other_pack,"15"))
+            duplicate = client.get(discs,query_string=[("preview_receipt",pack),("preview_receipt",other_pack),
+                                                        ("preview_usage","15")]).get_data(as_text=True)
+            self.assertIn("Choose one receipt",duplicate)
+            self.assertNotIn("Estimated cost used:",duplicate)
+            self.assertEqual(app.test_client().get(discs,query_string=dict(preview_receipt=pack,preview_usage="15")).status_code,302)
+            self.assertEqual(rows(),baseline)
+            self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
+            self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
+
     def test_stock_lifecycle(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
             "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
