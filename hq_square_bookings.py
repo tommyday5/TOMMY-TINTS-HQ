@@ -191,3 +191,72 @@ def upcoming_booking_evidence():
             record["service_lines"] = json.loads(encoded) if encoded is not None else None
             result.append(record)
         return result
+
+
+def review_booking_occurrences(bookings, calendar_mirrors=(), *, location):
+    """Pure read-only identity review of already verified, scoped source evidence.
+
+    Calendar adapters must independently verify the Square origin metadata;
+    calendar titles, free text, prices and event IDs are not Square identities.
+    The current owner view supplies no calendar feed. Never use this review
+    to remove availability conflicts, create visits, or infer receipts.
+    """
+    def identity(source, *, mirror=False):
+        ref = source.get("square_booking_id" if mirror else "id")
+        version = source.get("square_version" if mirror else "version")
+        scope = source.get("square_location" if mirror else "location", None)
+        if not mirror and scope is None:
+            scope = location  # the booking snapshot query is location-scoped
+        if (scope != location or not isinstance(location, str) or not location
+                or not isinstance(ref, str) or not 1 <= len(ref) <= 192
+                or not ref.isascii() or not ref.isprintable()
+                or any(ch.isspace() for ch in ref)
+                or type(version) is not int or version < 0):
+            raise ValueError("Unverified booking identity")
+        occurrence = timestamp(source.get("occurrence_start" if mirror else "start_at"))
+        return (scope, ref, version, occurrence.astimezone(timezone.utc))
+
+    rows = []
+    known = {}
+    for booking in bookings:
+        key = identity(booking)
+        if key in known:
+            raise ValueError("Duplicate Square occurrence evidence")
+        row = dict(booking, mirror_count=0,
+                   schedule_label=("Scheduled — Square accepted"
+                                   if booking.get("status") == "ACCEPTED"
+                                   else "Not established as scheduled"),
+                   completion_label="Not established",
+                   payment_label="Not established")
+        known[key] = row
+        rows.append(row)
+    unmatched = set()
+    unresolved = 0
+    seen_events = {}
+    for mirror in calendar_mirrors:
+        try:
+            if not isinstance(mirror, dict):
+                raise ValueError("Invalid calendar evidence")
+            if mirror.get("status") == "cancelled" or mirror.get("transparency") == "transparent":
+                continue
+            key = identity(mirror, mirror=True)
+            calendar, event = mirror.get("calendar_id"), mirror.get("event_id")
+            if not all(isinstance(v, str) and v for v in (calendar, event)):
+                raise ValueError("Missing calendar identity")
+        except (AttributeError, TypeError, ValueError):
+            unresolved += 1
+            continue
+        # A repeated event on one calendar is one observation. A contradictory
+        # event identity is not safe to reconcile or use for availability.
+        event_key = (calendar, event)
+        if event_key in seen_events:
+            if seen_events[event_key] != key:
+                raise ValueError("Conflicting calendar occurrence evidence")
+            continue
+        seen_events[event_key] = key
+        if key in known:
+            known[key]["mirror_count"] += 1
+        else:
+            unmatched.add(key)
+    return {"bookings": rows, "unmatched_occurrences": len(unmatched),
+            "unresolved_mirrors": unresolved}

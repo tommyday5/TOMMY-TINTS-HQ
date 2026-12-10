@@ -67,6 +67,13 @@ class NativeMaintenanceTests(unittest.TestCase):
         ref = save_visit(self.details(visit_day="2099-07-10", visit_time="09:00",
                                       planned_price="80.00", portal_visible="1"))
         before = visit_snapshot(ref)
+        from hq_receivables import save as save_invoice
+        invoice_id = uuid.uuid4().hex
+        save_invoice(dict(id=invoice_id, operation_id=uuid.uuid4().hex,
+                          customer_id=self.customer_a, work_id=None, revision=0,
+                          invoice_ref="FIXTURE-UNRELATED", issue_date="2099-07-10",
+                          due_date="2099-07-10", amount_pence=12345,
+                          status="issued", archived=False))
         booking = dict(id="synthetic-square-one", version=3, status="ACCEPTED",
                        location_id="synthetic-location", start_at="2099-07-10T09:00:00Z",
                        appointment_segments=[
@@ -85,6 +92,10 @@ class NativeMaintenanceTests(unittest.TestCase):
                 self.assertEqual(page.status_code, 200)
                 self.assertEqual(page.data.count(b"synthetic-square-one"), 1)
                 self.assertIn(b"2 scheduled service segment(s)", page.data)
+                self.assertIn("Scheduled — Square accepted".encode(), page.data)
+                self.assertIn(b"Completion: Not established", page.data)
+                self.assertIn(b"Payment: Not established", page.data)
+                self.assertNotIn(b"FIXTURE-UNRELATED", page.data)
                 self.assertIn(b"40 scheduled minutes", page.data)
                 self.assertIn(b"20 scheduled minutes", page.data)
                 self.assertIn(b"Native visit not matched here. Completion and payment not established.", page.data)
@@ -101,9 +112,53 @@ class NativeMaintenanceTests(unittest.TestCase):
                 self.assertIn(b"Square source evidence unavailable", page.data)
                 self.assertIn(ref.encode(), page.data)
         self.assertEqual(visit_snapshot(ref), before)
+        with connect() as db:
+            invoice = db.execute("SELECT work_id,amount_pence,status FROM hq_receivables WHERE id=?", (invoice_id,)).fetchone()
+            self.assertEqual(tuple(invoice), (None, 12345, "issued"))
         self.assertEqual(len(visit_index()), 1)
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
+
+    def test_occurrence_review_deduplicates_verified_calendar_mirrors_only(self):
+        from hq_square_bookings import review_booking_occurrences
+        booking = dict(id="fixture-booking", version=7, status="ACCEPTED",
+                       start_at="2099-07-10T09:00:00Z",
+                       service_lines=[dict(service_variation_id="wash", version=1,
+                                           scheduled_minutes=40),
+                                      dict(service_variation_id="interior", version=2,
+                                           scheduled_minutes=20)])
+        mirror = dict(square_booking_id="fixture-booking", square_version=7,
+                      square_location="fixture-location",
+                      occurrence_start="2099-07-10T10:00:00+01:00")
+        copies = [dict(mirror, calendar_id=cal, event_id=event)
+                  for cal, event in (("a", "one"), ("a", "two"), ("b", "one"))]
+        later = dict(mirror, calendar_id="b", event_id="later",
+                     occurrence_start="2099-07-24T10:00:00+01:00")
+        stale = dict(mirror, calendar_id="b", event_id="stale", square_version=6)
+        unrelated = dict(mirror, calendar_id="c", event_id="foreign",
+                         square_location="foreign-location")
+        review = review_booking_occurrences(
+            [booking], copies + [copies[0], later, stale, unrelated,
+                                 {"event_id": "unverified"}],
+            location="fixture-location")
+        row, = review["bookings"]
+        self.assertEqual(row["mirror_count"], 3)
+        self.assertEqual(len(row["service_lines"]), 2)
+        self.assertEqual(review["unmatched_occurrences"], 2)
+        self.assertEqual(review["unresolved_mirrors"], 2)
+        self.assertEqual(row["schedule_label"], "Scheduled — Square accepted")
+        self.assertEqual(row["completion_label"], "Not established")
+        self.assertEqual(row["payment_label"], "Not established")
+        self.assertNotIn("mirror_count", booking)
+        cancelled = dict(booking, status="CANCELLED_BY_SELLER")
+        result = review_booking_occurrences([cancelled], copies,
+                                            location="fixture-location")
+        self.assertEqual(result["bookings"][0]["schedule_label"],
+                         "Not established as scheduled")
+        with self.assertRaisesRegex(ValueError, "Conflicting calendar"):
+            review_booking_occurrences(
+                [booking], [copies[0], dict(copies[0], square_version=8)],
+                location="fixture-location")
 
     def test_prepare_provisional_visit_from_current_plan(self):
         from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
