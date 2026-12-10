@@ -70,6 +70,59 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
             self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
 
+    def test_receipt_preview_prefills_review_and_posts_only_on_explicit_current_confirmation(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-bridge",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client=app.test_client()
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            path="/hq/workshop-stock"
+            item, receipt, usage = (uuid.uuid4().hex for _ in range(3))
+            url=path+"/"+item
+            def post(where, data):
+                return client.post(where,data=dict(csrf="test-csrf",**data)).status_code
+            self.assertEqual(post(path,dict(action="create",operation=item,confirm="yes",revision=0,
+                label="Synthetic P80 discs",unit="each",quantity="0",reference="Count")),303)
+            self.assertEqual(post(url,dict(action="purchase",operation=receipt,confirm="yes",revision=1,
+                quantity="50",purchase_cost="25",reference="Receipt 1")),303)
+            work=create_native_work(dict(operation_id=uuid.uuid4().hex,customer_name="Synthetic",
+                email="fixture@example.invalid",phone="",make="Ford",model="Focus",model_year="",
+                registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
+            with connect() as db:
+                db.execute("UPDATE hq_work_records SET status='approved',price_pence=50000 WHERE id=?",(work,))
+            page=client.get(url,query_string=dict(preview_receipt=receipt,preview_usage="15")).get_data(as_text=True)
+            self.assertIn('href="#review-job-material"',page)
+            self.assertIn('name="allocation_receipt" value="'+receipt+'"',page)
+            self.assertIn('name="quantity" value="15" readonly',page)
+            self.assertIn('value="7.50" readonly',page)
+            self.assertIn('<option value="">Select job</option>',page)
+            self.assertNotIn('name="allocation_receipt"',client.get(url).get_data(as_text=True))
+            fields=dict(action="usage",operation=usage,revision=2,quantity="15",actual_cost="7.50",
+                        allocation_receipt=receipt,cost_job=work+":0",reference="Measured consumption")
+            self.assertEqual(post(url,fields),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",cost_job="")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",actual_cost="7.49")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",quantity="16")),409)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],0)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",
+                                            (item,)).fetchone()[0],50000)
+            verified=dict(fields,confirm="yes",confirm_cost="yes")
+            self.assertEqual(post(url,verified),303)
+            self.assertEqual(post(url,verified),303)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["entry_count"],snap["actual_material_cost_pence"]),(1,750))
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",
+                                            (item,)).fetchone()[0],35000)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_events WHERE item_id=?",
+                                            (item,)).fetchone()[0],3)
+                payload=db.execute("SELECT payload FROM hq_workshop_stock_events WHERE operation=?",(usage,)).fetchone()[0]
+                self.assertIn(receipt,payload)
+
     def test_stock_lifecycle(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
             "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
