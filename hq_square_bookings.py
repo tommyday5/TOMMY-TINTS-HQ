@@ -204,9 +204,15 @@ def review_booking_occurrences(bookings, calendar_mirrors=(), *, location):
     def identity(source, *, mirror=False):
         ref = source.get("square_booking_id" if mirror else "id")
         version = source.get("square_version" if mirror else "version")
-        scope = source.get("square_location" if mirror else "location", None)
-        if not mirror and scope is None:
-            scope = location  # the booking snapshot query is location-scoped
+        if mirror:
+            scope = source.get("square_location")
+        else:
+            # Native Square uses location_id; retained rows use location.
+            # Never hide an explicit foreign or conflicting source scope.
+            scopes = [source[k] for k in ("location", "location_id") if k in source]
+            if any(value != location for value in scopes):
+                raise ValueError("Unverified booking identity")
+            scope = scopes[0] if scopes else location
         if (scope != location or not isinstance(location, str) or not location
                 or not isinstance(ref, str) or not 1 <= len(ref) <= 192
                 or not ref.isascii() or not ref.isprintable()
@@ -260,3 +266,38 @@ def review_booking_occurrences(bookings, calendar_mirrors=(), *, location):
             unmatched.add(key)
     return {"bookings": rows, "unmatched_occurrences": len(unmatched),
             "unresolved_mirrors": unresolved}
+
+
+def review_native_timing(item):
+    """Synthetic/read-only contract for native seller timing, not availability.
+
+    Do not infer transition or processing time from a calendar mirror.
+    Missing seller timing is unknown; an explicit zero is evidence.
+    This helper does not persist or link raw provider records.
+    """
+    lines = _service_lines(item)
+    result = {"service_minutes": None, "transition_minutes": None,
+              "intermission_minutes": None, "diary_minutes": None,
+              "diary_end": None}
+    if lines is None:
+        return result
+    result["service_minutes"] = sum(line["scheduled_minutes"]
+                                    for line in json.loads(lines))
+    transition = item.get("transition_time_minutes")
+    if type(transition) is int and 0 <= transition <= 1500:
+        result["transition_minutes"] = transition
+    # Only processing time between adjacent segments affects this calculation.
+    gaps = [seg.get("intermission_minutes")
+            for seg in item["appointment_segments"][:-1]]
+    if all(type(value) is int and 0 <= value <= 1500 for value in gaps):
+        result["intermission_minutes"] = sum(gaps)
+    if (result["transition_minutes"] is None
+            or result["intermission_minutes"] is None
+            or item.get("all_day", False) is not False):
+        return result
+    start = timestamp(item.get("start_at")).astimezone(timezone.utc)
+    total = (result["service_minutes"] + result["intermission_minutes"]
+             + result["transition_minutes"])
+    result["diary_minutes"] = total
+    result["diary_end"] = (start + timedelta(minutes=total)).isoformat()
+    return result
