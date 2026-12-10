@@ -40,7 +40,7 @@ a.onended=()=>{if(generation===voiceGeneration)stop()};a.onerror=()=>{if(generat
 await a.play();
 }catch(e){if(generation!==voiceGeneration)return;if(e.name==='NotAllowedError'&&speechAudio){preparing=false;speaking=false;state();status.textContent='Tap Play on the audio control to hear the generated voice.';return}stop();status.textContent=e.message||'Neural voice unavailable'}
 }
-document.getElementById('hqIntroduce').addEventListener('click',()=>{consoleUI.classList.remove('hq-startup');void consoleUI.offsetWidth;consoleUI.classList.add('hq-startup');speak(greeting()+', Tommy. Your private HQ assistant is ready. What shall we attend to first?')});
+document.getElementById('hqIntroduce').addEventListener('click',()=>{consoleUI.classList.remove('hq-startup');void consoleUI.offsetWidth;consoleUI.classList.add('hq-startup');speak(greeting()+(voiceMenu.value==='neural'?', Tommy. What shall we sort first? A job, a quote, or something else?':', Tommy. Your private HQ assistant is ready. What shall we attend to first?'))});
 document.getElementById('hqVoiceStop').addEventListener('click',stop);voiceMenu.addEventListener('change',()=>{stop();preferred=voiceMenu.value;try{localStorage.setItem(preferenceKey,preferred)}catch{}});
 document.getElementById('hqSpeakReplies').addEventListener('change',e=>{if(!e.target.checked)stop()});
 window.addEventListener('hq-assistant-thinking',()=>{thinking=true;state()});window.addEventListener('hq-assistant-finished',()=>{thinking=false;state()});window.addEventListener('hq-assistant-reply',e=>{if(document.getElementById('hqSpeakReplies').checked&&!document.hidden&&typeof e.detail==='string')speak(e.detail)});
