@@ -271,7 +271,7 @@ def _evidence_fields(form):
     return kind, occurred, *values, corrects or None
 
 
-def save_evidence(case_id, operation, revision, form, owner):
+def save_evidence(case_id, operation, revision, form, owner, *, letter_identity=None):
     if not storage_ready():
         raise RuntimeError("Persistent storage required.")
     if (not ID.fullmatch(case_id) or not ID.fullmatch(operation)
@@ -295,6 +295,20 @@ def save_evidence(case_id, operation, revision, form, owner):
             raise LookupError("Case not found.")
         if case["revision"] != revision or case["archived"]:
             raise ValueError("Case changed or is archived. Reload or reopen before adding evidence.")
+        if letter_identity is not None:
+            # Recheck the proposal inside the same transaction as the evidence append.
+            from hq_creditor_letter_review import match_letter
+            records = [_record(r) for r in db.execute(
+                "SELECT * FROM hq_creditor_cases ORDER BY archived,updated_at DESC,id LIMIT 250")]
+            count = db.execute("SELECT COUNT(*) FROM hq_creditor_cases").fetchone()[0]
+            match, _ = match_letter(letter_identity, records, count)
+            if not match or match["id"] != case_id or match["revision"] != revision:
+                raise ValueError("Letter identity changed. Review again.")
+            if db.execute("""SELECT 1 FROM hq_creditor_evidence_log
+                    WHERE case_id=? AND occurred_on=? AND reference=? AND kind IN
+                    ('document_received','correspondence_received')""",
+                    (case_id, occurred, reference)).fetchone():
+                raise ValueError("Possible duplicate letter evidence. Review the timeline.")
         if corrects:
             target = db.execute("SELECT case_id FROM hq_creditor_evidence_log WHERE id=?", (corrects,)).fetchone()
             if not target or target["case_id"] != case_id:
@@ -330,6 +344,8 @@ def evidence_snapshot(case_id):
 def register(bp):
     from hq_creditor_sheet_review import register as register_sheet_review
     register_sheet_review(bp)
+    from hq_creditor_letter_review import register as register_letter_review
+    register_letter_review(bp)
     from hq_asset_register import register as register_assets
     register_assets(bp)
     from hq_contract_reviews import register as register_contract_reviews
