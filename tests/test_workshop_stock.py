@@ -107,6 +107,29 @@ class WorkshopStockTests(unittest.TestCase):
                 registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
             with connect() as db:
                 db.execute("UPDATE hq_work_records SET status='approved',price_pence=50000 WHERE id=?",(work,))
+            # The same saved receipt can inform an estimate and, independently,
+            # a later actual usage. Neither read nor re-open is a cash movement.
+            def financial_rows():
+                with connect() as db:
+                    return tuple(tuple(tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY id"))
+                                 for table in ("finance_transactions","finance_bills","finance_plan"))
+            def stock_rows():
+                with connect() as db:
+                    return (tuple(tuple(row) for row in db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item,))),
+                            tuple(tuple(row) for row in db.execute("SELECT * FROM hq_workshop_stock_events WHERE item_id=? ORDER BY revision", (item,))))
+            finance_before=financial_rows()
+            stock_before=stock_rows()
+            job_before=read_work_record(work)
+            query=dict(page="calculator",quote_stock=item,quote_receipt=receipt,quote_used="15")
+            for _ in range(2):
+                estimate=client.get("/",query_string=query)
+                self.assertEqual(estimate.status_code,200)
+                self.assertIn(b'data-amount-pence="750"',estimate.data)
+                self.assertIn("no-store",estimate.headers["Cache-Control"])
+            self.assertEqual(financial_rows(),finance_before)
+            self.assertEqual(stock_rows(),stock_before)
+            self.assertEqual(read_work_record(work),job_before)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],0)
             page=client.get(url,query_string=dict(preview_receipt=receipt,preview_usage="15")).get_data(as_text=True)
             self.assertIn('href="#review-job-material"',page)
             self.assertIn('name="allocation_receipt" value="'+receipt+'"',page)
@@ -137,6 +160,18 @@ class WorkshopStockTests(unittest.TestCase):
                                             (item,)).fetchone()[0],3)
                 payload=db.execute("SELECT payload FROM hq_workshop_stock_events WHERE operation=?",(usage,)).fetchone()[0]
                 self.assertIn(receipt,payload)
+
+            # The quote preview remains a non-mutating historical receipt estimate
+            # after the actual measured use is saved; it is not an additional cost.
+            after_usage=stock_rows()
+            after_job=read_work_record(work)
+            self.assertIn(b'data-amount-pence="750"',client.get("/",query_string=query).data)
+            self.assertEqual(stock_rows(),after_usage)
+            self.assertEqual(financial_rows(),finance_before)
+            self.assertEqual(read_work_record(work),after_job)
+            self.assertEqual(after_job["price_pence"],50000)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
+            self.assertEqual(material_ledger_snapshot(work)["actual_material_cost_pence"],750)
 
     def test_stock_lifecycle(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
