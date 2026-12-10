@@ -104,5 +104,74 @@ class CashPositionTests(unittest.TestCase):
         self.assertFalse(position(NOW, OPENING, (), ())["complete"])
 
 
+class CashPositionPresentationTests(unittest.TestCase):
+    def render(self, result):
+        from pathlib import Path
+        from jinja2 import Environment, FileSystemLoader, select_autoescape
+        env = Environment(loader=FileSystemLoader(str(Path(__file__).parent / "templates")),
+                          autoescape=select_autoescape(["html"]))
+        return env.get_template("_finance_cash_position.html").render(cash_position=result)
+
+    def test_incomplete_checked_figures_without_spendable_or_shortfall_claim(self):
+        result = position(NOW, OPENING, (BILL,), (), coverage_complete=False)
+        html = self.render(result)
+        self.assertIn('data-cash-field="opening">£500.00', html)
+        self.assertIn('data-cash-field="checked">£100.00', html)
+        self.assertIn("bank-synthetic-1", html)
+        self.assertIn("synthetic-bill", html)
+        self.assertIn("today + 13 dates", html)
+        self.assertIn("2026-07-23", html)
+        self.assertIn("Checked commitments are not all bills", html)
+        self.assertNotIn("£400.00", html)
+        self.assertNotIn('data-cash-field="scenario"', html)
+        short = position(NOW, OPENING, (dict(BILL, pence=60000),), ())
+        self.assertEqual(short["first_shortfall_day"], "2026-07-11")
+        short_html = self.render(short)
+        self.assertNotIn("First scenario shortfall:", short_html)
+        self.assertNotIn("−£100.00", short_html)
+
+    def test_complete_scenario_not_spendable_and_exact_pence(self):
+        html = self.render(position(NOW, OPENING, (BILL,), (), coverage_complete=True))
+        self.assertIn('data-cash-field="scenario">£400.00', html)
+        self.assertIn("not spendable cash", html)
+        self.assertIn("not a payment recommendation", html)
+        html = self.render(position(NOW, dict(OPENING, pence=1), (BILL,), (),
+                                    coverage_complete=True))
+        self.assertIn('data-cash-field="scenario">−£99.99', html)
+        self.assertIn("First scenario shortfall: 2026-07-11", html)
+
+    def test_unavailable_and_historical_distinguish_unknown_from_zero(self):
+        missing = self.render(position(NOW, None, (), ()))
+        self.assertIn('data-cash-field="opening">Unavailable', missing)
+        self.assertIn('data-cash-field="checked">Unavailable', missing)
+        self.assertNotIn("£0.00", missing)
+        historical = self.render(position(NOW, dict(OPENING, at="2026-07-09T10:00:00+01:00"), (), ()))
+        self.assertIn('data-cash-field="opening">£500.00', historical)
+        self.assertIn("2026-07-09T10:00:00+01:00", historical)
+        self.assertNotIn('data-cash-field="scenario"', historical)
+        zero = self.render(position(NOW, dict(OPENING, pence=0), (), (),
+                                    coverage_complete=True))
+        self.assertIn('data-cash-field="checked">£0.00', zero)
+
+    def test_owner_route_unavailable_without_adapter_and_no_store(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from flask import Flask
+        from hq_native_finance import finance
+        app = Flask(__name__, template_folder=str(Path(__file__).parent / "templates"))
+        app.secret_key = "synthetic-test-only"
+        app.register_blueprint(finance)
+        client = app.test_client()
+        with patch("hq_auth.configured", return_value=True), patch("hq_auth.active_session", return_value=None):
+            self.assertEqual(client.get("/hq/finance/command").status_code, 302)
+        with patch("hq_auth.configured", return_value=True), patch("hq_auth.active_session", return_value={"id": "synthetic-owner"}):
+            response = client.get("/hq/finance/command")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn(b"14-day cash evidence", response.data)
+        self.assertIn(b'data-cash-field="opening">Unavailable', response.data)
+        self.assertNotIn(b'data-cash-field="scenario"', response.data)
+
+
 if __name__ == "__main__":
     unittest.main()

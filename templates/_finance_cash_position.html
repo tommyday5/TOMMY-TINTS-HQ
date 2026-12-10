@@ -1,0 +1,29 @@
+<article id="cash-position" aria-labelledby="cash-position-title">
+<h2 id="cash-position-title">14-day cash evidence</h2>
+<p>London dates: <time datetime="{{ cash_position.as_of }}">{{ cash_position.as_of }}</time> to <time datetime="{{ cash_position.through }}">{{ cash_position.through }}</time> inclusive (today + 13 dates; includes overdue checked commitments).</p>
+{% macro gbp(pence) -%}
+{%- if pence is none -%}Unavailable{%- else -%}{{ '−' if pence < 0 else '' }}£{{ '{:,}'.format((pence|abs)//100) }}.{{ '%02d'|format((pence|abs)%100) }}{%- endif -%}
+{%- endmacro %}
+<h3>Last verified cleared business-bank evidence</h3>
+<p class="value" data-cash-field="opening">{{ gbp(cash_position.opening_pence) }}</p>
+{% if cash_position.opening_at and cash_position.opening_source %}
+<p>Evidence time: {{ cash_position.opening_at }} · Source reference: {{ cash_position.opening_source }}. This is a snapshot, not a live bank balance.</p>
+{% else %}
+<p>Independent cleared bank evidence is not connected to this calculation. Owner-entered balances and spreadsheet refreshes are not bank verification.</p>
+{% endif %}
+<h3>Checked unpaid commitments only</h3>
+<p class="value" data-cash-field="checked">{{ gbp(cash_position.checked_unpaid_pence) }}</p>
+{% if cash_position.rows %}
+<ul>{% for row in cash_position.rows %}<li>Reference {{ row.id }} · Due {{ row.due }} · {{ gbp(row.unpaid_pence) }}</li>{% endfor %}</ul>
+{% endif %}
+{% if cash_position.complete is sameas true and cash_position.no_new_income_pence is not none %}
+<h3>No-new-income scenario (not spendable cash)</h3>
+<p class="value" data-cash-field="scenario">{{ gbp(cash_position.no_new_income_pence) }}</p>
+<p>{% if cash_position.first_shortfall_day %}First scenario shortfall: {{ cash_position.first_shortfall_day }}.{% else %}No shortfall within the checked scenario window.{% endif %} This is not a payment recommendation.</p>
+{% else %}
+<p role="status"><strong>Incomplete evidence — remaining cash and shortfall date withheld.</strong> Checked commitments are not all bills. {{ cash_position.reason or '' }}</p>
+{% endif %}
+{% if cash_position.excluded %}<p>Excluded disputed or uncertain items (not established as payable in this scenario):</p><ul>{% for row in cash_position.excluded %}<li>{{ row.id }} · {{ row.state }}</li>{% endfor %}</ul>{% endif %}
+<p>Pending receipts, expected income and invoice reminders are not cleared bank cash. Earmarked deposits, account coverage and essential costs require separate evidence before deciding what can be spent.</p>
+<p><a href="/hq/finance/statement-evidence">Review retained statement evidence</a> · <a href="/hq/finance/creditors">Debt desk</a> · <a href="/hq/integrations">Check source connections</a></p>
+</article>
