@@ -93,7 +93,8 @@ def reconcile(payload, native, native_count):
         peers = [x["row"] for x in rows if x is not row and
                  (_name(row["name"]) == _name(x["name"]) or possible(row, x))]
         row["peers"] = peers
-        row["support"] = [x["key"] or str(x["row"]) for x in cases if possible(row, x)]
+        row["support"] = [x["key"] or str(x["row"]) for x in cases if possible(row, x)
+                          or any(_same_reference(row["reference"], ref) for ref in x["references"])]
         ref = _name(row["reference"])
         scope = {"business": "business", "personal": "personal"}.get(_name(row["scope"]))
         exact = [n for n in native if scope is not None and n["scope"] == scope
