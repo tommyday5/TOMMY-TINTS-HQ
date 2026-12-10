@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Today reminder · Tommy Tints HQ</title><link rel="stylesheet" href="/static/job-timer.css"></head>
+<body><main><h1>Today reminder</h1>
+{% if outcome == "accepted" %}<p>Notification provider accepted the request. This does not confirm that your iPhone received it. Check your lock screen and tap the reminder to open Today.</p>
+{% elif outcome == "skipped" or outcome == "withheld" %}<p>No notification sent. The review window, due tasks, current device consent or today's attempt may make this request ineligible.</p>
+{% else %}<p>Delivery is uncertain. HQ will not retry this attempt today.</p>{% endif %}
+<p>Automatic delivery is not enabled.</p><p><a href="/hq/timer/alerts/push/">Back to private phone alerts</a> · <a href="/hq/today">Today</a></p></main></body></html>
