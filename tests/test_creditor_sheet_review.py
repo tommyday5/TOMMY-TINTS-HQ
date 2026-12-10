@@ -7,7 +7,7 @@ from unittest.mock import patch
 from app import app
 from hq_auth import issue_session
 from hq_auth_store import auth_db
-from hq_creditor_sheet_review import RANGES, reconcile
+from hq_creditor_sheet_review import RANGES, reconcile, _transfer_form
 from hq_creditor_cases import snapshot, save_case
 from hq_sheets_live import SPREADSHEET_ID
 
@@ -67,6 +67,18 @@ class CreditorSheetsReviewTest(unittest.TestCase):
         self.assertEqual(cases[3]["native_candidates"], [])
         self.assertIn("records shown", cases[3]["review"])
         self.assertNotIn("transfer_eligible", cases[3])
+
+    def test_short_reference_in_multi_reference_casework_blocks_transfer(self):
+        blob = fixture()
+        blob["valueRanges"][1]["values"][4][7] = "Q7"
+        blob["valueRanges"][2]["values"].append(
+            ["SYNTH-5", "Synthetic Agent", "", "", "CASE8888", "Q7"])
+        rows, cases = reconcile(blob, [], 0)
+        row = next(r for r in rows if r["row"] == 8)
+        self.assertIn("SYNTH-5", row["support"])
+        self.assertEqual(cases[-1]["commitment_candidates"][0]["reason"], "Reference overlap")
+        with self.assertRaises(ValueError):
+            _transfer_form(row, cases, 0, [])
 
     def test_wrong_sheet_or_header_fails_closed(self):
         for key, value in (("range", "Wrong!A4:B1003"), ("values", [["Wrong", "Balance"]])):
