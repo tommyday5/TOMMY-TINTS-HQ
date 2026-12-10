@@ -53,6 +53,41 @@ def number(value, places, maximum):
     return result
 
 
+def _pounds(pence):
+    return f"£{pence // 100}.{pence % 100:02d}"
+
+
+def _round_ratio(numerator, denominator):
+    """Round a non-negative exact ratio to nearest integer, ties up."""
+    return (2 * numerator + denominator) // (2 * denominator)
+
+
+def _receipt_cost_preview(db, item, receipt, raw_used):
+    if item["archived"]:
+        raise ValueError("Select an active stock item")
+    receipt = ref(receipt)
+    used = number(raw_used, 3, MAX_Q)
+    if item["unit"] == "each" and used % 1000:
+        raise ValueError("Enter a whole number of items used")
+    row = db.execute("""SELECT p.* FROM hq_workshop_stock_events p
+        WHERE p.operation=? AND p.item_id=? AND p.action='purchase' AND p.delta>0
+        AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+        AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events reversed WHERE reversed.reverses=p.operation)""",
+        (receipt, item["id"])).fetchone()
+    if row is None:
+        raise ValueError("Select one unreversed receipt for this material with recorded quantity and cost")
+    received, cost = row["delta"], row["purchase_pence"]
+    if used > received:
+        raise ValueError("Quantity used exceeds the selected receipt; review another receipt separately")
+    per_unit_display = _round_ratio(100000 * cost, received)
+    return dict(
+        reference=row["reference"], cost=_pounds(cost), received=format(Decimal(received)/1000, "f"),
+        used=format(Decimal(used)/1000, "f"), total=_pounds(_round_ratio(cost * used, received)),
+        per_unit=("less than £0.0001" if cost and not per_unit_display else
+                  f"£{per_unit_display // 10000}.{per_unit_display % 10000:04d}"),
+    )
+
+
 def note(value, limit, required=False):
     value=" ".join((value or "").split())
     if len(value)>limit or (required and not value):
@@ -429,6 +464,11 @@ def register(bp):
                 latest=None
                 debit_options=[]
                 purchase_evidence={}
+                receipt_options=[]
+                receipt_preview=None
+                preview_error=None
+                preview_receipt=""
+                preview_usage=""
                 if item_id is None:
                     items=[dict(r) for r in db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group
                         FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
@@ -447,6 +487,23 @@ def register(bp):
                         LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=CASE WHEN e.action='link_cost' THEN json_extract(e.payload,'$.target') ELSE e.operation END
                         LEFT JOIN hq_work_records w ON w.id=e.work_id
                         WHERE e.item_id=? ORDER BY e.revision DESC LIMIT 100""",(item_id,))]
+                    if not item["archived"]:
+                        receipt_options = db.execute("""SELECT p.* FROM hq_workshop_stock_events p
+                            WHERE p.item_id=? AND p.action='purchase' AND p.delta>0
+                            AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+                            AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=p.operation)
+                            ORDER BY p.revision DESC LIMIT 50""", (item_id,)).fetchall()
+                    if request.method == "GET" and ("preview_receipt" in request.args or "preview_usage" in request.args):
+                        receipts = request.args.getlist("preview_receipt")
+                        quantities = request.args.getlist("preview_usage")
+                        if len(receipts) == 1 and len(quantities) == 1:
+                            preview_receipt, preview_usage = receipts[0][:32], quantities[0][:16]
+                            try:
+                                receipt_preview = _receipt_cost_preview(db, item, receipts[0], quantities[0])
+                            except ValueError as exc:
+                                preview_error = str(exc)
+                        else:
+                            preview_error = "Choose one receipt and enter one quantity used"
                     for link in purchase_links(db):
                         if link["item_id"]==item_id:
                             payload=json.loads(link["payload"])
@@ -476,6 +533,8 @@ def register(bp):
                 return render_template("hq_workshop_stock.html",item=item,items=items,
                     events=events,jobs=jobs,latest=latest,units=UNITS,groups=GROUPS,csrf=csrf,error=error,
                     debit_options=debit_options,purchase_evidence=purchase_evidence,
+                    receipt_options=receipt_options,receipt_preview=receipt_preview,preview_error=preview_error,
+                    preview_receipt=preview_receipt,preview_usage=preview_usage,
                     operation=lambda:secrets.token_hex(16)),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except LookupError:
             abort(404)
