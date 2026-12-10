@@ -234,9 +234,11 @@ def review_booking_occurrences(bookings, calendar_mirrors=(), *, location):
     unresolved = 0
     seen_events = {}
     for mirror in calendar_mirrors:
-        if mirror.get("status") == "cancelled" or mirror.get("transparency") == "transparent":
-            continue
         try:
+            if not isinstance(mirror, dict):
+                raise ValueError("Invalid calendar evidence")
+            if mirror.get("status") == "cancelled" or mirror.get("transparency") == "transparent":
+                continue
             key = identity(mirror, mirror=True)
             calendar, event = mirror.get("calendar_id"), mirror.get("event_id")
             if not all(isinstance(v, str) and v for v in (calendar, event)):
