@@ -11,7 +11,8 @@ function setup({standalone=true}={}) {
     const board=nodes["today-board-content"], handle=nodes["today-pull"], button=nodes["today-refresh-button"],status=nodes["today-refresh-status"];
     board.innerHTML="original";
     const group={dataset:{group:"waiting"},open:true};
-    board.querySelectorAll=()=>[group];
+    const date={value:"2026-12-10",defaultValue:"2026-12-10"};
+    board.querySelectorAll=selector=>selector==='input[type="date"]'?[date]:[group];
     board.contains=el=>el===inside;
     board.replaceChildren=(...children)=>{state.replacements++;board.innerHTML=children.join("");};
     const inside={}, draft={value:"Unsubmitted task"};
@@ -33,7 +34,7 @@ function setup({standalone=true}={}) {
     };
     vm.runInNewContext(source,{document,window,navigator:{},fetch,DOMParser});
     const touch=y=>({touches:[{clientY:y}]});
-    return {state,board,handle,button,status,document,window,draft,inside,group,touch};
+    return {state,board,handle,button,status,document,window,draft,inside,group,touch,date};
 }
 test("button GET updates only board; retains quick-add draft, focus and group; unchanged is Checked",async()=>{
     const h=setup();
@@ -69,6 +70,17 @@ test("single in-flight read, and editing mid-fetch prevents replacement",async()
     const pending=h.button.events.click();await h.button.events.click();assert.equal(h.state.reads,1);
     h.document.activeElement=h.inside;finish();await pending;
     assert.equal(h.state.replacements,0);assert.match(h.status.textContent,/Finish editing/);
-    h.document.activeElement=h.draft;h.board.events.input();await h.button.events.click();
-    assert.equal(h.state.reads,1);
+    h.document.activeElement=h.draft;h.date.value="2026-12-11";await h.button.events.click();
+    assert.equal(h.state.reads,1);assert.equal(h.date.value,"2026-12-11");
+    h.date.value=h.date.defaultValue;await h.button.events.click();
+    assert.equal(h.state.reads,2);assert.equal(h.state.replacements,1);
+});
+
+test("date changed during read survives blur; restoring original permits another read",async()=>{
+    const h=setup();let finish;h.state.pause=new Promise(r=>finish=r);
+    const pending=h.button.events.click();h.date.value="2026-12-12";h.document.activeElement=h.draft;
+    finish();await pending;assert.equal(h.state.replacements,0);assert.equal(h.date.value,"2026-12-12");
+    assert.match(h.status.textContent,/Finish editing/);
+    await h.button.events.click();assert.equal(h.state.reads,1);
+    h.date.value=h.date.defaultValue;await h.button.events.click();assert.equal(h.state.reads,2);assert.equal(h.state.replacements,1);
 });
