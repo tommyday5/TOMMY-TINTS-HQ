@@ -12,9 +12,17 @@ button{cursor:pointer}button.primary{background:#9b1226;border-color:#e98692;fon
 .options,.row{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}.options{margin:.4rem 0}
 ul{list-style:none;margin:0;padding:0}li{padding:.75rem 0;border-top:1px solid #465469;overflow-wrap:anywhere}small{display:block;color:#ccd2df}
 summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-items:end}
+#today-refresh{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:1rem 0 .5rem}
+#today-refresh button{border-color:#e98692;font-weight:700}
+#today-refresh-status{font-weight:600;color:#f5f7fb}
+#today-pull{display:block;flex-basis:100%;text-align:center;border:1px solid #657690;border-radius:10px;padding:.65rem;touch-action:none;user-select:none}
+#today-pull[hidden],#today-refresh[hidden]{display:none}
+#today-pull-fill{display:block;height:4px;background:#ff9197;width:0;margin:.4rem auto 0;border-radius:4px}
+#today-pull[data-ready="true"]{border-color:#ffa9af;background:#3a1925}
+@media(prefers-reduced-motion:no-preference){#today-pull{transition:background .12s,border-color .12s}}
 </style></head><body><main>
 <a href="/">← HQ home</a><h1>Today</h1>
-<p><strong>{{ due|length }} due or overdue · {{ waiting|length }} waiting</strong></p>
+
 {% if notice %}<p role="alert">{{ notice }}</p>{% endif %}
 <form class="quick" method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add">
@@ -55,10 +63,14 @@ summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-
 {% else %}{{ action(task,'done','✓ Done') }}{% endif %}
 </div>{% if task.state != 'done' %}{{ date_action(task) }}{% if task.state == 'open' %}{{ date_action(task, true) }}{% endif %}{% endif %}</li>{% endfor %}</ul>
 {% endmacro %}
+<div id="today-refresh" hidden><button type="button" id="today-refresh-button">Refresh Today</button><span id="today-refresh-status" role="status" aria-live="polite"></span>
+<div id="today-pull" hidden aria-hidden="true"><span id="today-pull-label">Pull down here to refresh</span><span id="today-pull-fill"></span></div></div>
+<div id="today-board-content" data-board-version="1">
+<p><strong>{{ due|length }} due or overdue · {{ waiting|length }} waiting</strong></p>
 <section><h2>Due now</h2>{% if due %}{{ task_list(due) }}{% else %}<p>Nothing due right now.</p>{% endif %}</section>
-<section><details><summary>Waiting ({{ waiting|length }})</summary>{{ task_list(waiting) }}</details>
-<details><summary>Later ({{ later|length }})</summary>{{ task_list(later) }}</details>
-<details><summary>Recently done ({{ done|length }})</summary>{{ task_list(done) }}</details></section>
+<section><details data-group="waiting"><summary>Waiting ({{ waiting|length }})</summary>{{ task_list(waiting) }}</details>
+<details data-group="later"><summary>Later ({{ later|length }})</summary>{{ task_list(later) }}</details>
+<details data-group="done"><summary>Recently done ({{ done|length }})</summary>{{ task_list(done) }}</details></section><span data-board-end hidden></span></div>
 <p><a href="{{ url_for('today_board.summary') }}">Preview daily summary</a></p>
 <p>Private checklist. Ticking a task does not send messages, change bookings or make payments. Phone alerts are not enabled.</p>
-</main></body></html>
+</main><script defer src="/static/hq-today-refresh.js"></script></body></html>
