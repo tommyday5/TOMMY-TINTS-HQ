@@ -8,13 +8,17 @@
     const label = document.getElementById("today-pull-label");
     const fill = document.getElementById("today-pull-fill");
     if (!board || !controls || !button || !status || !handle || !label || !fill) return;
-    let busy = false, dirty = false, start = null, ready = false;
+    let busy = false, start = null, ready = false;
     let last = board.innerHTML;
     const threshold = 88;
-    // Protect date edits and focus in task rows. Quick add is outside this fragment.
-    board.addEventListener("input", () => { dirty = true; });
-    board.addEventListener("change", () => { dirty = true; });
-    function editing() { return dirty || board.contains(document.activeElement); }
+    // The task-row date fields are the only editable inputs in this fragment.
+    // Compare live values with their rendered defaults, not a permanent dirty latch:
+    // restoring the original date permits refresh, but blur alone never discards edits.
+    // Quick add (including its own date and focus) is outside this fragment.
+    function editing() {
+        return board.contains(document.activeElement) ||
+            Array.from(board.querySelectorAll('input[type="date"]')).some(input => input.value !== input.defaultValue);
+    }
     async function refresh() {
         if (busy) return;
         if (editing()) { status.textContent = "Finish editing the task before refreshing."; return; }
