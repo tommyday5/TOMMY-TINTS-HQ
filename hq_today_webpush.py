@@ -85,6 +85,26 @@ def _send_child(data):
             response.close()
 
 
+def configuration_status():
+    """Allowlisted local readiness states; never return keys, contact or errors.
+
+    This checks configuration only, not device consent, delivery or scheduling.
+    No network or persistent writes.
+    """
+    if not all(os.environ.get(name, "").strip() for name in (
+        "HQ_TIMER_PUSH_PUBLIC_KEY", "HQ_TODAY_PUSH_PRIVATE_KEY", "HQ_TODAY_PUSH_CONTACT"
+    )):
+        return "missing"
+    try:
+        _validated_key(os.environ.get("HQ_TODAY_PUSH_PRIVATE_KEY", ""), push.public_key())
+        _contact(os.environ.get("HQ_TODAY_PUSH_CONTACT", ""))
+    except (ValueError, TypeError):
+        return "invalid"
+    if os.environ.get("HQ_TODAY_PUSH_MANUAL_ENABLED") != "1":
+        return "disabled"
+    return "configured"
+
+
 def make_transport():
     """Fail closed without explicit matching server-side configuration.
 
