@@ -44,6 +44,30 @@ class CreditorSheetsReviewTest(unittest.TestCase):
         self.assertEqual(cases[0]["row"], 8)
         self.assertNotEqual(reconcile(fixture(), [record], 251)[0][2]["review"], "Exact HQ identity")
 
+    def test_casework_candidates_are_hints_not_new_debts(self):
+        blob = fixture()
+        blob["valueRanges"][2]["values"].extend([
+            ["SYNTH-2", "Example Finch", "", "", "DIFFERENT999"],
+            ["SYNTH-3", "Synthetic Agent", "", "", "CASE8888", "ABCD9876"],
+            ["SYNTH-4", "Unknown Synthetic", "", "", "UNMATCHED555"],
+        ])
+        records = [
+            dict(id="a"*32, creditor="Synthetic Other", scope="personal", reference="ABCD9876"),
+            dict(id="b"*32, creditor="Example Finch", scope="business", reference="DIFFERENT999"),
+        ]
+        rows, cases = reconcile(blob, records, 250)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(cases), 4)
+        self.assertEqual(cases[0]["native_candidates"][0]["reason"], "Name only — check separate accounts")
+        self.assertEqual([c["row"] for c in cases[1]["commitment_candidates"]], [5, 6])
+        self.assertEqual(cases[1]["native_candidates"][0]["reason"], "Reference overlap")
+        self.assertEqual(cases[2]["native_candidates"][0]["record"]["id"], "a"*32)
+        self.assertEqual(cases[2]["commitment_candidates"][0]["row"], 8)
+        self.assertIn("not a verified identity", cases[2]["review"])
+        self.assertEqual(cases[3]["native_candidates"], [])
+        self.assertIn("records shown", cases[3]["review"])
+        self.assertNotIn("transfer_eligible", cases[3])
+
     def test_wrong_sheet_or_header_fails_closed(self):
         for key, value in (("range", "Wrong!A4:B1003"), ("values", [["Wrong", "Balance"]])):
             blob = fixture()
@@ -68,6 +92,9 @@ class CreditorSheetsReviewTest(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertIn("no-store", result.headers["Cache-Control"])
             self.assertIn(b"TEST-01", result.data)
+            self.assertIn(b"Possible commitment rows:", result.data)
+            self.assertIn(b"not a verified identity", result.data)
+            self.assertEqual(snapshot()[1], 0)
 
     def test_reviewed_transfer_stale_source_and_replay(self):
         with tempfile.TemporaryDirectory(dir=os.getcwd()) as folder, patch.dict(os.environ, {
