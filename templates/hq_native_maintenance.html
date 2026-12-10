@@ -36,6 +36,13 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;bor
 <li><strong>{{ source.start_at }} (UTC) · {{ source.status }}</strong><br>
 <small>Square booking <code>{{ source.id }}</code> · version {{ source.version }}</small>
 <p>Schedule: {{ source.schedule_label }} · Completion: {{ source.completion_label }} · Payment: {{ source.payment_label }}</p>
+{% if source.presence_label %}
+<p><strong>{{ source.presence_label }}</strong> (matching location and booking window checked {{ source.missing_at }} UTC).
+Last seen: {{ source.last_seen_at or 'Unavailable for older snapshot' }}{% if source.last_seen_at %} UTC{% endif %}.
+Original Square status retained; this is not a cancellation or evidence of free diary time.</p>
+{% elif source.last_seen_at %}
+<p><small>Last seen in complete Square refresh: {{ source.last_seen_at }} UTC.</small></p>
+{% endif %}
 {% if source.service_lines is not none %}
 <p>{{ source.service_lines|length }} scheduled service segment(s) — one source booking.</p>
 <ol>{% for line in source.service_lines %}<li>Variation <code>{{ line.service_variation_id }}</code> · version {{ line.version }} · {{ line.scheduled_minutes }} scheduled minutes</li>{% endfor %}</ol>
