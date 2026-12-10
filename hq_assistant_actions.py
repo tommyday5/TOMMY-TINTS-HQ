@@ -1503,11 +1503,75 @@ def _review_recorded_job_costs(message):
     return reply("\n".join(lines))
 
 
+_QUOTE_BRIEF_REQUEST = re.compile(
+    r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:prepare|draft)\s+(?:me\s+)?(?:a\s+)?quote(?:\s+brief)?\s+(?:for|from)\s+",
+    re.I,
+)
+
+
+def _review_quote_brief(message):
+    """Build a private brief from one native draft job, never a quote or price."""
+    matched = _QUOTE_BRIEF_REQUEST.match(message)
+    if not matched:
+        return None
+
+    def reply(text):
+        # Do not persist job scope/pricing inputs or send them to speech or the model.
+        return dict(_preview_reply(text), private_contact_review=True)
+
+    target = message[matched.end():].strip().rstrip(".!?").strip()
+    target = re.sub(r"^(?:the\s+)?job\s+", "", target, flags=re.I)
+    target = re.sub(r"\s+job$", "", target, flags=re.I)
+    is_id = re.fullmatch(r"(?:HQ-)?[0-9a-f]{32}", target, re.I)
+    registration = target.upper().replace(" ", "")
+    is_registration = (re.fullmatch(r"[A-Z0-9]{2,12}", registration)
+                       and re.search(r"[A-Z]", registration) and re.search(r"[0-9]", registration))
+    if len(message) > 180 or not (is_id or is_registration):
+        return reply("Use “Prepare a quote for job HQ-WORK-ID” or the exact vehicle registration. "
+                     "I won't guess which job you mean. Nothing changed.")
+    if not storage_ready():
+        return reply("Persistent HQ work storage is unavailable. Nothing changed.")
+    try:
+        record = _draft_record("job", target)
+    except ValueError as exc:
+        return reply(str(exc) + " Nothing changed.")
+
+    scope = (record.get("notes") or "").strip()
+    display_scope = " ".join(scope.split())
+    if len(display_scope) > 380:
+        display_scope = display_scope[:380] + "… (open job for full scope)"
+    missing = []
+    for key, label in (("planned_minutes", "estimated labour time"),
+                       ("planned_material_pence", "estimated materials"),
+                       ("planned_sale_rate_pence", "labour selling rate")):
+        if record[key] is None:
+            missing.append(label)
+    if not scope:
+        missing.append("job scope")
+    source = record["id"]
+    lines = [
+        f'Private quote brief from saved native job HQ-{source} · revision {record["revision"]}',
+        f'{record["make"]} {record["model"]} · {record["registration"]}',
+        f'Saved service: {record["service"]} · saved tier: {record["customer_tier"]}',
+        "Saved scope: " + (display_scope or "Not recorded"),
+        "Saved workshop estimate: " + _plan_display(record),
+        ("Still to enter or confirm: " + ", ".join(missing) + ".") if missing else
+        "Saved inputs shown for review; this does not certify a selling price.",
+        f"Source: native job review /hq/work/{source}/review",
+        "No quote or price was saved or sent. Missing inputs were not estimated.",
+    ]
+    return reply("\n".join(lines))
+
+
 def propose(message, sid):
     """Review only. Exact saved names or a unique product alias; never creates a kit."""
     if not isinstance(message, str):
         return None
     raw = message.strip().replace("’", "'")
+    quote_brief = _review_quote_brief(raw)
+    if quote_brief is not None:
+        return quote_brief
     handover = _propose_handover(raw, sid)
     if handover is not None:
         return handover
