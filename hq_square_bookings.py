@@ -55,6 +55,10 @@ def refresh_bookings():
     params = {"location_id": location, "limit": 100,
               "start_at_min": (now - timedelta(days=1)).isoformat(timespec="seconds"),
               "start_at_max": (now + timedelta(days=28)).isoformat(timespec="seconds")}
+    window_start = timestamp(params["start_at_min"])
+    window_end = timestamp(params["start_at_max"])
+    observed_at = now.isoformat()
+    coverage_verified = True
     headers = {"Authorization": "Bearer " + os.environ["HQ_SQUARE_READ_TOKEN"],
                "Square-Version": "2026-09-16"}
     rows = []
@@ -71,6 +75,10 @@ def refresh_bookings():
         # The requested provider page is limited to 100 bookings. A malformed
         # list or an ambiguous repeated ID is not a complete, reliable source
         # snapshot, even if individual booking versions look plausible.
+        # Do not infer absence from a response lacking an explicit list.
+        # Preserve the prior ingestion behaviour, but withhold coverage.
+        if "bookings" not in payload:
+            coverage_verified = False
         bookings = payload.get("bookings", [])
         if not isinstance(bookings, list) or len(bookings) > 100:
             raise RuntimeError("Square booking page cannot be verified")
@@ -90,6 +98,8 @@ def refresh_bookings():
                 raise RuntimeError("Square returned duplicate booking identifiers")
             seen_ids.add(ref)
             start = timestamp(item.get("start_at")).astimezone(timezone.utc)
+            if not window_start <= start <= window_end:
+                coverage_verified = False
             rows.append((location, ref, version, status, start.isoformat()))
             service_evidence[ref] = _service_lines(item)
         # An omitted cursor is the only unambiguous end-of-pages signal.
@@ -122,6 +132,17 @@ def refresh_bookings():
             db.execute("""CREATE TABLE IF NOT EXISTS booking_service_evidence (
                 location TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
                 lines_json TEXT NOT NULL, PRIMARY KEY(location,id,version))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS booking_presence (
+                location TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
+                start_at TEXT NOT NULL, last_seen_at TEXT, missing_at TEXT,
+                PRIMARY KEY(location,id,version,start_at))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS booking_refresh_order (
+                location TEXT PRIMARY KEY, requested_at TEXT NOT NULL)""")
+            previous_refresh = db.execute(
+                "SELECT requested_at FROM booking_refresh_order WHERE location=?",
+                (location,)).fetchone()
+            if previous_refresh and previous_refresh[0] > observed_at:
+                raise RuntimeError("A newer Square refresh already committed")
             for scoped_location, ref, version, status, start_at in rows:
                 previous = db.execute(
                     "SELECT version,status,start_at FROM bookings WHERE location=? AND id=?",
@@ -148,6 +169,40 @@ def refresh_bookings():
             db.execute("""DELETE FROM booking_service_evidence WHERE EXISTS (
                 SELECT 1 FROM bookings b WHERE b.location=booking_service_evidence.location
                 AND b.id=booking_service_evidence.id AND b.version!=booking_service_evidence.version)""")
+            # Only a complete, explicitly scoped, paginated read establishes
+            # absence. Keep observations attached to the exact retained version
+            # and occurrence; a stale provider version cannot clear a flag.
+            if coverage_verified:
+                for scoped_location, ref, version, status, start_at in rows:
+                    current = db.execute(
+                        "SELECT version,start_at FROM bookings WHERE location=? AND id=?",
+                        (scoped_location, ref)).fetchone()
+                    if current != (version, start_at):
+                        continue
+                    db.execute("""INSERT INTO booking_presence VALUES (?,?,?,?,?,NULL)
+                        ON CONFLICT(location,id,version,start_at) DO UPDATE SET
+                        last_seen_at=excluded.last_seen_at,missing_at=NULL""",
+                        (scoped_location, ref, version, start_at, observed_at))
+                for ref, version, start_at in db.execute(
+                        """SELECT id,version,start_at FROM bookings
+                        WHERE location=? AND status='ACCEPTED' AND start_at>=?
+                        AND start_at<?""",
+                        (location, now.isoformat(), window_end.isoformat())).fetchall():
+                    if ref in seen_ids:
+                        continue
+                    # Legacy snapshots may not have an observation timestamp.
+                    # Retain NULL rather than inventing their last-seen time.
+                    db.execute("""INSERT INTO booking_presence VALUES (?,?,?,?,NULL,?)
+                        ON CONFLICT(location,id,version,start_at) DO UPDATE SET
+                        missing_at=excluded.missing_at""",
+                        (location, ref, version, start_at, observed_at))
+            db.execute("""DELETE FROM booking_presence WHERE location=? AND NOT EXISTS (
+                SELECT 1 FROM bookings b WHERE b.location=booking_presence.location
+                AND b.id=booking_presence.id AND b.version=booking_presence.version
+                AND b.start_at=booking_presence.start_at)""", (location,))
+            db.execute("""INSERT INTO booking_refresh_order VALUES (?,?)
+                ON CONFLICT(location) DO UPDATE SET requested_at=excluded.requested_at""",
+                (location, observed_at))
         return changed
     except (OSError, sqlite3.Error) as exc:
         raise PersistedSyncError("Square booking snapshot commit failed") from exc
@@ -176,14 +231,24 @@ def upcoming_booking_evidence():
         has_lines = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='booking_service_evidence'"
         ).fetchone()
+        has_presence = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='booking_presence'"
+        ).fetchone()
+        presence_cols = ("p.last_seen_at,p.missing_at" if has_presence
+                         else "NULL AS last_seen_at,NULL AS missing_at")
+        presence_join = ("""LEFT JOIN booking_presence p ON p.location=b.location
+            AND p.id=b.id AND p.version=b.version AND p.start_at=b.start_at"""
+                         if has_presence else "")
         if has_lines:
-            query = """SELECT b.id,b.version,b.status,b.start_at,e.lines_json
+            query = f"""SELECT b.id,b.version,b.status,b.start_at,e.lines_json,{presence_cols}
                 FROM bookings b LEFT JOIN booking_service_evidence e
                 ON b.location=e.location AND b.id=e.id AND b.version=e.version
+                {presence_join}
                 WHERE b.location=? AND b.start_at>=? ORDER BY b.start_at,b.id LIMIT 100"""
         else:
-            query = """SELECT id,version,status,start_at,NULL AS lines_json FROM bookings
-                WHERE location=? AND start_at>=? ORDER BY start_at,id LIMIT 100"""
+            query = f"""SELECT b.id,b.version,b.status,b.start_at,NULL AS lines_json,{presence_cols}
+                FROM bookings b {presence_join}
+                WHERE b.location=? AND b.start_at>=? ORDER BY b.start_at,b.id LIMIT 100"""
         result = []
         for row in db.execute(query, (os.environ["HQ_SQUARE_LOCATION_ID"], now)):
             record = dict(row)
@@ -234,6 +299,8 @@ def review_booking_occurrences(bookings, calendar_mirrors=(), *, location):
                                    else "Not established as scheduled"),
                    completion_label="Not established",
                    payment_label="Not established")
+        if booking.get("missing_at"):
+            row["presence_label"] = "Not seen in latest refresh"
         known[key] = row
         rows.append(row)
     unmatched = set()
