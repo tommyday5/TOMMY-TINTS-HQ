@@ -160,6 +160,47 @@ class NativeMaintenanceTests(unittest.TestCase):
                 [booking], [copies[0], dict(copies[0], square_version=8)],
                 location="fixture-location")
 
+    def test_native_timing_and_location_scope_never_infer_from_mirrors(self):
+        from hq_square_bookings import review_native_timing, review_booking_occurrences
+        source = dict(id="fixture-booking", version=7, status="ACCEPTED",
+                      location_id="fixture-location", start_at="2099-01-02T09:30:00Z",
+                      transition_time_minutes=30,
+                      appointment_segments=[
+                          dict(service_variation_id="wash", service_variation_version=1,
+                               duration_minutes=40, intermission_minutes=0),
+                          dict(service_variation_id="interior", service_variation_version=2,
+                               duration_minutes=30)])
+        timing = review_native_timing(source)
+        self.assertEqual(timing["service_minutes"], 70)
+        self.assertEqual(timing["transition_minutes"], 30)
+        self.assertEqual(timing["diary_minutes"], 100)
+        self.assertEqual(timing["diary_end"], "2099-01-02T11:10:00+00:00")
+        mirror = dict(square_booking_id="fixture-booking", square_version=7,
+                      square_location="fixture-location", calendar_id="a", event_id="one",
+                      occurrence_start="2099-01-02T09:30:00Z",
+                      end_at="2099-01-02T10:40:00Z")
+        later = dict(mirror, event_id="later", occurrence_start="2099-01-16T09:30:00Z")
+        review = review_booking_occurrences([source], [mirror, later],
+                                            location="fixture-location")
+        self.assertEqual(review["bookings"][0]["mirror_count"], 1)
+        self.assertEqual(review["unmatched_occurrences"], 1)
+        self.assertEqual(review["bookings"][0]["payment_label"], "Not established")
+        self.assertEqual(review_native_timing(source), timing)
+        no_transition = dict(source)
+        del no_transition["transition_time_minutes"]
+        unknown = review_native_timing(no_transition)
+        self.assertEqual(unknown["service_minutes"], 70)
+        self.assertIsNone(unknown["transition_minutes"])
+        self.assertIsNone(unknown["diary_end"])
+        zero = review_native_timing(dict(source, transition_time_minutes=0))
+        self.assertEqual(zero["diary_end"], "2099-01-02T10:40:00+00:00")
+        for invalid in (dict(source, location_id="foreign"),
+                        dict(source, location="foreign"),
+                        dict(source, location_id=None),
+                        dict(source, location="fixture-location", location_id="foreign")):
+            with self.assertRaisesRegex(ValueError, "Unverified booking identity"):
+                review_booking_occurrences([invalid], [mirror], location="fixture-location")
+
     def test_prepare_provisional_visit_from_current_plan(self):
         from hq_maintenance_packages import save_plan, plan_snapshot, _entitlement_view
         from hq_maintenance_entitlements import change_link
