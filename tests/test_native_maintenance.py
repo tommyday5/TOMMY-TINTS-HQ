@@ -67,6 +67,13 @@ class NativeMaintenanceTests(unittest.TestCase):
         ref = save_visit(self.details(visit_day="2099-07-10", visit_time="09:00",
                                       planned_price="80.00", portal_visible="1"))
         before = visit_snapshot(ref)
+        from hq_receivables import save as save_invoice
+        invoice_id = uuid.uuid4().hex
+        save_invoice(dict(id=invoice_id, operation_id=uuid.uuid4().hex,
+                          customer_id=self.customer_a, work_id=None, revision=0,
+                          invoice_ref="FIXTURE-UNRELATED", issue_date="2099-07-10",
+                          due_date="2099-07-10", amount_pence=12345,
+                          status="issued", archived=False))
         booking = dict(id="synthetic-square-one", version=3, status="ACCEPTED",
                        location_id="synthetic-location", start_at="2099-07-10T09:00:00Z",
                        appointment_segments=[
@@ -88,6 +95,7 @@ class NativeMaintenanceTests(unittest.TestCase):
                 self.assertIn("Scheduled — Square accepted".encode(), page.data)
                 self.assertIn(b"Completion: Not established", page.data)
                 self.assertIn(b"Payment: Not established", page.data)
+                self.assertNotIn(b"FIXTURE-UNRELATED", page.data)
                 self.assertIn(b"40 scheduled minutes", page.data)
                 self.assertIn(b"20 scheduled minutes", page.data)
                 self.assertIn(b"Native visit not matched here. Completion and payment not established.", page.data)
@@ -104,6 +112,9 @@ class NativeMaintenanceTests(unittest.TestCase):
                 self.assertIn(b"Square source evidence unavailable", page.data)
                 self.assertIn(ref.encode(), page.data)
         self.assertEqual(visit_snapshot(ref), before)
+        with connect() as db:
+            invoice = db.execute("SELECT work_id,amount_pence,status FROM hq_receivables WHERE id=?", (invoice_id,)).fetchone()
+            self.assertEqual(tuple(invoice), (None, 12345, "issued"))
         self.assertEqual(len(visit_index()), 1)
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
