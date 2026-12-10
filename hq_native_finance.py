@@ -154,7 +154,12 @@ def snapshot():
 
 @finance.get('/hq/finance/command')
 @required
-def page():return render_template('finance_command.html',csrf=session.get('csrf','')),200,{'Cache-Control':'no-store'}
+def page():
+ # The independently verified bank/commitment adapter is not connected.
+ # Never substitute owner planning balances or statement arithmetic here.
+ from hq_cash_position import position
+ cash_position=position(datetime.now(timezone.utc),None,(),())
+ return render_template('finance_command.html',csrf=session.get('csrf',''),cash_position=cash_position),200,{'Cache-Control':'no-store'}
 
 @finance.route('/api/hq/finance/native',methods=['GET','POST'])
 @required
