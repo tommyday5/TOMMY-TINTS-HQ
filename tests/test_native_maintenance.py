@@ -119,6 +119,83 @@ class NativeMaintenanceTests(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_work_records").fetchone()[0], 0)
 
+    def test_square_presence_requires_complete_matching_refresh_and_keeps_status(self):
+        import hq_square_bookings as square
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock
+        self.login()
+        now = datetime(2090, 1, 1, 9, tzinfo=timezone.utc)
+        location = "fixture-location"
+        def booking(ref, day, scope=location, version=3):
+            return dict(id=ref, version=version, status="ACCEPTED",
+                        location_id=scope,
+                        start_at=(now + timedelta(days=day)).isoformat())
+        retained = booking("fixture-retained", 5)
+        outside = booking("fixture-outside", 27)
+        other = booking("fixture-other", 6, "fixture-other-location")
+        seen = booking("fixture-seen", 7)
+        def response(items, cursor=None):
+            payload = {"bookings": items}
+            if cursor is not None:
+                payload["cursor"] = cursor
+            return Mock(json=Mock(return_value=payload))
+        def refresh(*pages):
+            with patch.object(square.requests, "get", side_effect=pages) as get:
+                result = square.refresh_bookings()
+                return result, get.call_count
+        with patch.dict(os.environ, {"HQ_SQUARE_READ_TOKEN": "fixture",
+                                    "HQ_SQUARE_LOCATION_ID": location}), \
+                patch.object(square, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertEqual(refresh(response([retained, outside], "next"),
+                                     response([seen])), (3, 2))
+            original = {x["id"]: x for x in square.upcoming_booking_evidence()}
+            self.assertEqual(original["fixture-retained"]["last_seen_at"], now.isoformat())
+            self.assertIsNone(original["fixture-retained"]["missing_at"])
+            with patch.dict(os.environ, {"HQ_SQUARE_LOCATION_ID": "fixture-other-location"}):
+                self.assertEqual(refresh(response([other])), (1, 1))
+            clock.now.return_value = now + timedelta(days=1)
+            with self.assertRaises(RuntimeError):
+                refresh(response([seen], "next"), RuntimeError("fixture failed page"))
+            self.assertEqual({x["id"]: x for x in square.upcoming_booking_evidence()}, original)
+            with self.assertRaises(RuntimeError):
+                refresh(response([seen], "repeat"), response([], "repeat"))
+            self.assertEqual({x["id"]: x for x in square.upcoming_booking_evidence()}, original)
+            # A missing list or out-of-window evidence does not prove absence.
+            refresh(Mock(json=Mock(return_value={})))
+            self.assertEqual({x["id"]: x for x in square.upcoming_booking_evidence()}, original)
+            self.assertEqual(refresh(response([seen], "next"), response([outside])), (0, 2))
+            after = {x["id"]: x for x in square.upcoming_booking_evidence()}
+            self.assertEqual(after["fixture-retained"]["status"], "ACCEPTED")
+            self.assertEqual(after["fixture-retained"]["version"], 3)
+            self.assertEqual(after["fixture-retained"]["start_at"], retained["start_at"])
+            self.assertEqual(after["fixture-retained"]["last_seen_at"], now.isoformat())
+            self.assertEqual(after["fixture-retained"]["missing_at"], clock.now.return_value.isoformat())
+            self.assertIsNone(after["fixture-seen"]["missing_at"])
+            self.assertEqual(after["fixture-seen"]["last_seen_at"], clock.now.return_value.isoformat())
+            with patch.dict(os.environ, {"HQ_SQUARE_LOCATION_ID": "fixture-other-location"}):
+                self.assertIsNone(square.upcoming_booking_evidence()[0]["missing_at"])
+            self.assertIn("fixture-retained", [x["id"] for x in square.upcoming_bookings()])
+            page = self.owner.get("/hq/maintenance/visits")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Not seen in latest refresh", page.data)
+            self.assertIn(b"Last seen:", page.data)
+            self.assertIn(b"not a cancellation or evidence of free diary time", page.data)
+            self.assertEqual(self.public.get("/hq/maintenance/visits").status_code, 302)
+            with patch("hq_native_maintenance.active_customer", return_value=self.customer_a):
+                self.assertNotIn(b"Not seen in latest refresh",
+                                 self.public.get("/customer/maintenance").data)
+            # An older version cannot clear the observation; exact reappearance can.
+            clock.now.return_value = now + timedelta(days=2)
+            refresh(response([dict(retained, version=2), seen, outside]))
+            stale = {x["id"]: x for x in square.upcoming_booking_evidence()}
+            self.assertEqual(stale["fixture-retained"], after["fixture-retained"])
+            refresh(response([retained, seen, outside]))
+            final = {x["id"]: x for x in square.upcoming_booking_evidence()}
+            self.assertIsNone(final["fixture-retained"]["missing_at"])
+            self.assertEqual(final["fixture-retained"]["last_seen_at"], clock.now.return_value.isoformat())
+        self.assertEqual(len(visit_index()), 0)
+
     def test_occurrence_review_deduplicates_verified_calendar_mirrors_only(self):
         from hq_square_bookings import review_booking_occurrences
         booking = dict(id="fixture-booking", version=7, status="ACCEPTED",
