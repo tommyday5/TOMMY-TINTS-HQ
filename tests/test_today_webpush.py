@@ -28,6 +28,26 @@ class TodayWebPushTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     @patch("hq_today_webpush.subprocess.run")
+    def test_configuration_status_never_dispatches_or_exposes_values(self, run):
+        with patch.dict(os.environ, HQ_TODAY_PUSH_MANUAL_ENABLED=""):
+            self.assertEqual(sender.configuration_status(), "disabled")
+        with patch.dict(os.environ, HQ_TODAY_PUSH_MANUAL_ENABLED="1"):
+            self.assertEqual(sender.configuration_status(), "configured")
+            for name in ("HQ_TIMER_PUSH_PUBLIC_KEY", "HQ_TODAY_PUSH_PRIVATE_KEY",
+                         "HQ_TODAY_PUSH_CONTACT"):
+                with patch.dict(os.environ, {name: ""}):
+                    self.assertEqual(sender.configuration_status(), "missing")
+            with patch.dict(os.environ, HQ_TODAY_PUSH_CONTACT="not-a-contact"):
+                self.assertEqual(sender.configuration_status(), "invalid")
+            other = generate_private_key(SECP256R1())
+            different = encoded(other.private_numbers().private_value.to_bytes(32, "big"))
+            with patch.dict(os.environ, HQ_TODAY_PUSH_PRIVATE_KEY=different):
+                self.assertEqual(sender.configuration_status(), "invalid")
+            with patch.dict(os.environ, HQ_TIMER_PUSH_PUBLIC_KEY="bad"):
+                self.assertEqual(sender.configuration_status(), "invalid")
+        run.assert_not_called()
+
+    @patch("hq_today_webpush.subprocess.run")
     def test_configuration_and_payload_fail_closed(self, run):
         transport = sender.make_transport()
         self.assertIsNotNone(transport)

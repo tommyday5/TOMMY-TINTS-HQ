@@ -1535,12 +1535,13 @@ def timer_push_devices():
         readiness = preview.summary(session.get("google_sub"))
         import hq_today_push as today_push
         today_readiness = today_push.summary(session.get("google_sub"))
-        from hq_today_webpush import reviewed_transport
+        from hq_today_webpush import reviewed_transport, configuration_status
         manual_today_ready = reviewed_transport() is not None
+        today_configuration_status = configuration_status()
     except (ValueError, OSError, sqlite3.Error, RuntimeError):
         abort(503)
     response = current_app.make_response(render_template("timer_push_devices.html",
-        devices=records, readiness=readiness, today_readiness=today_readiness, manual_today_ready=manual_today_ready, public_key=push.public_key(), csrf=session["csrf"], operation_id=uuid.uuid4().hex))
+        devices=records, readiness=readiness, today_readiness=today_readiness, manual_today_ready=manual_today_ready, today_configuration_status=today_configuration_status, public_key=push.public_key(), csrf=session["csrf"], operation_id=uuid.uuid4().hex))
     response.headers["Cache-Control"] = "no-store"
     return response
 
