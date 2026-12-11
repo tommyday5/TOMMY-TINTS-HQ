@@ -40,7 +40,9 @@ def register(blueprint, read_work):
         if request.mimetype != "application/x-www-form-urlencoded":
             abort(415)
         form = request.form
-        if not secrets.compare_digest(form.get("csrf", ""), session.get("csrf", "not-set")):
+        csrf = session.get("csrf")
+        if (not isinstance(csrf, str) or not csrf
+                or not secrets.compare_digest(form.get("csrf", "").encode(), csrf.encode())):
             abort(403)
         action = form.get("action")
         expected = {"csrf", "action", "panel", "revision", "image_digest"}
@@ -67,14 +69,22 @@ def register(blueprint, read_work):
                 or record["revision"] != int(revision)):
             abort(409)
         binding = _binding(record, panel, digest, token)
-        now = int(time.time())
         sid = session["hq_sid"]
+        matches = True
         # Only ephemeral reservation hashes in the existing security store.
         # A new selection replaces the prior one even for identical bytes.
         with auth_db() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS photo_review_reservations (
                 session_id TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL)""")
+            # This draft table is ephemeral. Session deletion (including logout
+            # and rotation) removes its reservation in the same transaction.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS photo_review_session_deleted
+                AFTER DELETE ON sessions BEGIN
+                    DELETE FROM photo_review_reservations WHERE session_id=OLD.id;
+                END""")
             db.execute("BEGIN IMMEDIATE")
+            # Sample the clock only after acquiring the reservation write lock.
+            now = int(time.time())
             active = db.execute("SELECT expires FROM sessions WHERE id=? AND email=? AND expires>?",
                                 (sid, owner_email(), now)).fetchone()
             if active is None:
@@ -88,9 +98,13 @@ def register(blueprint, read_work):
             else:
                 saved = db.execute("SELECT binding FROM photo_review_reservations WHERE session_id=?",
                                    (sid,)).fetchone()
-                if saved is None or not secrets.compare_digest(saved["binding"], binding):
-                    abort(409)
+                matches = saved is not None and secrets.compare_digest(saved["binding"], binding)
+        # Reject after the transaction so expiry cleanup is not rolled back.
+        if not matches:
+            abort(409)
         # The caller must recheck again at actual transfer/result application;
         # this endpoint is deliberately not an approval or a provider gate.
-        return jsonify(selection=token, context_matches=True, transfer_approved=False,
-                       scope_approved=False, image_bytes_verified=False)
+        response = jsonify(selection=token, context_matches=True, transfer_approved=False,
+                           scope_approved=False, image_bytes_verified=False)
+        response.headers["Cache-Control"] = "no-store"
+        return response
