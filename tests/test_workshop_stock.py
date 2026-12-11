@@ -232,8 +232,45 @@ class WorkshopStockTests(unittest.TestCase):
                 self.assertEqual(response.status_code,400)
                 self.assertNotIn(b"Open reviewed estimate in private Quick Quote",response.data)
             self.assertNotIn(b'data-amount-pence="1151"',client.get("/",query_string=batch_query+[("quote_batch","1")]).data)
+            # Manual mix and explicit overlap; same receipt source is revalidated.
+            from hq_workshop_stock import reviewed_paint_mix_estimate
+            selected_mix = [selections[0], selections[2]]
+            with connect() as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                self.assertEqual(reviewed_paint_mix_estimate(db,selected_mix,"18.00",
+                    ["additional","included"])["total_pence"],2550)
+                self.assertIsNone(reviewed_paint_mix_estimate(db,selected_mix,"18.00",
+                    ["additional",""])["total_pence"])
+                self.assertEqual(reviewed_paint_mix_estimate(db,selected_mix,"0",
+                    ["included","included"])["total_pence"],0)
+                for bad_mix, bad_coverage in (("",["additional","included"]),
+                    ("18.001",["additional","included"]),("18",["additional"]),
+                    ("18",["additional","maybe"])):
+                    with self.assertRaises(ValueError):
+                        reviewed_paint_mix_estimate(db,selected_mix,bad_mix,bad_coverage)
+            mix_picker = [("paint_mix","18.00")]
+            mix_quote = [("page","calculator"),("quote_batch","1"),("quote_paint_mix","18.00")]
+            for (stock_id,receipt_id,used), decision in zip(selected_mix,["additional","included"]):
+                mix_picker.extend([("receipt_choice",stock_id+":"+receipt_id),("used",used),("mix_coverage",decision)])
+                mix_quote.extend([("quote_stock",stock_id),("quote_receipt",receipt_id),
+                                  ("quote_used",used),("quote_mix_coverage",decision)])
+            mix_page = client.get(picker,query_string=mix_picker)
+            self.assertEqual(mix_page.status_code,200)
+            self.assertIn("Combined estimate: £25.50",mix_page.get_data(as_text=True))
+            self.assertIn(b"already in mix, excluded",mix_page.data)
+            self.assertIn(b'data-amount-pence="2550"',client.get("/",query_string=mix_quote).data)
+            pending = client.get(picker,query_string=[(k,"" if v=="included" else v) for k,v in mix_picker])
+            self.assertIn(b"Combined estimate withheld",pending.data)
+            self.assertNotIn(b"Open reviewed estimate in private Quick Quote",pending.data)
+            self.assertNotIn(b'data-amount-pence="2550"',client.get("/",query_string=[
+                (k,"" if v=="included" else v) for k,v in mix_quote]).data)
+            self.assertNotIn(b'data-amount-pence="2550"',client.get("/",query_string=mix_quote+
+                [("quote_paint_mix","18")]).data)
+            self.assertNotIn(b"Synthetic P80 discs",app.test_client().get("/",query_string=mix_quote).data)
             self.assertEqual(rows(),baseline)
             self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
+            self.assertIn(b"Receipt estimate is unavailable",client.get("/",query_string=mix_quote).data)
             with connect() as db:
                 with self.assertRaises(ValueError):
                     reviewed_receipt_estimate_batch(db,selections)
