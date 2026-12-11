@@ -1,6 +1,7 @@
 """Synthetic authenticated context tests; no image bytes or real provider calls."""
 import os
 import tempfile
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -93,3 +94,63 @@ class PhotoReviewContextTests(unittest.TestCase):
         self.assertEqual(self.call(current, "check", selection=token).status_code, 409)
         self.assertEqual(self.call(current).status_code, 200)
         self.assertEqual(native_work_record(self.bonnet["id"]), self.bonnet)
+
+    def test_expiry_is_not_renewed_by_checks_and_expired_hash_is_removed(self):
+        response = self.call(self.door)
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        token = response.get_json()["selection"]
+        with self.client.session_transaction() as session:
+            sid = session["hq_sid"]
+        with auth_db() as db:
+            deadline = db.execute("SELECT expires FROM photo_review_reservations WHERE session_id=?",
+                                  (sid,)).fetchone()["expires"]
+        with patch("hq_photo_review_context.time.time", return_value=deadline - 1):
+            self.assertEqual(self.call(self.door, "check", selection=token).status_code, 200)
+        with auth_db() as db:
+            self.assertEqual(db.execute("SELECT expires FROM photo_review_reservations WHERE session_id=?",
+                                        (sid,)).fetchone()["expires"], deadline)
+        with patch("hq_photo_review_context.time.time", return_value=deadline):
+            self.assertEqual(self.call(self.door, "check", selection=token).status_code, 409)
+        with auth_db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM photo_review_reservations WHERE session_id=?",
+                                         (sid,)).fetchone())
+
+    def test_same_session_tabs_and_logout_invalidate_selection(self):
+        first = self.call(self.door).get_json()["selection"]
+        tab = app.test_client()
+        with self.client.session_transaction() as session:
+            credentials = dict(session)
+        with tab.session_transaction() as session:
+            session.update(credentials)
+        second = self.call(self.bonnet, panel="bonnet", client=tab).get_json()["selection"]
+        self.assertEqual(self.call(self.door, "check", selection=first).status_code, 409)
+        self.assertEqual(self.call(self.bonnet, "check", panel="bonnet",
+                                   selection=second, client=tab).status_code, 200)
+        self.assertEqual(self.client.post("/logout", data={"csrf": "test-csrf"}).status_code, 302)
+        with auth_db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM photo_review_reservations WHERE session_id=?",
+                                         (credentials["hq_sid"],)).fetchone())
+        self.assertEqual(self.call(self.bonnet, "check", panel="bonnet",
+                                   selection=second, client=tab).status_code, 302)
+
+    def test_session_rotation_removes_old_hash_and_caps_expiry(self):
+        with self.client.session_transaction() as session:
+            sid = session["hq_sid"]
+        now = int(time.time())
+        with auth_db() as db:
+            db.execute("UPDATE sessions SET expires=? WHERE id=?", (now + 30, sid))
+        token = self.call(self.door).get_json()["selection"]
+        with auth_db() as db:
+            self.assertEqual(db.execute("SELECT expires FROM photo_review_reservations WHERE session_id=?",
+                                        (sid,)).fetchone()["expires"], now + 30)
+            issue_session(db, "synthetic-owner", previous=sid)
+        with auth_db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM photo_review_reservations WHERE session_id=?",
+                                         (sid,)).fetchone())
+        self.assertEqual(self.call(self.door, "check", selection=token).status_code, 302)
+
+    def test_missing_and_non_ascii_csrf_are_rejected(self):
+        self.assertEqual(self.call(self.door, csrf="\u00e9").status_code, 403)
+        with self.client.session_transaction() as session:
+            session.pop("csrf", None)
+        self.assertEqual(self.call(self.door, csrf="not-set").status_code, 403)
