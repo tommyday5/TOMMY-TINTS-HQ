@@ -238,7 +238,11 @@ class WorkshopStockTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reviewed_receipt_estimate_batch(db,selections)
             self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
-            self.assertEqual(client.get(picker,query_string=picker_query).status_code,400)
+            stale_page = client.get(picker,query_string=picker_query)
+            self.assertEqual(stale_page.status_code,400)
+            self.assertIn(b"Previous receipt unavailable",stale_page.data)
+            self.assertIn(('value="'+item(discs)+":"+pack+'" selected').encode(),stale_page.data)
+            self.assertNotIn(b"Open reviewed estimate in private Quick Quote",stale_page.data)
             self.assertIn(b"Receipt estimate is unavailable",client.get("/",query_string=batch_query).data)
 
     def test_receipt_preview_prefills_review_and_posts_only_on_explicit_current_confirmation(self):
