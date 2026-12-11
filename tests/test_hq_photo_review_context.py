@@ -1,0 +1,95 @@
+"""Synthetic authenticated context tests; no image bytes or real provider calls."""
+import os
+import tempfile
+import unittest
+import uuid
+from unittest.mock import patch
+
+from app import app
+from hq_auth import issue_session
+from hq_auth_store import auth_db
+from hq_native_work import create_native_work, native_work_record, update_native_work
+
+
+class PhotoReviewContextTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {
+            "HQ_DATA_DIR": tmp.name, "HQ_SESSION_SECRET": "synthetic-test",
+            "GOOGLE_CLIENT_ID": "synthetic", "GOOGLE_CLIENT_SECRET": "synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL": "owner@example.invalid",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.client = self.login()
+        with app.app_context():
+            self.door = native_work_record(create_native_work(dict(
+                operation_id=uuid.uuid4().hex, customer_id="", vehicle_id="",
+                customer_name="Synthetic trade", email="fixture@example.invalid",
+                phone="07700 900001", make="Synthetic", model="Example",
+                model_year="2022", registration="AB22 AAA", kind="job",
+                service="Bodywork & Paint", customer_tier="trade",
+                notes="Door fixture", preferred_date="", preferred_time="")))
+            self.bonnet = native_work_record(create_native_work(dict(
+                operation_id=uuid.uuid4().hex, customer_id=self.door["customer_id"],
+                vehicle_id=self.door["vehicle_id"], kind="quote",
+                service="Bodywork & Paint", customer_tier="trade",
+                notes="Unquoted bonnet fixture", preferred_date="", preferred_time="")))
+
+    def login(self):
+        client = app.test_client()
+        with auth_db() as db:
+            sid = issue_session(db, "synthetic-owner")
+        with client.session_transaction() as s:
+            s.update(hq_sid=sid, csrf="test-csrf", google_sub="synthetic-owner")
+        return client
+
+    def call(self, record, action="select", panel="front_left_door", client=None, **overrides):
+        form = dict(csrf="test-csrf", action=action, panel=panel,
+                    revision=str(record["revision"]), image_digest="a" * 64)
+        form.update(overrides)
+        return (client or self.client).post(
+            "/hq/work/" + record["id"] + "/photo-review-context", data=form)
+
+    def test_same_bytes_do_not_carry_context_between_work_records_or_back(self):
+        door = self.call(self.door)
+        self.assertEqual(door.status_code, 200)
+        body = door.get_json()
+        for field in ("transfer_approved", "scope_approved", "image_bytes_verified"):
+            self.assertIs(body[field], False)
+        old = body["selection"]
+        self.assertEqual(self.call(self.door, "check", selection=old).status_code, 200)
+        self.assertEqual(self.call(self.bonnet, "check", selection=old).status_code, 409)
+        self.assertEqual(self.call(self.door, "check", panel="bonnet", selection=old).status_code, 409)
+        self.assertEqual(self.call(self.door, "check", selection=old, image_digest="b"*64).status_code, 409)
+        bonnet = self.call(self.bonnet, panel="bonnet").get_json()["selection"]
+        self.assertEqual(self.call(self.door, "check", selection=old).status_code, 409)
+        self.assertEqual(self.call(self.bonnet, "check", panel="bonnet", selection=bonnet).status_code, 200)
+        new_door = self.call(self.door).get_json()["selection"]
+        self.assertNotEqual(old, new_door)
+        self.assertEqual(self.call(self.door, "check", selection=old).status_code, 409)
+        self.assertEqual(self.call(self.bonnet, "check", panel="bonnet", selection=bonnet).status_code, 409)
+        self.assertEqual(self.call(self.door, "check", selection=new_door).status_code, 200)
+        self.assertEqual(native_work_record(self.door["id"]), self.door)
+        self.assertEqual(native_work_record(self.bonnet["id"]), self.bonnet)
+
+    def test_scope_revision_session_and_input_guards(self):
+        token = self.call(self.door).get_json()["selection"]
+        self.assertEqual(self.call(self.door, "check", selection=token, client=self.login()).status_code, 409)
+        self.assertEqual(self.call(self.door, client=app.test_client()).status_code, 302)
+        self.assertEqual(self.call(self.door, csrf="wrong").status_code, 403)
+        self.assertEqual(self.call(self.door, image_digest="not-a-digest").status_code, 400)
+        self.assertEqual(self.call(self.door, panel="any text").status_code, 400)
+        self.assertEqual(self.call(self.door, photo_bytes="synthetic").status_code, 400)
+        with app.app_context():
+            update_native_work(self.door["id"], dict(
+                notes="Revised door fixture", service="Bodywork & Paint",
+                customer_tier="trade", preferred_date="", preferred_time=""),
+                self.door["revision"])
+        current = native_work_record(self.door["id"])
+        self.assertGreater(current["revision"], self.door["revision"])
+        self.assertEqual(self.call(self.door, "check", selection=token).status_code, 409)
+        self.assertEqual(self.call(current, "check", selection=token).status_code, 409)
+        self.assertEqual(self.call(current).status_code, 200)
+        self.assertEqual(native_work_record(self.bonnet["id"]), self.bonnet)
