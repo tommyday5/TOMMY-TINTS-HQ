@@ -144,6 +144,102 @@ class NativeWorkTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivables").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 0)
 
+    def test_photo_handoff_native_baseline_keeps_same_customer_jobs_separate(self):
+        """Existing authenticated routes only; photo review binding is a later gate."""
+        from hq_receivables import save as save_invoice
+        from hq_work_cost_overview import cost_overview_snapshot
+        from hq_work_cost_pdf import render
+        self.login()
+        door_response = self.post(dict(self.payload, kind="job", customer_tier="trade",
+                                       notes="Synthetic door repair"))
+        self.assertEqual(door_response.status_code, 303)
+        door_id = door_response.headers["Location"].split("/")[3]
+        door = native_work_record(door_id)
+        bonnet_response = self.post(dict(operation_id=uuid.uuid4().hex, kind="job",
+            customer_id=door["customer_id"], vehicle_id=door["vehicle_id"],
+            customer_tier="trade", service="Bodywork & Paint",
+            notes="Synthetic bonnet repaint; paint reaction and welding unreviewed"))
+        self.assertEqual(bonnet_response.status_code, 303)
+        bonnet_id = bonnet_response.headers["Location"].split("/")[3]
+        self.assertNotEqual(door_id, bonnet_id)
+        bonnet = native_work_record(bonnet_id)
+        self.assertEqual(door["customer_id"], bonnet["customer_id"])
+        self.assertEqual(door["vehicle_id"], bonnet["vehicle_id"])
+
+        def submit(work_id, action, revision, **fields):
+            return self.client.post("/hq/work/" + work_id + "/review",
+                data=dict(csrf="test-csrf", action=action, revision=str(revision), **fields))
+
+        for action, revision, fields in (
+            ("plan", 0, dict(planned_minutes="180", planned_material="21", planned_sale_rate="70")),
+            ("amounts", 1, dict(price="275", deposit="0")),
+            ("review", 2, {}),
+            ("approve", 3, dict(confirm="yes")),
+        ):
+            self.assertEqual(submit(door_id, action, revision, **fields).status_code, 303)
+        self.assertEqual(submit(bonnet_id, "plan", 0, planned_minutes="240",
+            planned_material="32", planned_sale_rate="70").status_code, 303)
+        self.assertEqual(submit(bonnet_id, "approve", 1, confirm="yes").status_code, 400)
+        self.assertEqual(submit(bonnet_id, "review", 1).status_code, 400)
+
+        cost_overview_snapshot(door_id)
+        with connect() as db:
+            db.execute("""INSERT INTO hq_work_time_entries
+                (entry_id,work_id,operation_id,payload_fingerprint,minutes,stage,note,
+                 hourly_cost_pence,actor_fingerprint,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (uuid.uuid4().hex, door_id, uuid.uuid4().hex, "fixture", 195, "repair", "",
+                 2400, "fixture", "2026-12-01T12:00:00Z"))
+            db.execute("""INSERT INTO hq_work_material_entries
+                (entry_id,work_id,operation_id,payload_fingerprint,material_name,quantity_milli,
+                 unit,actual_cost_pence,source_note,actor_fingerprint,created_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (uuid.uuid4().hex, door_id, uuid.uuid4().hex, "fixture", "Synthetic door abrasive",
+                 1000, "each", 175, "", "fixture", "2026-12-01T12:00:00Z"))
+        with patch("hq_receivables.storage_ready", return_value=True):
+            self.assertEqual(save_invoice(dict(id=uuid.uuid4().hex, operation_id=uuid.uuid4().hex,
+                customer_id=door["customer_id"], work_id=door_id, revision=0,
+                invoice_ref="SYN-DOOR-ONLY", issue_date="2026-12-01", due_date="2026-12-10",
+                amount_pence=27500, status="issued", memo="", archived=False)), 1)
+
+        before = {w: native_work_record(w) for w in (door_id, bonnet_id)}
+        d, b = cost_overview_snapshot(door_id), cost_overview_snapshot(bonnet_id)
+        self.assertEqual((d["labour_minutes"], d["material_known_pence"],
+                          d["approved_sale_price"]), (195, 175, 27500))
+        self.assertEqual(b["status"], "draft")
+        self.assertEqual(b["workshop_plan_comparison"]["pricing_basis_pence"], 31200)
+        self.assertEqual((b["labour_minutes"], b["material_entry_count"],
+                          b["expense_entry_count"]), (0, 0, 0))
+        self.assertIsNone(b["material_known_pence"])
+        self.assertIsNone(b["price_pence"])
+        self.assertIsNone(b["approved_sale_price"])
+        self.assertIsNone(b["original_labour_review"])
+        self.assertIsNone(b["final_profit_pence"])
+        self.assertFalse(b["payment_verified"])
+        self.assertFalse(d["payment_verified"])
+
+        # Check actual private PDF renderer inputs on alternating authenticated routes.
+        with patch("hq_work_cost_pdf.render", wraps=render) as renderer, \
+                patch("hq_provider_receipts.storage_ready", return_value=True), \
+                patch("requests.get") as provider_get, patch("requests.post") as provider_post:
+            for work_id, expected in ((door_id, d), (bonnet_id, b), (door_id, d)):
+                pdf_url = "/hq/work/" + work_id + "/costs.pdf"
+                self.assertEqual(app.test_client().get(pdf_url).status_code, 302)
+                pdf = self.client.get(pdf_url)
+                self.assertEqual(pdf.status_code, 200)
+                self.assertEqual(pdf.mimetype, "application/pdf")
+                self.assertEqual(pdf.headers["Cache-Control"], "private, no-store")
+                self.assertEqual(renderer.call_args.args[0], expected)
+                receipt_url = "/hq/finance/work-receipt-coverage?work=" + work_id
+                page = self.client.get(receipt_url)
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(b"SYN-DOOR-ONLY" in page.data, work_id == door_id)
+            provider_get.assert_not_called()
+            provider_post.assert_not_called()
+        for work_id, original in before.items():
+            self.assertEqual(native_work_record(work_id), original)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_receivable_allocations").fetchone()[0], 0)
+
     def test_job_receipt_coverage_separates_reported_payment_methods(self):
         from hq_receivables import save as save_invoice
         from hq_receivable_payments import save as save_allocation
