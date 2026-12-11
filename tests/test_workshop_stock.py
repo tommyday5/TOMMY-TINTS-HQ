@@ -178,6 +178,7 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertIn("Choose one receipt",duplicate)
             self.assertNotIn("Estimated cost used:",duplicate)
             self.assertEqual(app.test_client().get(discs,query_string=dict(preview_receipt=pack,preview_usage="15")).status_code,302)
+            self.assertEqual(rows(),baseline)
             from hq_workshop_stock import reviewed_receipt_estimate_batch
             # Half-penny lines must be summed exactly, not rounded individually.
             fluid2, can2 = material("Synthetic second fluid","ml","1.5","0.01")
@@ -186,6 +187,7 @@ class WorkshopStockTests(unittest.TestCase):
             selections = [(item(discs),pack,"15"),(item(other),other_pack,"5"),
                           (item(fluid),can,"0.75"),(item(fluid2),can2,"0.75")]
             with connect() as db:
+                db.execute("PRAGMA query_only=ON")
                 db.execute("BEGIN")
                 result = reviewed_receipt_estimate_batch(db,selections)
                 self.assertEqual(result["total_pence"],1151)
