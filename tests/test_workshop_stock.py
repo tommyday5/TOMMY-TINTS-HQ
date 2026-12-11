@@ -61,6 +61,57 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertIn(b"Physical quantity not counted",client.get(url).data)
             self.assertEqual(finance(),baseline)
 
+    def test_catalogue_usual_pack_http_plan_is_explicit(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-pack-http-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client = app.test_client()
+            path = "/hq/workshop-stock"
+            shopping = path + "/shopping"
+            item = uuid.uuid4().hex
+            self.assertEqual(client.get(shopping).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            self.assertEqual(client.post(path,data=dict(csrf="test-csrf",confirm="yes",
+                action="create_catalogue",revision="0",operation=item,
+                label="Synthetic fluid",unit="ml",service_group="bodywork",
+                catalogue_pack="500")).status_code,303)
+            def snapshot():
+                with connect() as db:
+                    return tuple(tuple(tuple(row) for row in db.execute("SELECT * FROM "+table))
+                        for table in ("hq_workshop_stock","hq_workshop_stock_events",
+                            "finance_transactions","finance_bills","finance_plan"))
+            baseline = snapshot()
+            def plan(action, revision, **fields):
+                return client.post(shopping,data=dict(csrf="test-csrf",item_id=item,
+                    action=action,revision=str(revision),**fields))
+            self.assertEqual(plan("low",0).status_code,303)
+            self.assertEqual(plan("low",0).status_code,303)
+            for _ in range(2):
+                page = client.get(shopping)
+                self.assertEqual(page.status_code,200)
+                self.assertIn(b'data-usual-pack="500.000"',page.data)
+                self.assertIn(b"Pack and quantity not yet chosen",page.data)
+            with connect() as db:
+                rows = db.execute("SELECT pack_size,packs,revision FROM hq_workshop_restock").fetchall()
+                self.assertEqual([tuple(row) for row in rows],[(None,None,1)])
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="500",packs="").status_code,409)
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="1000",packs="1").status_code,303)
+            for _ in range(2):
+                page = client.get(shopping)
+                self.assertEqual(page.status_code,200)
+                self.assertIn(b"1 \xc3\x97 1000.000 ml",page.data)
+                self.assertNotIn(b'data-usual-pack="500.000"',page.data)
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="500",packs="1").status_code,409)
+            with connect() as db:
+                rows = db.execute("SELECT pack_size,packs,revision FROM hq_workshop_restock").fetchall()
+                self.assertEqual([tuple(row) for row in rows],[(1000000,1,2)])
+            self.assertEqual(snapshot(),baseline)
+
     def test_receipt_unit_cost_preview_is_exact_owner_only_and_read_only(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
             "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
