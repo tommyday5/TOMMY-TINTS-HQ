@@ -545,6 +545,7 @@ def register(bp):
                     opt["choice"] = opt["item_id"] + ":" + opt["operation"]
                     opt["received"] = format(Decimal(opt["delta"])/1000, "f")
                     opt["cost"] = _pounds(opt["purchase_pence"])
+                available_choices = {opt["choice"] for opt in options}
                 if submitted and error is None:
                     try:
                         triples = []
@@ -554,6 +555,8 @@ def register(bp):
                             parts = choice.split(":")
                             if len(parts) != 2 or not quantity:
                                 raise ValueError("Choose a receipt and enter a quantity for every used row")
+                            if choice not in available_choices:
+                                raise ValueError("A selected receipt is no longer in the available list. Choose it again or clear that row before reviewing.")
                             triples.append((parts[0], parts[1], quantity))
                         result = reviewed_receipt_estimate_batch(db, triples)
                         args = [("page", "calculator"), ("quote_batch", "1")]
@@ -563,7 +566,7 @@ def register(bp):
                     except ValueError as exc:
                         error = str(exc)
                 return render_template("hq_workshop_estimate.html", options=options,
-                    truncated=truncated, selected=(selected + [("", "")]*12)[:12],
+                    truncated=truncated, available_choices=available_choices, selected=(selected + [("", "")]*12)[:12],
                     result=result, handoff=handoff, error=error), (400 if error else 200), {
                     "Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer",
                     "X-Robots-Tag":"noindex, nofollow"}
