@@ -154,3 +154,29 @@ class PhotoReviewContextTests(unittest.TestCase):
         with self.client.session_transaction() as session:
             session.pop("csrf", None)
         self.assertEqual(self.call(self.door, csrf="not-set").status_code, 403)
+
+    def test_mirror_replacement_rejects_photo_path_and_retires_previous_selection(self):
+        # Same customer/vehicle and identical claimed bytes do not preserve a
+        # door reservation when the owner switches to a manual-only component.
+        for mirror in ("mirror", "mirror_replacement", "front_left_mirror"):
+            with self.subTest(panel=mirror):
+                old = self.call(self.door).get_json()["selection"]
+                denied = self.call(self.bonnet, panel=mirror, csrf="wrong")
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(self.call(self.door, "check", selection=old).status_code, 200)
+                rejected = self.call(self.bonnet, panel=mirror)
+                self.assertEqual(rejected.status_code, 400)
+                self.assertEqual(rejected.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(rejected.get_json(), {
+                    "error": "unsupported_photo_panel",
+                    "manual_estimate_only": True,
+                    "transfer_approved": False,
+                    "scope_approved": False,
+                    "image_bytes_verified": False,
+                })
+                self.assertEqual(self.call(self.door, "check", selection=old).status_code, 409)
+                self.assertEqual(self.call(self.bonnet, "check", panel=mirror,
+                                           selection=old).status_code, 400)
+                self.assertEqual(native_work_record(self.door["id"]), self.door)
+                self.assertEqual(native_work_record(self.bonnet["id"]), self.bonnet)
+        self.assertEqual(self.call(self.bonnet, panel="bonnet").status_code, 200)
