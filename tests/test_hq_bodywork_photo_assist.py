@@ -18,9 +18,15 @@ def preview(*, width=2, height=1, raw=b"\x00\xff\x20\x00\x00\x30\xff", metadata=
     ))
 
 
+def entry(number=1, **overrides):
+    body = dict(photo_number=number, photo_quality="usable", visible_observations=["dent"],
+                inspection_unknowns=["blend_or_colour_match", "inner_damage"])
+    body.update(overrides)
+    return body
+
+
 def assessment(**overrides):
-    body = dict(photo_quality="usable", visible_observations=["dent"],
-                inspection_unknowns=["blend_or_colour_match", "inner_damage"], next_view="adjacent_panels")
+    body = dict(photos=[entry()], matching="single", next_view="adjacent_panels")
     body.update(overrides)
     return {"status": "completed", "output": [
         {"type": "reasoning"},
@@ -28,12 +34,25 @@ def assessment(**overrides):
     ]}
 
 
+def prepare(previews, **kwargs):
+    _, digest = photo.reviewed_preview_set(previews)
+    kwargs.setdefault("reviewed_digest", digest)
+    return photo.prepare_request(previews, **kwargs)
+
+
+def parse(response, previews=None, **kwargs):
+    previews = [preview()] if previews is None else previews
+    _, digest = photo.reviewed_preview_set(previews)
+    kwargs.setdefault("submitted_digest", digest)
+    return photo.parse_observations(response, current_previews=previews, **kwargs)
+
+
 class BodyworkPhotoContractTest(unittest.TestCase):
     def test_explicit_transfer_exact_attachment_and_no_metadata(self):
         for consent in (None, False, "true", 1):
             with self.assertRaisesRegex(ValueError, "Confirm"):
-                photo.prepare_request([preview()], model="synthetic", approved_transfer=consent)
-        result = photo.prepare_request([preview()], model="synthetic", approved_transfer=True)
+                prepare([preview()], model="synthetic", approved_transfer=consent)
+        result = prepare([preview()], model="synthetic", approved_transfer=True)
         self.assertIs(result["store"], False)
         self.assertNotIn("tools", result)
         schema = result["text"]["format"]
@@ -41,15 +60,15 @@ class BodyworkPhotoContractTest(unittest.TestCase):
         self.assertIs(schema["schema"]["additionalProperties"], False)
         self.assertNotIn("selling_price", schema["schema"]["properties"])
         contents = result["input"][0]["content"]
-        self.assertEqual([x["type"] for x in contents], ["input_text", "input_image"])
-        sent = base64.b64decode(contents[1]["image_url"].split(",", 1)[1])
+        self.assertEqual([x["type"] for x in contents], ["input_text", "input_text", "input_image"])
+        sent = base64.b64decode(contents[2]["image_url"].split(",", 1)[1])
         self.assertEqual(sent, preview(metadata=False))
         self.assertNotIn(b"private", sent)
 
     def test_reject_malformed_oversized_or_nonstill_input(self):
         valid = preview(metadata=False)
         with self.assertRaisesRegex(ValueError, "one to three"):
-            photo.prepare_request([valid] * 4, model="synthetic", approved_transfer=True)
+            prepare([valid] * 4, model="synthetic", approved_transfer=True)
         for bad in (
             "https://example.invalid/ph.png", valid + b"TRAILER", valid[:-1],
             preview(width=1601), preview(raw=b"\x00" * 10_000), preview(raw=b"\x05" + b"\x00" * 6),
@@ -61,19 +80,19 @@ class BodyworkPhotoContractTest(unittest.TestCase):
                 photo.normalized_preview(bad)
 
     def test_only_observations_unknowns_and_private_review_support(self):
-        result = photo.parse_observations(assessment())
-        self.assertEqual(result["visible_observations"], ["dent"])
-        self.assertEqual(result["inspection_unknowns"], ["blend_or_colour_match", "inner_damage"])
+        result = parse(assessment())
+        self.assertEqual(result["photos"][0]["visible_observations"], ["dent"])
+        self.assertEqual(result["photos"][0]["inspection_unknowns"], ["blend_or_colour_match", "inner_damage"])
         self.assertTrue(result["owner_review_required"])
         self.assertTrue(result["hidden_damage_not_assessed"])
         self.assertFalse(result["scope_confirmed"])
         for key in ("estimated_hours", "materials_estimate", "recommended_price_pence",
                     "protected_floor_pence", "headroom_pence"):
             self.assertIsNone(result[key])
-        inadequate = photo.parse_observations(
-            assessment(photo_quality="inadequate", visible_observations=[], next_view="wide_panel")
+        inadequate = parse(
+            assessment(photos=[entry(photo_quality="inadequate", visible_observations=[])], next_view="wide_panel")
         )
-        self.assertEqual(inadequate["visible_observations"], [])
+        self.assertEqual(inadequate["photos"][0]["visible_observations"], [])
 
     def test_refusal_incomplete_duplicate_or_fabricated_output_is_rejected(self):
         repeated_field = assessment()
@@ -84,10 +103,59 @@ class BodyworkPhotoContractTest(unittest.TestCase):
             {"status": "completed", "output": [{"type": "message", "content": [{"type": "refusal"}]}]},
             {"status": "completed", "output": [{"type": "function_call"}]},
             repeated_field, assessment(price=375), assessment(hours=4), assessment(materials="paint"),
-            assessment(visible_observations=["dent", "dent"]),
-            assessment(visible_observations=[{"registration": "A1"}]),
-            assessment(photo_quality="inadequate"), assessment(inspection_unknowns=["no_hidden_damage"]),
+            assessment(photos=[entry(visible_observations=["dent", "dent"])]),
+            assessment(photos=[entry(visible_observations=[{"registration": "A1"}])]),
+            assessment(photos=[entry(photo_quality="inadequate")]), assessment(photos=[entry(inspection_unknowns=["no_hidden_damage"])]),
         )
         for answer in bad:
             with self.subTest(answer=answer), self.assertRaises(ValueError):
-                photo.parse_observations(answer)
+                parse(answer)
+
+    def test_clear_dent_and_blurred_wide_photo_are_not_pooled(self):
+        # Synthetic pixel previews and mocked model findings, not a vision accuracy test.
+        photos = [preview(), preview(raw=b"\x00" * 7)]
+        response = assessment(photos=[
+            entry(), entry(2, photo_quality="inadequate", visible_observations=[],
+                           inspection_unknowns=["panel_alignment", "inner_damage", "blend_or_colour_match"]),
+        ], matching="uncertain", next_view="wide_panel")
+        result = parse(response, photos)
+        self.assertEqual(result["photos"][0]["visible_observations"], ["dent"])
+        self.assertEqual(result["photos"][1]["visible_observations"], [])
+        self.assertEqual(result["next_view"], "wide_panel")
+        self.assertEqual(result["review_action"], "select_matching_photos")
+        self.assertFalse(result["pooling_allowed"])
+        self.assertFalse(result["scope_confirmed"])
+        self.assertIsNone(result["estimated_hours"])
+        self.assertNotIn("visible_observations", result)
+        for bad in [
+            assessment(photos=[entry(), entry(2, photo_quality="inadequate",
+                        visible_observations=["possible_body_line_change"])], matching="uncertain"),
+            assessment(photos=[entry(), entry(2, photo_quality="limited",
+                        visible_observations=["panel_gap_visible"])], matching="appears_matching"),
+            assessment(photos=[entry(), entry(1)], matching="conflicting"),
+            assessment(photos=[entry()], matching="single"),
+            assessment(photos=[entry(), entry(2, photo_quality="inadequate",
+                        visible_observations=[])], matching="uncertain", next_view="none"),
+        ]:
+            with self.assertRaises(ValueError):
+                parse(bad, photos)
+        conflict = parse(assessment(photos=[entry(), entry(2)], matching="conflicting"), photos)
+        self.assertEqual(conflict["review_action"], "select_matching_photos")
+        self.assertFalse(conflict["pooling_allowed"])
+
+    def test_review_digest_binds_exact_normalized_pixels_and_order(self):
+        first, second = preview(), preview(raw=b"\x00" * 7)
+        normalized, digest = photo.reviewed_preview_set([first, second])
+        request = photo.prepare_request([first, second], model="synthetic",
+                                        approved_transfer=True, reviewed_digest=digest)
+        images = [x for x in request["input"][0]["content"] if x["type"] == "input_image"]
+        self.assertEqual(tuple(base64.b64decode(x["image_url"].split(",", 1)[1])
+                               for x in images), normalized)
+        for changed in ([second, first], [first], [first, preview(raw=b"\x00" + b"\x01" * 6)]):
+            with self.assertRaisesRegex(ValueError, "exact current"):
+                photo.prepare_request(changed, model="synthetic", approved_transfer=True,
+                                      reviewed_digest=digest)
+            with self.assertRaisesRegex(ValueError, "Photos changed"):
+                photo.parse_observations(assessment(), submitted_digest=digest, current_previews=changed)
+        with self.assertRaisesRegex(ValueError, "exact current"):
+            photo.prepare_request([first, second], model="synthetic", approved_transfer=True)
