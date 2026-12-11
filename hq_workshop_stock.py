@@ -128,14 +128,49 @@ def reviewed_receipt_estimate_batch(db, selections):
     return dict(lines=lines, total_pence=total, total=_pounds(total))
 
 
-def quote_receipt_batch_handoff(selections):
+def reviewed_paint_mix_estimate(db, selections, raw_mix, coverage):
+    """Manual mix cost plus explicitly non-overlapping receipt costs; no writes.
+
+    Each selected receipt must be reviewed as additional, included or unknown.
+    Unknown overlap withholds the combined figure instead of guessing.
+    """
+    mix = number(raw_mix, 2, MAX_COST)
+    if not isinstance(coverage, (tuple, list)) or len(coverage) != len(selections):
+        raise ValueError("Review paint mix overlap for every selected receipt")
+    if any(value not in ("additional", "included", "") for value in coverage):
+        raise ValueError("Review paint mix overlap for every selected receipt")
+    reviewed = reviewed_receipt_estimate_batch(db, selections)
+    for line, decision in zip(reviewed["lines"], coverage):
+        line["mix_coverage"] = decision
+    result = dict(lines=reviewed["lines"], receipt_subtotal=reviewed["total"],
+                  paint_mix=_pounds(mix), total=None, total_pence=None)
+    if "" in coverage:
+        return result
+    additional = [selection for selection, decision in zip(selections, coverage)
+                  if decision == "additional"]
+    extra = reviewed_receipt_estimate_batch(db, additional)["total_pence"] if additional else 0
+    total = mix + extra
+    if total > MAX_COST:
+        raise ValueError("Combined estimate exceeds the allowed limit")
+    return dict(result, total=_pounds(total), total_pence=total,
+                additional_subtotal=_pounds(extra))
+
+
+def quote_receipt_batch_handoff(selections, *, raw_mix=None, coverage=None):
     """Revalidate explicit receipt choices in a consistent, read-only snapshot."""
     if not storage_ready():
         raise ValueError("Workshop Stock is unavailable")
     with closing(connect()) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        return reviewed_receipt_estimate_batch(db, selections)
+        if raw_mix is None:
+            if coverage is not None:
+                raise ValueError("Paint mix cost is missing")
+            return reviewed_receipt_estimate_batch(db, selections)
+        result = reviewed_paint_mix_estimate(db, selections, raw_mix, coverage)
+        if result["total_pence"] is None:
+            raise ValueError("Review unresolved paint mix overlap")
+        return result
 
 
 def quote_receipt_handoff(item_id, receipt, used):
@@ -522,7 +557,12 @@ def register(bp):
         quantities = request.args.getlist("used")
         error, result, handoff = None, None, None
         selected = []
-        submitted = bool(choices or quantities)
+        mix_values = request.args.getlist("paint_mix")
+        mix = mix_values[0] if len(mix_values) == 1 else ""
+        coverage = request.args.getlist("mix_coverage")
+        submitted = bool(choices or quantities or mix_values or coverage)
+        if len(mix_values) > 1 or (coverage and len(coverage) != len(choices)):
+            error = "Review one paint mix amount and one overlap choice per row."
         if submitted:
             if not 1 <= len(choices) == len(quantities) <= 12:
                 error = "Review one to twelve receipt and quantity pairs."
@@ -548,25 +588,35 @@ def register(bp):
                 available_choices = {opt["choice"] for opt in options}
                 if submitted and error is None:
                     try:
-                        triples = []
-                        for choice, quantity in selected:
-                            if not choice and not quantity:
+                        triples, reviewed_coverage = [], []
+                        for i, (choice, quantity) in enumerate(selected):
+                            decision = coverage[i] if coverage else ""
+                            if not choice and not quantity and not decision:
                                 continue
+                            if not mix and decision:
+                                raise ValueError("Enter the manual paint mix amount or clear its overlap choices")
                             parts = choice.split(":")
                             if len(parts) != 2 or not quantity:
                                 raise ValueError("Choose a receipt and enter a quantity for every used row")
                             if choice not in available_choices:
                                 raise ValueError("A selected receipt is no longer in the available list. Choose it again or clear that row before reviewing.")
                             triples.append((parts[0], parts[1], quantity))
-                        result = reviewed_receipt_estimate_batch(db, triples)
-                        args = [("page", "calculator"), ("quote_batch", "1")]
-                        for item_id, receipt, used in triples:
-                            args.extend([("quote_stock", item_id), ("quote_receipt", receipt), ("quote_used", used)])
-                        handoff = "/?" + urlencode(args) + "#receipt-quote-handoff"
+                            reviewed_coverage.append(decision)
+                        result = (reviewed_paint_mix_estimate(db, triples, mix, reviewed_coverage)
+                                  if mix else reviewed_receipt_estimate_batch(db, triples))
+                        if result["total_pence"] is not None:
+                            args = [("page", "calculator"), ("quote_batch", "1")]
+                            for item_id, receipt, used in triples:
+                                args.extend([("quote_stock", item_id), ("quote_receipt", receipt), ("quote_used", used)])
+                            if mix:
+                                args.append(("quote_paint_mix", mix))
+                                args.extend(("quote_mix_coverage", decision) for decision in reviewed_coverage)
+                            handoff = "/?" + urlencode(args) + "#receipt-quote-handoff"
                     except ValueError as exc:
                         error = str(exc)
                 return render_template("hq_workshop_estimate.html", options=options,
                     truncated=truncated, available_choices=available_choices, selected=(selected + [("", "")]*12)[:12],
+                    mix=mix, coverage=(coverage + [""]*12)[:12],
                     result=result, handoff=handoff, error=error), (400 if error else 200), {
                     "Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer",
                     "X-Robots-Tag":"noindex, nofollow"}

@@ -151,9 +151,9 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 {% if quote_receipt_candidate %}
 <div id="receipt-quote-handoff" data-amount-pence="{{ quote_receipt_candidate.total_pence }}">
 {% if quote_receipt_candidate.lines is defined %}
-<p>Combined receipt-based estimate: <strong>{{ quote_receipt_candidate.total }}</strong>. Exact proportions summed before rounding. Individual displayed amounts are rounded.</p>
-<ul>{% for line in quote_receipt_candidate.lines %}<li>{{ line.material }} — {{ line.used }} {{ line.unit }} — {{ line.total }} (receipt {{ line.reference }})</li>{% endfor %}</ul>
-<p>Selected consumables only, not a complete job estimate. Include the actual Octoral mix separately; do not duplicate costs already in Materials or Consumables. Estimate only, not a replacement price or stock movement.</p>
+{% if quote_receipt_candidate.paint_mix is defined %}<p>Combined manual paint mix and reviewed additional receipts: <strong>{{ quote_receipt_candidate.total }}</strong>. Paint mix {{ quote_receipt_candidate.paint_mix }}; additional receipts {{ quote_receipt_candidate.additional_subtotal }}.</p>{% else %}<p>Combined receipt-based estimate: <strong>{{ quote_receipt_candidate.total }}</strong>. Exact proportions summed before rounding. Individual displayed amounts are rounded.</p>{% endif %}
+<ul>{% for line in quote_receipt_candidate.lines %}<li>{{ line.material }} — {{ line.used }} {{ line.unit }} — {{ line.total }} (receipt {{ line.reference }}){% if line.mix_coverage is defined %} — {{ "additional" if line.mix_coverage=="additional" else "already in mix, excluded" }}{% endif %}</li>{% endfor %}</ul>
+<p>Selected consumables only, not a complete job estimate. {% if quote_receipt_candidate.paint_mix is not defined %}Include the actual Octoral mix separately;{% else %}The manual paint mix is included; do not add it again.{% endif %} Do not duplicate costs already in Materials or Consumables. Estimate only, not a replacement price or stock movement.</p>
 {% else %}
 <p>Receipt-based cost estimate: <strong>{{ quote_receipt_candidate.total }}</strong> for {{ quote_receipt_candidate.used }} {{ quote_receipt_candidate.unit }} of {{ quote_receipt_candidate.material }}. Source: recorded receipt {{ quote_receipt_candidate.reference }}. Estimate only, not a replacement price.</p>
 {% endif %}
@@ -982,15 +982,23 @@ text-decoration:none;font-weight:700}</style></head><body>
 <p><a href="/login">Sign in with Google</a></p><script defer src="/static/hq-passkeys.js"></script></body></html>""", build_version(), automatic=True)
     version = build_version()
     handoff_fields = ("quote_stock", "quote_receipt", "quote_used")
-    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in (*handoff_fields, "quote_batch"))
+    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in (*handoff_fields, "quote_batch", "quote_paint_mix", "quote_mix_coverage"))
     quote_receipt_candidate = None
     if has_receipt_handoff:
         pieces = [request.args.getlist(k) for k in handoff_fields]
         try:
             if request.args.getlist("quote_batch") == ["1"] and 1 <= len(pieces[0]) <= 12 and len({len(p) for p in pieces}) == 1:
                 from hq_workshop_stock import quote_receipt_batch_handoff
-                quote_receipt_candidate = quote_receipt_batch_handoff(list(zip(*pieces)))
-            elif "quote_batch" not in request.args and all(len(p) == 1 for p in pieces):
+                mixes = request.args.getlist("quote_paint_mix")
+                coverage = request.args.getlist("quote_mix_coverage")
+                if mixes or coverage:
+                    if len(mixes) != 1 or len(coverage) != len(pieces[0]):
+                        raise ValueError("Review exact mix cost and overlap choices")
+                    quote_receipt_candidate = quote_receipt_batch_handoff(
+                        list(zip(*pieces)), raw_mix=mixes[0], coverage=coverage)
+                else:
+                    quote_receipt_candidate = quote_receipt_batch_handoff(list(zip(*pieces)))
+            elif not any(k in request.args for k in ("quote_batch", "quote_paint_mix", "quote_mix_coverage")) and all(len(p) == 1 for p in pieces):
                 from hq_workshop_stock import quote_receipt_handoff
                 quote_receipt_candidate = quote_receipt_handoff(*(p[0] for p in pieces))
         except (ValueError, OSError, sqlite3.Error):
