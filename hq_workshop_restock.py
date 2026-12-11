@@ -33,7 +33,10 @@ def schema(db):
 def rows(db):
     return [dict(r, group_label=LABELS[r["service_group"]]) for r in db.execute("""SELECT s.id,s.label,s.unit,s.archived,
         COALESCE(g.service_group,'unallocated') AS service_group,
-        s.quantity AS stock_quantity,r.signal,r.priority,r.pack_size,r.packs,
+        (SELECT json_extract(e.payload,'$.catalogue_pack')
+           FROM hq_workshop_stock_events e
+           WHERE e.item_id=s.id AND e.action='create_catalogue'
+           LIMIT 1) AS usual_pack,r.signal,r.priority,r.pack_size,r.packs,
         r.checked,r.active,r.revision,r.updated_at
         FROM hq_workshop_stock s LEFT JOIN hq_workshop_restock r ON r.item_id=s.id
         LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
@@ -89,8 +92,8 @@ def apply(db, form):
             if packs_text and not re.fullmatch(r"[1-9][0-9]{0,3}",packs_text):
                 raise ValueError("Enter a whole positive pack count (up to 9999)")
             packs = int(packs_text) if packs_text else None
-            if size == 0:
-                raise ValueError("Pack size must be positive or blank")
+            if size == 0 or (size is not None and item["unit"] == "each" and size % 1000):
+                raise ValueError("Pack size must be positive, whole for each, or blank")
             if (size is None) != (packs is None):
                 raise ValueError("Enter both pack size and count, or leave both unknown")
             # Changed purchase intentions need a new shopping check.

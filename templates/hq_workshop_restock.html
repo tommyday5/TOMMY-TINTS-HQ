@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{ 'Flag stock' if flag_view else 'Workshop shopping list' }} | Tommy Tints HQ</title><style>
-:root{color-scheme:dark;background:#090a0f;color:#fafafa;font-family:system-ui,sans-serif}body{margin:0;padding:16px}main{max-width:760px;margin:auto}a{color:#ff929b}section,article{border:1px solid #555;border-radius:12px;padding:14px;margin:12px 0}label{display:block;margin:8px 0}button,input,select{font:inherit;min-height:44px;padding:8px;box-sizing:border-box;max-width:100%;border-radius:8px}input,select{width:100%;display:block;background:#15171e;color:white;border:1px solid #888}button{background:#96202d;color:white;border:1px solid #ff929b;cursor:pointer;margin:4px 4px 4px 0}article:focus{outline:3px solid #ff929b;outline-offset:2px}textarea{width:100%;box-sizing:border-box}p{line-height:1.5;overflow-wrap:anywhere}.warning{color:#f3d576}.print-only{display:none}@media print{:root{color-scheme:light;background:white;color:black}.screen-only{display:none!important}.print-only{display:block}section{border:0;padding:0}li{margin:8px 0;overflow-wrap:anywhere}}
+:root{color-scheme:dark;background:#090a0f;color:#fafafa;font-family:system-ui,sans-serif}body{margin:0;padding:16px}main{max-width:760px;margin:auto}a{color:#ff929b}section,article{border:1px solid #555;border-radius:12px;padding:14px;margin:12px 0}label{display:block;margin:8px 0}button,input,select{font:inherit;min-height:44px;padding:8px;box-sizing:border-box;max-width:100%;border-radius:8px}input,select{width:100%;display:block;background:#15171e;color:white;border:1px solid #888}button{background:#96202d;color:white;border:1px solid #ff929b;cursor:pointer;margin:4px 4px 4px 0}article:focus{outline:3px solid #ff929b;outline-offset:2px}textarea{width:100%;box-sizing:border-box}h1,h2,h3,p{overflow-wrap:anywhere}p{line-height:1.5}.warning{color:#f3d576}.print-only{display:none}@media print{:root{color-scheme:light;background:white;color:black}.screen-only{display:none!important}.print-only{display:block}section{border:0;padding:0}li{margin:8px 0;overflow-wrap:anywhere}}
 </style></head><body><main>
 <nav class="screen-only"><a href="/hq/workshop-stock">Workshop material stock</a> · <a href="/hq/cost-library">Cost Library</a></nav>
 {% if flag_view %}
@@ -34,8 +34,9 @@
 {% if row.archived %}<p class="warning">Archived material — remove from shopping list before continuing.</p>{% else %}
 <form method="post">{{ fields(row) }}<label>Signal<select name="signal"><option value="low"{% if row.signal=='low' %} selected{% endif %}>Low</option><option value="out"{% if row.signal=='out' %} selected{% endif %}>Out</option></select></label>
 <label>Priority<select name="priority">{% for key,label in [('review','Not yet reviewed'),('needed','Needed for booked work'),('wait','Can wait')] %}<option value="{{ key }}"{% if row.priority==key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-<label>Pack size ({{ row.unit }})<input name="pack_size" type="number" min="0.001" max="1000000" step="0.001" value="{{ '%.3f'|format(row.pack_size/1000) if row.pack_size is not none else '' }}"></label>
+<label>Pack size ({{ row.unit }})<input name="pack_size" type="number" min="{{ '1' if row.unit=='each' else '0.001' }}" max="1000000" step="{{ '1' if row.unit=='each' else '0.001' }}" value="{{ '%.3f'|format(row.pack_size/1000) if row.pack_size is not none else '' }}"></label>
 <label>Number of packs<input name="packs" type="number" min="1" max="9999" step="1" value="{{ row.packs if row.packs is not none else '' }}"></label>
+{% if row.usual_pack is defined and row.usual_pack is not none and row.pack_size is none and row.packs is none %}<button type="button" data-usual-pack="{{ '%.3f'|format(row.usual_pack/1000) }}">Use saved usual pack ({{ '%.3f'|format(row.usual_pack/1000) }} {{ row.unit }})</button><p class="warning" aria-live="polite" data-pack-status>Optional size suggestion only. Enter number of packs and save explicitly.</p>{% endif %}
 <button name="action" value="edit">Save shopping plan</button></form>
 <form method="post">{{ fields(row) }}<button name="action" value="{{ 'uncheck' if row.checked else 'check' }}">{{ 'Undo shopping tick' if row.checked else 'Tick while shopping' }}</button></form>
 {% endif %}<form method="post">{{ fields(row) }}<button name="action" value="remove">Remove from list</button></form></article>
@@ -43,6 +44,17 @@
 <p class="screen-only">Use your browser’s Print or Share → Print action for a simple shopping checklist. Prices and VAT are not yet connected; checkout cost unavailable. Record actual received purchases separately in Workshop material stock.</p>
 <div class="screen-only"><button type="button" id="copy-list">Copy shopping list</button><p role="status" id="copy-status"></p><textarea id="copy-fallback" rows="8" readonly hidden aria-label="Shopping list text"></textarea></div>
 <script>
+document.querySelectorAll('[data-usual-pack]').forEach(button=>{
+ button.addEventListener('click',()=>{
+  const form=button.closest('form'), size=form.elements.pack_size, count=form.elements.packs, status=form.querySelector('[data-pack-status]');
+  if(size.value!=='' || count.value!=='' || size.validity.badInput || count.validity.badInput){
+   status.textContent='Existing pack choice left unchanged.';return;
+  }
+  size.value=button.dataset.usualPack;
+  status.textContent='Usual size filled locally. Enter pack count and save the shopping plan.';
+  count.focus();
+ });
+});
 document.getElementById('copy-list').addEventListener('click',async()=>{
  const lines=['Shopping list, not ordered'];
  document.querySelectorAll('main > section').forEach(section=>{

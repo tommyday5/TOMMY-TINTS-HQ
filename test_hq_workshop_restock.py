@@ -24,6 +24,7 @@ class RestockTest(unittest.TestCase):
         self.db.executemany("INSERT INTO hq_workshop_stock VALUES (?,?,?,?,?,?,?)",
                             [(ITEM,"Synthetic B-code A","a","ml",1200,7,0),
                              (OTHER,"Synthetic B-code B","b","ml",400,8,0)])
+        self.db.execute("CREATE TABLE hq_workshop_stock_events (item_id TEXT,action TEXT,payload TEXT)")
         schema(self.db)
 
     def act(self, action, rev, item=ITEM, **fields):
@@ -46,6 +47,37 @@ class RestockTest(unittest.TestCase):
         self.assertEqual(tuple(self.db.execute("SELECT quantity,revision FROM hq_workshop_stock WHERE id=?",(ITEM,)).fetchone()),(1200,7))
         self.act("out",0,item=OTHER)
         self.assertEqual(sum(bool(x["active"]) for x in rows(self.db)),2)
+
+    def test_usual_pack_is_optional_and_never_overwrites_plan(self):
+        self.db.execute("INSERT INTO hq_workshop_stock_events VALUES (?,?,?)",
+                        (ITEM,"create_catalogue",'{"catalogue_pack":500000}'))
+        self.act("low",0)
+        before = self.db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall()
+        env = Environment(loader=FileSystemLoader("templates"),autoescape=select_autoescape())
+        def render():
+            return env.get_template("hq_workshop_restock.html").render(rows=rows(self.db),csrf="synthetic",error=None)
+        row = rows(self.db)[0]
+        self.assertEqual(row["usual_pack"],500000)
+        self.assertIsNone(row["pack_size"])
+        self.assertIsNone(row["packs"])
+        self.assertIn('data-usual-pack="500.000"',render())
+        self.assertIn("Pack and quantity not yet chosen",render())
+        with self.assertRaises(ValueError):
+            self.act("edit",1,signal="low",priority="needed",pack_size="500",packs="")
+        self.act("edit",1,signal="low",priority="needed",pack_size="1000",packs="1")
+        self.assertEqual((rows(self.db)[0]["pack_size"],rows(self.db)[0]["packs"]),(1000000,1))
+        self.assertNotIn('data-usual-pack="500.000"',render())
+        self.assertIn("1 × 1000.000 ml",render())
+        self.assertEqual(before,self.db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall())
+
+    def test_each_pack_size_and_pack_count_are_whole(self):
+        self.db.execute("UPDATE hq_workshop_stock SET unit='each' WHERE id=?",(ITEM,))
+        self.act("out",0)
+        for size, count in [("1.5","1"),("50","1.5")]:
+            with self.assertRaises(ValueError):
+                self.act("edit",1,signal="out",priority="needed",pack_size=size,packs=count)
+        self.act("edit",1,signal="out",priority="needed",pack_size="50",packs="2")
+        self.assertEqual((rows(self.db)[0]["pack_size"],rows(self.db)[0]["packs"]),(50000,2))
 
     def test_stale_archived_and_unknown_values(self):
         self.act("out",0)
