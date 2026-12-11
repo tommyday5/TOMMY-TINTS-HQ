@@ -179,7 +179,35 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertNotIn("Estimated cost used:",duplicate)
             self.assertEqual(app.test_client().get(discs,query_string=dict(preview_receipt=pack,preview_usage="15")).status_code,302)
             self.assertEqual(rows(),baseline)
+            from hq_workshop_stock import reviewed_receipt_estimate_batch
+            # Half-penny lines must be summed exactly, not rounded individually.
+            fluid2, can2 = material("Synthetic second fluid","ml","1.5","0.01")
+            baseline = rows()
+            item = lambda url: url.rsplit("/",1)[-1]
+            selections = [(item(discs),pack,"15"),(item(other),other_pack,"5"),
+                          (item(fluid),can,"0.75"),(item(fluid2),can2,"0.75")]
+            with connect() as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                result = reviewed_receipt_estimate_batch(db,selections)
+                self.assertEqual(result["total_pence"],1151)
+                self.assertEqual([r["total_pence"] for r in result["lines"]],[750,400,1,1])
+                self.assertEqual([r["receipt"] for r in result["lines"]],[pack,other_pack,can,can2])
+                self.assertEqual(reviewed_receipt_estimate_batch(db,[(item(free),free_pack,"1")])["total_pence"],0)
+                for bad in ([], selections * 4, [selections[0],selections[0]],
+                            [selections[0],(item(discs),pack,"1")],
+                            [selections[0],(item(other),pack,"1")],
+                            [selections[0],(item(unknown),unknown_pack,"1")],
+                            [(item(discs),pack,"0")],[(item(discs),pack,"1.5")],
+                            [(item(discs),pack,"51")],[(item(discs),pack)],
+                            [(item(discs),"invalid","1")]):
+                    with self.assertRaises(ValueError):
+                        reviewed_receipt_estimate_batch(db,bad)
+            self.assertEqual(rows(),baseline)
             self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
+            with connect() as db:
+                with self.assertRaises(ValueError):
+                    reviewed_receipt_estimate_batch(db,selections)
             self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
 
     def test_receipt_preview_prefills_review_and_posts_only_on_explicit_current_confirmation(self):

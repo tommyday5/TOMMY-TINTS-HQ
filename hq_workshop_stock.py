@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
@@ -62,7 +63,7 @@ def _round_ratio(numerator, denominator):
     return (2 * numerator + denominator) // (2 * denominator)
 
 
-def _receipt_cost_preview(db, item, receipt, raw_used):
+def _receipt_cost_preview(db, item, receipt, raw_used, *, include_exact=False):
     if item["archived"]:
         raise ValueError("Select an active stock item")
     receipt = ref(receipt)
@@ -80,13 +81,50 @@ def _receipt_cost_preview(db, item, receipt, raw_used):
     if used > received:
         raise ValueError("Quantity used exceeds the selected receipt; review another receipt separately")
     per_unit_display = _round_ratio(100000 * cost, received)
-    return dict(
+    preview = dict(
         reference=row["reference"], cost=_pounds(cost), received=format(Decimal(received)/1000, "f"),
         receipt=receipt, used_amount=used, total_pence=_round_ratio(cost * used, received),
         used=format(Decimal(used)/1000, "f"), total=_pounds(_round_ratio(cost * used, received)),
         per_unit=("less than £0.0001" if cost and not per_unit_display else
                   f"£{per_unit_display // 10000}.{per_unit_display % 10000:04d}"),
     )
+    if include_exact:
+        preview["exact_pence"] = Fraction(cost * used, received)
+    return preview
+
+
+def reviewed_receipt_estimate_batch(db, selections):
+    """Read-only estimate contract; caller supplies explicit (item, receipt, used) triples.
+
+    A receipt may appear only once: edit its selected quantity rather than add
+    overlapping estimates. No customer price, stock availability or cash inference.
+    Caller must hold one consistent read transaction. No partial result on failure.
+    """
+    if not isinstance(selections, (list, tuple)) or not 1 <= len(selections) <= 12:
+        raise ValueError("Select between one and twelve reviewed receipt estimates")
+    seen = set()
+    lines = []
+    exact = Fraction(0)
+    for selection in selections:
+        if not isinstance(selection, (list, tuple)) or len(selection) != 3:
+            raise ValueError("Select an exact material, receipt and quantity")
+        item_id, receipt, used = selection
+        item_id, receipt = ref(item_id), ref(receipt)
+        if receipt in seen:
+            raise ValueError("Receipt already selected; review its combined quantity instead")
+        item = db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item_id,)).fetchone()
+        if item is None:
+            raise ValueError("Select an existing stock item")
+        preview = _receipt_cost_preview(db, item, receipt, used, include_exact=True)
+        if preview["used_amount"] <= 0:
+            raise ValueError("Enter a positive estimated quantity used")
+        exact += preview.pop("exact_pence")
+        seen.add(receipt)
+        lines.append(dict(preview, item_id=item_id, material=item["label"], unit=item["unit"]))
+    total = _round_ratio(exact.numerator, exact.denominator)
+    if total > MAX_COST:
+        raise ValueError("Combined estimate exceeds the allowed limit")
+    return dict(lines=lines, total_pence=total, total=_pounds(total))
 
 
 def quote_receipt_handoff(item_id, receipt, used):
