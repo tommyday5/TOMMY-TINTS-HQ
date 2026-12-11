@@ -157,6 +157,11 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 {% else %}
 <p>Receipt-based cost estimate: <strong>{{ quote_receipt_candidate.total }}</strong> for {{ quote_receipt_candidate.used }} {{ quote_receipt_candidate.unit }} of {{ quote_receipt_candidate.material }}. Source: recorded receipt {{ quote_receipt_candidate.reference }}. Estimate only, not a replacement price.</p>
 {% endif %}
+{% if quote_receipt_candidate.paint_mix is defined %}
+<label for="receiptConsumablesReview">Review separate Consumables (£) before using combined Materials</label>
+<select id="receiptConsumablesReview"><option value="">Not reviewed</option><option value="separate">Keep current Consumables — all costs are separate</option><option value="included">All current Consumables already included — explicitly set this quote's Consumables to £0</option></select>
+<p>Check the current Consumables field below. For partial overlap, edit that field to the remaining separate costs first, then choose Keep. This only changes this editable quote, never a saved service default.</p>
+{% endif %}
 <button type="button" id="useReceiptQuoteEstimate">Use as materials estimate</button>
 <p id="receiptQuoteStatus" role="status"></p>
 </div>
