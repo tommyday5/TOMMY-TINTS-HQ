@@ -52,23 +52,31 @@ def register(blueprint, read_work):
                 or any(len(form.getlist(key)) != 1 for key in expected)):
             abort(400)
         panel, digest, revision = form["panel"], form["image_digest"], form["revision"]
-        if (panel not in PANELS or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest)
                 or not re.fullmatch(r"[0-9]{1,18}", revision)):
+            abort(400)
+        unsupported_panel = panel not in PANELS
+        if unsupported_panel and action != "select":
             abort(400)
         token = secrets.token_hex(32) if action == "select" else form["selection"]
         if not re.fullmatch(r"[0-9a-f]{64}", token):
             abort(400)
-        try:
-            record = read_work(work_id)
-        except (LookupError, ValueError):
-            abort(404)
-        if (record["is_archived"] or record.get("historical_job_ref")
-                or record["service"] != "Bodywork & Paint"
-                or record["status"] not in ("draft", "ready_for_review")
-                or record["kind"] not in ("job", "quote")
-                or record["revision"] != int(revision)):
-            abort(409)
-        binding = _binding(record, panel, digest, token)
+        binding = None
+        # Unsupported selections (including mirror replacement) are never
+        # mapped to a body panel or looked up as a repair estimate. Retire the
+        # prior reservation even when the selected image digest is unchanged.
+        if not unsupported_panel:
+            try:
+                record = read_work(work_id)
+            except (LookupError, ValueError):
+                abort(404)
+            if (record["is_archived"] or record.get("historical_job_ref")
+                    or record["service"] != "Bodywork & Paint"
+                    or record["status"] not in ("draft", "ready_for_review")
+                    or record["kind"] not in ("job", "quote")
+                    or record["revision"] != int(revision)):
+                abort(409)
+            binding = _binding(record, panel, digest, token)
         sid = session["hq_sid"]
         matches = True
         # Only ephemeral reservation hashes in the existing security store.
@@ -91,7 +99,9 @@ def register(blueprint, read_work):
                 abort(403)
             db.execute("""DELETE FROM photo_review_reservations WHERE expires<=?
                 OR session_id NOT IN (SELECT id FROM sessions WHERE expires>?)""", (now, now))
-            if action == "select":
+            if unsupported_panel:
+                db.execute("DELETE FROM photo_review_reservations WHERE session_id=?", (sid,))
+            elif action == "select":
                 db.execute("""INSERT INTO photo_review_reservations VALUES (?,?,?)
                     ON CONFLICT(session_id) DO UPDATE SET binding=excluded.binding,expires=excluded.expires""",
                     (sid, binding, min(now + TTL, active["expires"])))
@@ -99,6 +109,13 @@ def register(blueprint, read_work):
                 saved = db.execute("SELECT binding FROM photo_review_reservations WHERE session_id=?",
                                    (sid,)).fetchone()
                 matches = saved is not None and secrets.compare_digest(saved["binding"], binding)
+        # Reject after the transaction so invalidation is committed.
+        if unsupported_panel:
+            response = jsonify(error="unsupported_photo_panel", manual_estimate_only=True,
+                               transfer_approved=False, scope_approved=False,
+                               image_bytes_verified=False)
+            response.headers["Cache-Control"] = "no-store"
+            return response, 400
         # Reject after the transaction so expiry cleanup is not rolled back.
         if not matches:
             abort(409)
