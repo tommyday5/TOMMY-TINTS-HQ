@@ -159,3 +159,36 @@ class BodyworkPhotoContractTest(unittest.TestCase):
                 photo.parse_observations(assessment(), submitted_digest=digest, current_previews=changed)
         with self.assertRaisesRegex(ValueError, "exact current"):
             photo.prepare_request([first, second], model="synthetic", approved_transfer=True)
+
+
+    def test_rgba_requires_opaque_decoded_pixels_for_exact_visible_review(self):
+        def rgba(raw):
+            header = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+            return (photo.SIGNATURE + photo._chunk(b"IHDR", header)
+                    + photo._chunk(b"IDAT", zlib.compress(raw))
+                    + photo._chunk(b"IEND", b""))
+
+        # For each filter, use opaque two-pixel rows with arbitrary RGB data.
+        alpha_rows = {
+            0: ((255, 255), (255, 255)),
+            1: ((255, 0), (255, 0)),
+            2: ((255, 255), (0, 0)),
+            3: ((255, 128), (128, 0)),
+            4: ((255, 0), (0, 0)),
+        }
+        for filter_type, rows in alpha_rows.items():
+            def pixels(alphas):
+                return b"".join(bytes([filter_type, 12, 34, 56, x, 78, 90, 123, y])
+                                for x, y in alphas)
+            with self.subTest(filter_type=filter_type):
+                valid = rgba(pixels(rows))
+                self.assertEqual(photo.normalized_preview(valid), valid)
+                for index in (4, 8, 13, 17):
+                    changed = bytearray(pixels(rows))
+                    changed[index] ^= 1
+                    with self.assertRaisesRegex(ValueError, "opaque"):
+                        photo.normalized_preview(rgba(bytes(changed)))
+        # A zero-alpha pixel with nonzero RGB must never be transferred.
+        hidden = rgba(bytes([0, 123, 45, 67, 0, 0, 0, 0, 255]) * 2)
+        with self.assertRaisesRegex(ValueError, "opaque"):
+            photo.reviewed_preview_set([hidden])

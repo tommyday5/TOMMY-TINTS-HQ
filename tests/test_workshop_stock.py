@@ -15,6 +15,361 @@ from hq_work_materials import material_ledger_snapshot, correct_work_material_co
 
 
 class WorkshopStockTests(unittest.TestCase):
+    def test_catalogue_creation_does_not_invent_stock_or_purchase(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-catalogue-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client = app.test_client()
+            path = "/hq/workshop-stock"
+            self.assertEqual(client.get(path).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"), csrf="test-csrf",google_sub="test-owner")
+            self.assertIn(b"+ Add material",client.get(path).data)
+            item, receipt, count = (uuid.uuid4().hex for _ in range(3))
+            url = path+"/"+item
+            def post(where, action, revision, op, **extra):
+                return client.post(where,data=dict(csrf="test-csrf",confirm="yes",
+                    action=action,revision=str(revision),operation=op,**extra))
+            args=dict(label="Synthetic Brand P80 discs",unit="each",service_group="bodywork",catalogue_pack="50")
+            def finance():
+                with connect() as db:
+                    return tuple(tuple(tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY id"))
+                                 for table in ("finance_transactions","finance_bills","finance_plan"))
+            baseline=finance()
+            self.assertEqual(post(path,"create_catalogue",0,item,**args).status_code,303)
+            self.assertEqual(post(path,"create_catalogue",0,item,**args).status_code,303)
+            self.assertEqual(post(path,"create_catalogue",0,uuid.uuid4().hex,**args).status_code,409)
+            self.assertEqual(post(path,"create_catalogue",0,uuid.uuid4().hex,
+                **dict(args,label="Synthetic other",catalogue_pack="1.5")).status_code,409)
+            self.assertIn(b"Physical quantity not counted",client.get(path).data)
+            self.assertIn(b"Physical quantity not counted",client.get(url).data)
+            self.assertIn(b"Recorded usual pack size: 50.000 each",client.get(url).data)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()[0],0)
+                event=db.execute("SELECT action,delta,purchase_pence FROM hq_workshop_stock_events").fetchone()
+                self.assertEqual(tuple(event),("create_catalogue",0,None))
+                self.assertEqual(db.execute("SELECT service_group FROM hq_workshop_stock_groups WHERE item_id=?",(item,)).fetchone()[0],"bodywork")
+            self.assertEqual(post(url,"purchase",1,receipt,quantity="50",purchase_cost="25",
+                                  reference="Synthetic receipt").status_code,303)
+            self.assertIn(b"Physical quantity not counted",client.get(url).data)
+            self.assertEqual(post(url,"usage",2,uuid.uuid4().hex,quantity="15",reference="Uncounted").status_code,409)
+            self.assertEqual(post(url,"count",2,count,quantity="50",reference="Count including received pack").status_code,303)
+            self.assertIn(b"Recorded stock: 50.000 each",client.get(url).data)
+            self.assertEqual(post(url,"reverse",3,uuid.uuid4().hex,target=count,reference="Count incorrect").status_code,303)
+            self.assertIn(b"Physical quantity not counted",client.get(url).data)
+            self.assertEqual(finance(),baseline)
+
+    def test_catalogue_usual_pack_http_plan_is_explicit(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-pack-http-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client = app.test_client()
+            path = "/hq/workshop-stock"
+            shopping = path + "/shopping"
+            item = uuid.uuid4().hex
+            self.assertEqual(client.get(shopping).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            self.assertEqual(client.post(path,data=dict(csrf="test-csrf",confirm="yes",
+                action="create_catalogue",revision="0",operation=item,
+                label="Synthetic fluid",unit="ml",service_group="bodywork",
+                catalogue_pack="500")).status_code,303)
+            def snapshot():
+                with connect() as db:
+                    return tuple(tuple(tuple(row) for row in db.execute("SELECT * FROM "+table))
+                        for table in ("hq_workshop_stock","hq_workshop_stock_events",
+                            "finance_transactions","finance_bills","finance_plan"))
+            baseline = snapshot()
+            def plan(action, revision, **fields):
+                return client.post(shopping,data=dict(csrf="test-csrf",item_id=item,
+                    action=action,revision=str(revision),**fields))
+            self.assertEqual(plan("low",0).status_code,303)
+            self.assertEqual(plan("low",0).status_code,303)
+            for _ in range(2):
+                page = client.get(shopping)
+                self.assertEqual(page.status_code,200)
+                self.assertIn(b'data-usual-pack="500.000"',page.data)
+                self.assertIn(b"Pack and quantity not yet chosen",page.data)
+            with connect() as db:
+                rows = db.execute("SELECT pack_size,packs,revision FROM hq_workshop_restock").fetchall()
+                self.assertEqual([tuple(row) for row in rows],[(None,None,1)])
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="500",packs="").status_code,409)
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="1000",packs="1").status_code,303)
+            for _ in range(2):
+                page = client.get(shopping)
+                self.assertEqual(page.status_code,200)
+                self.assertIn(b"1 \xc3\x97 1000.000 ml",page.data)
+                self.assertNotIn(b'data-usual-pack="500.000"',page.data)
+            self.assertEqual(plan("edit",1,signal="low",priority="needed",
+                pack_size="500",packs="1").status_code,409)
+            with connect() as db:
+                rows = db.execute("SELECT pack_size,packs,revision FROM hq_workshop_restock").fetchall()
+                self.assertEqual([tuple(row) for row in rows],[(1000000,1,2)])
+            self.assertEqual(snapshot(),baseline)
+
+    def test_receipt_unit_cost_preview_is_exact_owner_only_and_read_only(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client = app.test_client()
+            path = "/hq/workshop-stock"
+            self.assertEqual(client.get(path).status_code,302)
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"), csrf="test-csrf",google_sub="test-owner")
+            def post(url, action, revision, op, **extra):
+                return client.post(url,data=dict(csrf="test-csrf",confirm="yes",
+                    action=action,revision=str(revision),operation=op,**extra))
+            def material(name, unit, received, cost):
+                item, receipt = uuid.uuid4().hex, uuid.uuid4().hex
+                self.assertEqual(post(path,"create",0,item,label=name,unit=unit,quantity="0",
+                                      reference="Initial count").status_code,303)
+                url = path + "/" + item
+                self.assertEqual(post(url,"purchase",1,receipt,quantity=received,purchase_cost=cost,
+                                      reference="Synthetic receipt").status_code,303)
+                return url, receipt
+            discs, pack = material("Synthetic P80 discs","each","50","25")
+            other, other_pack = material("Synthetic P120 discs","each","50","40")
+            fluid, can = material("Synthetic thinner","ml","1.5","0.01")
+            free, free_pack = material("Synthetic free pack","each","25","0")
+            unknown, unknown_pack = material("Synthetic unknown pack","each","50","")
+            def rows():
+                with connect() as db:
+                    return (db.execute("SELECT * FROM hq_workshop_stock ORDER BY id").fetchall(),
+                            db.execute("SELECT * FROM hq_workshop_stock_events ORDER BY operation").fetchall())
+            baseline = rows()
+            def preview(url, receipt, used):
+                response = client.get(url,query_string=dict(preview_receipt=receipt,preview_usage=used))
+                self.assertEqual(response.status_code,200)
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                return response.get_data(as_text=True)
+            self.assertIn("Estimated cost used: £7.50",preview(discs,pack,"15"))
+            self.assertIn("Open in private Quick Quote",preview(discs,pack,"15"))
+            params=dict(page="calculator",quote_stock=discs.rsplit("/",1)[-1],quote_receipt=pack,quote_used="15")
+            candidate=client.get("/",query_string=params)
+            markup=candidate.get_data(as_text=True)
+            self.assertIn('data-amount-pence="750"',markup)
+            self.assertIn("Use as materials estimate",markup)
+            self.assertIn('id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">',markup)
+            self.assertIn('id="quoted" type="number"',markup)
+            self.assertIn("no-store",candidate.headers["Cache-Control"])
+            invalid=client.get("/",query_string=dict(params,quote_receipt=other_pack)).get_data(as_text=True)
+            self.assertIn("Receipt estimate is unavailable",invalid)
+            self.assertNotIn('data-amount-pence="750"',invalid)
+            public=app.test_client().get("/",query_string=params).get_data(as_text=True)
+            self.assertNotIn("Use as materials estimate",public)
+            self.assertNotIn("Synthetic P80 discs",public)
+            self.assertIn("Estimated cost used: £0.00",preview(discs,pack,"0"))
+            self.assertIn("Estimated cost used: £0.00",preview(free,free_pack,"15"))
+            self.assertIn("Estimated cost used: £0.01",preview(fluid,can,"0.75")) # exactly half a penny
+            self.assertIn("Estimated cost used: £0.01",preview(fluid,can,"0.750"))
+            self.assertIn("Enter a whole number",preview(discs,pack,"15.5"))
+            self.assertIn("exceeds the selected receipt",preview(discs,pack,"51"))
+            self.assertIn("Enter a valid exact",preview(discs,pack,""))
+            self.assertNotIn("Estimated cost used:",preview(unknown,unknown_pack,"15"))
+            self.assertNotIn("Estimated cost used:",preview(discs,other_pack,"15"))
+            duplicate = client.get(discs,query_string=[("preview_receipt",pack),("preview_receipt",other_pack),
+                                                        ("preview_usage","15")]).get_data(as_text=True)
+            self.assertIn("Choose one receipt",duplicate)
+            self.assertNotIn("Estimated cost used:",duplicate)
+            self.assertEqual(app.test_client().get(discs,query_string=dict(preview_receipt=pack,preview_usage="15")).status_code,302)
+            self.assertEqual(rows(),baseline)
+            from hq_workshop_stock import reviewed_receipt_estimate_batch
+            # Half-penny lines must be summed exactly, not rounded individually.
+            fluid2, can2 = material("Synthetic second fluid","ml","1.5","0.01")
+            baseline = rows()
+            item = lambda url: url.rsplit("/",1)[-1]
+            selections = [(item(discs),pack,"15"),(item(other),other_pack,"5"),
+                          (item(fluid),can,"0.75"),(item(fluid2),can2,"0.75")]
+            with connect() as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                result = reviewed_receipt_estimate_batch(db,selections)
+                self.assertEqual(result["total_pence"],1151)
+                self.assertEqual([r["total_pence"] for r in result["lines"]],[750,400,1,1])
+                self.assertEqual([r["receipt"] for r in result["lines"]],[pack,other_pack,can,can2])
+                self.assertEqual(reviewed_receipt_estimate_batch(db,[(item(free),free_pack,"1")])["total_pence"],0)
+                for bad in ([], selections * 4, [selections[0],selections[0]],
+                            [selections[0],(item(discs),pack,"1")],
+                            [selections[0],(item(other),pack,"1")],
+                            [selections[0],(item(unknown),unknown_pack,"1")],
+                            [(item(discs),pack,"0")],[(item(discs),pack,"1.5")],
+                            [(item(discs),pack,"51")],[(item(discs),pack)],
+                            [(item(discs),"invalid","1")]):
+                    with self.assertRaises(ValueError):
+                        reviewed_receipt_estimate_batch(db,bad)
+            self.assertEqual(rows(),baseline)
+            picker = path + "/estimate"
+            self.assertEqual(app.test_client().get(picker).status_code,302)
+            page = client.get(picker)
+            self.assertEqual(page.status_code,200)
+            self.assertIn(b"Review selected estimate",page.data)
+            self.assertIn("no-store",page.headers["Cache-Control"])
+            self.assertEqual(page.headers["Referrer-Policy"],"no-referrer")
+            batch_query = [("page","calculator"),("quote_batch","1")]
+            picker_query = []
+            for item_id, receipt_id, used in selections:
+                picker_query.extend([("receipt_choice",item_id+":"+receipt_id),("used",used)])
+                batch_query.extend([("quote_stock",item_id),("quote_receipt",receipt_id),("quote_used",used)])
+            page = client.get(picker,query_string=picker_query)
+            self.assertEqual(page.status_code,200)
+            self.assertIn("Combined estimate: £11.51",page.get_data(as_text=True))
+            self.assertIn(b"Open reviewed estimate in private Quick Quote",page.data)
+            quote = client.get("/",query_string=batch_query)
+            self.assertIn(b'data-amount-pence="1151"',quote.data)
+            self.assertIn(b"Use as materials estimate",quote.data)
+            self.assertIn(b'id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">',quote.data)
+            self.assertIn("no-store",quote.headers["Cache-Control"])
+            self.assertNotIn(b"Synthetic P80 discs",app.test_client().get("/",query_string=batch_query).data)
+            for bad in (picker_query + picker_query[:2], [("receipt_choice",pack),("used","15")],
+                        [("receipt_choice",item(discs)+":"+pack),("used","")]):
+                response = client.get(picker,query_string=bad)
+                self.assertEqual(response.status_code,400)
+                self.assertNotIn(b"Open reviewed estimate in private Quick Quote",response.data)
+            self.assertNotIn(b'data-amount-pence="1151"',client.get("/",query_string=batch_query+[("quote_batch","1")]).data)
+            # Manual mix and explicit overlap; same receipt source is revalidated.
+            from hq_workshop_stock import reviewed_paint_mix_estimate
+            selected_mix = [selections[0], selections[2]]
+            with connect() as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                self.assertEqual(reviewed_paint_mix_estimate(db,selected_mix,"18.00",
+                    ["additional","included"])["total_pence"],2550)
+                self.assertIsNone(reviewed_paint_mix_estimate(db,selected_mix,"18.00",
+                    ["additional",""])["total_pence"])
+                self.assertEqual(reviewed_paint_mix_estimate(db,selected_mix,"0",
+                    ["included","included"])["total_pence"],0)
+                for bad_mix, bad_coverage in (("",["additional","included"]),
+                    ("18.001",["additional","included"]),("18",["additional"]),
+                    ("18",["additional","maybe"])):
+                    with self.assertRaises(ValueError):
+                        reviewed_paint_mix_estimate(db,selected_mix,bad_mix,bad_coverage)
+            mix_picker = [("paint_mix","18.00")]
+            mix_quote = [("page","calculator"),("quote_batch","1"),("quote_paint_mix","18.00")]
+            for (stock_id,receipt_id,used), decision in zip(selected_mix,["additional","included"]):
+                mix_picker.extend([("receipt_choice",stock_id+":"+receipt_id),("used",used),("mix_coverage",decision)])
+                mix_quote.extend([("quote_stock",stock_id),("quote_receipt",receipt_id),
+                                  ("quote_used",used),("quote_mix_coverage",decision)])
+            mix_page = client.get(picker,query_string=mix_picker)
+            self.assertEqual(mix_page.status_code,200)
+            self.assertIn("Combined estimate: £25.50",mix_page.get_data(as_text=True))
+            self.assertIn(b"already in mix, excluded",mix_page.data)
+            self.assertIn(b'data-amount-pence="2550"',client.get("/",query_string=mix_quote).data)
+            pending = client.get(picker,query_string=[(k,"" if v=="included" else v) for k,v in mix_picker])
+            self.assertIn(b"Combined estimate withheld",pending.data)
+            self.assertNotIn(b"Open reviewed estimate in private Quick Quote",pending.data)
+            self.assertNotIn(b'data-amount-pence="2550"',client.get("/",query_string=[
+                (k,"" if v=="included" else v) for k,v in mix_quote]).data)
+            self.assertNotIn(b'data-amount-pence="2550"',client.get("/",query_string=mix_quote+
+                [("quote_paint_mix","18")]).data)
+            self.assertNotIn(b"Synthetic P80 discs",app.test_client().get("/",query_string=mix_quote).data)
+            self.assertEqual(rows(),baseline)
+            self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
+            self.assertIn(b"Receipt estimate is unavailable",client.get("/",query_string=mix_quote).data)
+            with connect() as db:
+                with self.assertRaises(ValueError):
+                    reviewed_receipt_estimate_batch(db,selections)
+            self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
+            stale_page = client.get(picker,query_string=picker_query)
+            self.assertEqual(stale_page.status_code,400)
+            self.assertIn(b"Previous receipt unavailable",stale_page.data)
+            self.assertIn(('value="'+item(discs)+":"+pack+'" selected').encode(),stale_page.data)
+            self.assertNotIn(b"Open reviewed estimate in private Quick Quote",stale_page.data)
+            self.assertIn(b"Receipt estimate is unavailable",client.get("/",query_string=batch_query).data)
+
+    def test_receipt_preview_prefills_review_and_posts_only_on_explicit_current_confirmation(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
+            "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-bridge",
+            "GOOGLE_CLIENT_ID":"synthetic","GOOGLE_CLIENT_SECRET":"synthetic",
+            "HQ_ALLOWED_GOOGLE_EMAIL":"owner@example.invalid"}), app.app_context():
+            client=app.test_client()
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"test-owner"),csrf="test-csrf",google_sub="test-owner")
+            path="/hq/workshop-stock"
+            item, receipt, usage = (uuid.uuid4().hex for _ in range(3))
+            url=path+"/"+item
+            def post(where, data):
+                return client.post(where,data=dict(csrf="test-csrf",**data)).status_code
+            self.assertEqual(post(path,dict(action="create",operation=item,confirm="yes",revision=0,
+                label="Synthetic P80 discs",unit="each",quantity="0",reference="Count")),303)
+            self.assertEqual(post(url,dict(action="purchase",operation=receipt,confirm="yes",revision=1,
+                quantity="50",purchase_cost="25",reference="Receipt 1")),303)
+            work=create_native_work(dict(operation_id=uuid.uuid4().hex,customer_name="Synthetic",
+                email="fixture@example.invalid",phone="",make="Ford",model="Focus",model_year="",
+                registration="AB22 AAA",kind="job",service="Bodywork & Paint",customer_tier="trade"))
+            with connect() as db:
+                db.execute("UPDATE hq_work_records SET status='approved',price_pence=50000 WHERE id=?",(work,))
+            # The same saved receipt can inform an estimate and, independently,
+            # a later actual usage. Neither read nor re-open is a cash movement.
+            def financial_rows():
+                with connect() as db:
+                    return tuple(tuple(tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY id"))
+                                 for table in ("finance_transactions","finance_bills","finance_plan"))
+            def stock_rows():
+                with connect() as db:
+                    return (tuple(tuple(row) for row in db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item,))),
+                            tuple(tuple(row) for row in db.execute("SELECT * FROM hq_workshop_stock_events WHERE item_id=? ORDER BY revision", (item,))))
+            finance_before=financial_rows()
+            stock_before=stock_rows()
+            job_before=read_work_record(work)
+            query=dict(page="calculator",quote_stock=item,quote_receipt=receipt,quote_used="15")
+            for _ in range(2):
+                estimate=client.get("/",query_string=query)
+                self.assertEqual(estimate.status_code,200)
+                self.assertIn(b'data-amount-pence="750"',estimate.data)
+                self.assertIn("no-store",estimate.headers["Cache-Control"])
+            self.assertEqual(financial_rows(),finance_before)
+            self.assertEqual(stock_rows(),stock_before)
+            self.assertEqual(read_work_record(work),job_before)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],0)
+            page=client.get(url,query_string=dict(preview_receipt=receipt,preview_usage="15")).get_data(as_text=True)
+            self.assertIn('href="#review-job-material"',page)
+            self.assertIn('name="allocation_receipt" value="'+receipt+'"',page)
+            self.assertIn('name="quantity" value="15" readonly',page)
+            self.assertIn('value="7.50" readonly',page)
+            self.assertIn('<option value="">Select job</option>',page)
+            self.assertNotIn('name="allocation_receipt"',client.get(url).get_data(as_text=True))
+            fields=dict(action="usage",operation=usage,revision=2,quantity="15",actual_cost="7.50",
+                        allocation_receipt=receipt,cost_job=work+":0",reference="Measured consumption")
+            self.assertEqual(post(url,fields),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",cost_job="")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",actual_cost="7.49")),409)
+            self.assertEqual(post(url,dict(fields,confirm="yes",confirm_cost="yes",quantity="16")),409)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],0)
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",
+                                            (item,)).fetchone()[0],50000)
+            verified=dict(fields,confirm="yes",confirm_cost="yes")
+            self.assertEqual(post(url,verified),303)
+            self.assertEqual(post(url,verified),303)
+            snap=material_ledger_snapshot(work)
+            self.assertEqual((snap["entry_count"],snap["actual_material_cost_pence"]),(1,750))
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT quantity FROM hq_workshop_stock WHERE id=?",
+                                            (item,)).fetchone()[0],35000)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_events WHERE item_id=?",
+                                            (item,)).fetchone()[0],3)
+                payload=db.execute("SELECT payload FROM hq_workshop_stock_events WHERE operation=?",(usage,)).fetchone()[0]
+                self.assertIn(receipt,payload)
+
+            # The quote preview remains a non-mutating historical receipt estimate
+            # after the actual measured use is saved; it is not an additional cost.
+            after_usage=stock_rows()
+            after_job=read_work_record(work)
+            self.assertIn(b'data-amount-pence="750"',client.get("/",query_string=query).data)
+            self.assertEqual(stock_rows(),after_usage)
+            self.assertEqual(financial_rows(),finance_before)
+            self.assertEqual(read_work_record(work),after_job)
+            self.assertEqual(after_job["price_pence"],50000)
+            self.assertEqual(material_ledger_snapshot(work)["entry_count"],1)
+            self.assertEqual(material_ledger_snapshot(work)["actual_material_cost_pence"],750)
+
     def test_stock_lifecycle(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
             "HQ_DATA_DIR":tmp,"HQ_SESSION_SECRET":"synthetic-stock-test",
@@ -37,6 +392,17 @@ class WorkshopStockTests(unittest.TestCase):
             self.assertEqual(post(path,"create",0,**opening).status_code,409)
             self.assertIn(path.encode(),client.get("/hq/cost-library").data)
             self.assertEqual(app.test_client().get(url).status_code,302)
+            self.assertIn(b"Unallocated",client.get(path).data)
+            self.assertEqual(client.post(url,data=dict(action="classify",service_group="bodywork",group_revision="0")).status_code,403)
+            self.assertEqual(post(url,"classify",1,service_group="bodywork",group_revision="0").status_code,303)
+            self.assertEqual(post(url,"classify",1,service_group="shared",group_revision="0").status_code,409)
+            self.assertIn(b"Bodywork &amp; paint",client.get(path).data)
+            self.assertIn(b"Service group: Bodywork &amp; paint",client.get(url).data)
+            with connect() as db:
+                row=db.execute("SELECT revision,quantity FROM hq_workshop_stock WHERE id=?",(item,)).fetchone()
+                self.assertEqual(tuple(row),(1,500000))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock_events WHERE item_id=?",
+                                            (item,)).fetchone()[0],1)
             purchase=uuid.uuid4().hex
             self.assertEqual(post(url,"purchase",1,purchase,quantity="1000",purchase_cost="20.50",reference="Invoice A line 1").status_code,303)
             self.assertEqual(post(url,"purchase",2,quantity="1000",reference="Invoice A line 1").status_code,409)

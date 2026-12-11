@@ -90,6 +90,26 @@ def normalized_preview(data):
             raise ValueError("Invalid or oversized photo pixel data.")
     except zlib.error as exc:
         raise ValueError("Invalid photo pixel data.") from exc
+    if colour == 6:
+        # A transparent PNG can carry RGB data invisible in the reviewed preview.
+        # Require every decoded alpha to be 255. For an all-opaque image the
+        # expected filtered alpha bytes are determined by the filter and row.
+        # Check those bytes directly without decoding or retaining RGB pixels.
+        for row in range(height):
+            start = row * stride
+            filter_type = pixels[start]
+            alpha = pixels[start + 4:start + stride:4]
+            if filter_type == 0 or (filter_type == 2 and row == 0):
+                expected = b"\xff" * width
+            elif filter_type == 1 or (filter_type == 4 and row == 0):
+                expected = b"\xff" + b"\x00" * (width - 1)
+            elif filter_type == 3:
+                expected = (b"\xff" + b"\x80" * (width - 1) if row == 0
+                            else b"\x80" + b"\x00" * (width - 1))
+            else:
+                expected = b"\x00" * width
+            if alpha != expected:
+                raise ValueError("Flatten the photo onto an opaque background and review it again.")
     return SIGNATURE + _chunk(b"IHDR", header) + _chunk(b"IDAT", bytes(compressed)) + _chunk(b"IEND", b"")
 
 def _enum(options):

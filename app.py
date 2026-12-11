@@ -148,6 +148,27 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 {% include "hq_quote_kits.html" %}
 
 <label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">
+{% if quote_receipt_candidate %}
+<div id="receipt-quote-handoff" data-amount-pence="{{ quote_receipt_candidate.total_pence }}">
+{% if quote_receipt_candidate.lines is defined %}
+{% if quote_receipt_candidate.paint_mix is defined %}<p>Combined manual paint mix and reviewed additional receipts: <strong>{{ quote_receipt_candidate.total }}</strong>. Paint mix {{ quote_receipt_candidate.paint_mix }}; additional receipts {{ quote_receipt_candidate.additional_subtotal }}.</p>{% else %}<p>Combined receipt-based estimate: <strong>{{ quote_receipt_candidate.total }}</strong>. Exact proportions summed before rounding. Individual displayed amounts are rounded.</p>{% endif %}
+<ul>{% for line in quote_receipt_candidate.lines %}<li>{{ line.material }} — {{ line.used }} {{ line.unit }} — {{ line.total }} (receipt {{ line.reference }}){% if line.mix_coverage is defined %} — {{ "additional" if line.mix_coverage=="additional" else "already in mix, excluded" }}{% endif %}</li>{% endfor %}</ul>
+<p>Selected consumables only, not a complete job estimate. {% if quote_receipt_candidate.paint_mix is not defined %}Include the actual Octoral mix separately;{% else %}The manual paint mix is included; do not add it again.{% endif %} Do not duplicate costs already in Materials or Consumables. Estimate only, not a replacement price or stock movement.</p>
+{% else %}
+<p>Receipt-based cost estimate: <strong>{{ quote_receipt_candidate.total }}</strong> for {{ quote_receipt_candidate.used }} {{ quote_receipt_candidate.unit }} of {{ quote_receipt_candidate.material }}. Source: recorded receipt {{ quote_receipt_candidate.reference }}. Estimate only, not a replacement price.</p>
+{% endif %}
+{% if quote_receipt_candidate.paint_mix is defined %}
+<label for="receiptConsumablesReview">Review separate Consumables (£) before using combined Materials</label>
+<select id="receiptConsumablesReview"><option value="">Not reviewed</option><option value="separate">Keep current Consumables — all costs are separate</option><option value="included">All current Consumables already included — explicitly set this quote's Consumables to £0</option></select>
+<p>Check the current Consumables field below. For partial overlap, edit that field to the remaining separate costs first, then choose Keep. This only changes this editable quote, never a saved service default.</p>
+{% endif %}
+<button type="button" id="useReceiptQuoteEstimate">Use as materials estimate</button>
+<p id="receiptQuoteStatus" role="status"></p>
+</div>
+<script defer src="/static/hq-receipt-quote.js?v={{ hq_build }}"></script>
+{% elif quote_receipt_error %}
+<p id="receipt-quote-handoff" role="status">Receipt estimate is unavailable. Reopen the estimate from Workshop Stock.</p>
+{% endif %}
 <label for="consumables">Consumables (£)</label><input id="consumables" type="number" min="0" step=".01" inputmode="decimal">
 <label for="overhead">Additional overhead allowance (£, optional)</label><input id="overhead" type="number" min="0" step=".01" inputmode="decimal" placeholder="0">
 <label for="quoted">Proposed customer price (£)</label><input id="quoted" type="number" min="0" step=".01" inputmode="decimal" aria-describedby="quickPriceGuide">
@@ -965,8 +986,38 @@ text-decoration:none;font-weight:700}</style></head><body>
 <p id="hq-passkey-status" role="status"></p>
 <p><a href="/login">Sign in with Google</a></p><script defer src="/static/hq-passkeys.js"></script></body></html>""", build_version(), automatic=True)
     version = build_version()
-    html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url())
-    return _with_updates(html, version)
+    handoff_fields = ("quote_stock", "quote_receipt", "quote_used")
+    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in (*handoff_fields, "quote_batch", "quote_paint_mix", "quote_mix_coverage"))
+    quote_receipt_candidate = None
+    if has_receipt_handoff:
+        pieces = [request.args.getlist(k) for k in handoff_fields]
+        try:
+            if request.args.getlist("quote_batch") == ["1"] and 1 <= len(pieces[0]) <= 12 and len({len(p) for p in pieces}) == 1:
+                from hq_workshop_stock import quote_receipt_batch_handoff
+                mixes = request.args.getlist("quote_paint_mix")
+                coverage = request.args.getlist("quote_mix_coverage")
+                if mixes or coverage:
+                    if len(mixes) != 1 or len(coverage) != len(pieces[0]):
+                        raise ValueError("Review exact mix cost and overlap choices")
+                    quote_receipt_candidate = quote_receipt_batch_handoff(
+                        list(zip(*pieces)), raw_mix=mixes[0], coverage=coverage)
+                else:
+                    quote_receipt_candidate = quote_receipt_batch_handoff(list(zip(*pieces)))
+            elif not any(k in request.args for k in ("quote_batch", "quote_paint_mix", "quote_mix_coverage")) and all(len(p) == 1 for p in pieces):
+                from hq_workshop_stock import quote_receipt_handoff
+                quote_receipt_candidate = quote_receipt_handoff(*(p[0] for p in pieces))
+        except (ValueError, OSError, sqlite3.Error):
+            pass
+    html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url(),
+        quote_receipt_candidate=quote_receipt_candidate,
+        quote_receipt_error=has_receipt_handoff and quote_receipt_candidate is None)
+    updated = _with_updates(html, version)
+    if has_receipt_handoff:
+        response = make_response(updated)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+    return updated
 @app.get("/api/quote/bodywork-reference")
 @required
 def quote_bodywork_reference():

@@ -7,10 +7,13 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
+from urllib.parse import urlencode
 
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
+from hq_workshop_groups import GROUPS, assign as assign_group, schema as groups_schema
 from hq_core_records import _schema, StaleWorkRecordError
 from hq_work_materials import _tables as material_tables, post_stock_usage, reverse_stock_usage
 
@@ -26,6 +29,7 @@ def tables(db):
         id TEXT PRIMARY KEY, label TEXT NOT NULL, label_key TEXT NOT NULL UNIQUE,
         unit TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>=0),
         revision INTEGER NOT NULL, archived INTEGER NOT NULL CHECK(archived IN(0,1)))""")
+    groups_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_stock_events (
         operation TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES hq_workshop_stock(id),
         revision INTEGER NOT NULL, action TEXT NOT NULL, delta INTEGER NOT NULL,
@@ -49,6 +53,139 @@ def number(value, places, maximum):
     if result>maximum:
         raise ValueError("Amount exceeds the allowed limit")
     return result
+
+
+def _pounds(pence):
+    return f"£{pence // 100}.{pence % 100:02d}"
+
+
+def _round_ratio(numerator, denominator):
+    """Round a non-negative exact ratio to nearest integer, ties up."""
+    return (2 * numerator + denominator) // (2 * denominator)
+
+
+def _receipt_cost_preview(db, item, receipt, raw_used, *, include_exact=False):
+    if item["archived"]:
+        raise ValueError("Select an active stock item")
+    receipt = ref(receipt)
+    used = number(raw_used, 3, MAX_Q)
+    if item["unit"] == "each" and used % 1000:
+        raise ValueError("Enter a whole number of items used")
+    row = db.execute("""SELECT p.* FROM hq_workshop_stock_events p
+        WHERE p.operation=? AND p.item_id=? AND p.action='purchase' AND p.delta>0
+        AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+        AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events reversed WHERE reversed.reverses=p.operation)""",
+        (receipt, item["id"])).fetchone()
+    if row is None:
+        raise ValueError("Select one unreversed receipt for this material with recorded quantity and cost")
+    received, cost = row["delta"], row["purchase_pence"]
+    if used > received:
+        raise ValueError("Quantity used exceeds the selected receipt; review another receipt separately")
+    per_unit_display = _round_ratio(100000 * cost, received)
+    preview = dict(
+        reference=row["reference"], cost=_pounds(cost), received=format(Decimal(received)/1000, "f"),
+        receipt=receipt, used_amount=used, total_pence=_round_ratio(cost * used, received),
+        used=format(Decimal(used)/1000, "f"), total=_pounds(_round_ratio(cost * used, received)),
+        per_unit=("less than £0.0001" if cost and not per_unit_display else
+                  f"£{per_unit_display // 10000}.{per_unit_display % 10000:04d}"),
+    )
+    if include_exact:
+        preview["exact_pence"] = Fraction(cost * used, received)
+    return preview
+
+
+def reviewed_receipt_estimate_batch(db, selections):
+    """Read-only estimate contract; caller supplies explicit (item, receipt, used) triples.
+
+    A receipt may appear only once: edit its selected quantity rather than add
+    overlapping estimates. No customer price, stock availability or cash inference.
+    Caller must hold one consistent read transaction. No partial result on failure.
+    """
+    if not isinstance(selections, (list, tuple)) or not 1 <= len(selections) <= 12:
+        raise ValueError("Select between one and twelve reviewed receipt estimates")
+    seen = set()
+    lines = []
+    exact = Fraction(0)
+    for selection in selections:
+        if not isinstance(selection, (list, tuple)) or len(selection) != 3:
+            raise ValueError("Select an exact material, receipt and quantity")
+        item_id, receipt, used = selection
+        item_id, receipt = ref(item_id), ref(receipt)
+        if receipt in seen:
+            raise ValueError("Receipt already selected; review its combined quantity instead")
+        item = db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item_id,)).fetchone()
+        if item is None:
+            raise ValueError("Select an existing stock item")
+        preview = _receipt_cost_preview(db, item, receipt, used, include_exact=True)
+        if preview["used_amount"] <= 0:
+            raise ValueError("Enter a positive estimated quantity used")
+        exact += preview.pop("exact_pence")
+        seen.add(receipt)
+        lines.append(dict(preview, item_id=item_id, material=item["label"], unit=item["unit"]))
+    total = _round_ratio(exact.numerator, exact.denominator)
+    if total > MAX_COST:
+        raise ValueError("Combined estimate exceeds the allowed limit")
+    return dict(lines=lines, total_pence=total, total=_pounds(total))
+
+
+def reviewed_paint_mix_estimate(db, selections, raw_mix, coverage):
+    """Manual mix cost plus explicitly non-overlapping receipt costs; no writes.
+
+    Each selected receipt must be reviewed as additional, included or unknown.
+    Unknown overlap withholds the combined figure instead of guessing.
+    """
+    mix = number(raw_mix, 2, MAX_COST)
+    if not isinstance(coverage, (tuple, list)) or len(coverage) != len(selections):
+        raise ValueError("Review paint mix overlap for every selected receipt")
+    if any(value not in ("additional", "included", "") for value in coverage):
+        raise ValueError("Review paint mix overlap for every selected receipt")
+    reviewed = reviewed_receipt_estimate_batch(db, selections)
+    for line, decision in zip(reviewed["lines"], coverage):
+        line["mix_coverage"] = decision
+    result = dict(lines=reviewed["lines"], receipt_subtotal=reviewed["total"],
+                  paint_mix=_pounds(mix), total=None, total_pence=None)
+    if "" in coverage:
+        return result
+    additional = [selection for selection, decision in zip(selections, coverage)
+                  if decision == "additional"]
+    extra = reviewed_receipt_estimate_batch(db, additional)["total_pence"] if additional else 0
+    total = mix + extra
+    if total > MAX_COST:
+        raise ValueError("Combined estimate exceeds the allowed limit")
+    return dict(result, total=_pounds(total), total_pence=total,
+                additional_subtotal=_pounds(extra))
+
+
+def quote_receipt_batch_handoff(selections, *, raw_mix=None, coverage=None):
+    """Revalidate explicit receipt choices in a consistent, read-only snapshot."""
+    if not storage_ready():
+        raise ValueError("Workshop Stock is unavailable")
+    with closing(connect()) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        if raw_mix is None:
+            if coverage is not None:
+                raise ValueError("Paint mix cost is missing")
+            return reviewed_receipt_estimate_batch(db, selections)
+        result = reviewed_paint_mix_estimate(db, selections, raw_mix, coverage)
+        if result["total_pence"] is None:
+            raise ValueError("Review unresolved paint mix overlap")
+        return result
+
+
+def quote_receipt_handoff(item_id, receipt, used):
+    """Read selected receipt evidence for a private estimate; never bootstrap/write here."""
+    item_id = ref(item_id)
+    if not storage_ready():
+        raise ValueError("Workshop Stock is unavailable")
+    with closing(connect()) as db:
+        item = db.execute("SELECT * FROM hq_workshop_stock WHERE id=?", (item_id,)).fetchone()
+        if item is None:
+            raise ValueError("Select an existing stock item")
+        preview = _receipt_cost_preview(db, item, receipt, used)
+        if preview["used_amount"] <= 0:
+            raise ValueError("Enter a positive estimated quantity used")
+        return dict(preview, material=item["label"], unit=item["unit"])
 
 
 def note(value, limit, required=False):
@@ -115,6 +252,14 @@ def purchase_current(db, link):
         return False
 
 
+def stock_count_known(db, item_id):
+    """A catalogue-only row has no physical baseline until an unreversed count."""
+    return bool(db.execute("""SELECT 1 FROM hq_workshop_stock_events e
+        WHERE e.item_id=? AND e.action IN ('create','count')
+        AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=e.operation)
+        LIMIT 1""", (item_id,)).fetchone())
+
+
 def apply(db, form, actor, item_id):
     op=ref(form.get("operation"))
     if not actor or form.get("confirm")!="yes":
@@ -126,15 +271,29 @@ def apply(db, form, actor, item_id):
     action=form.get("action")
     fields={"action":action,"revision":rev}
     if item_id is None:
-        if action!="create" or rev!=0:
+        if action not in ("create","create_catalogue") or rev!=0:
             raise ValueError("Invalid creation")
         item_id=op
         unit=form.get("unit")
         if unit not in UNITS:
             raise ValueError("Select a stock unit")
-        fields.update(label=note(form.get("label"),100,True),unit=unit,
-                      quantity=number(form.get("quantity"),3,MAX_Q),
-                      reference=note(form.get("reference"),180,True))
+        if action == "create_catalogue":
+            if any(form.get(key) for key in ("quantity", "purchase_cost", "reference")):
+                raise ValueError("Add the material separately from a count or received purchase")
+            group = form.get("service_group")
+            if group not in dict(GROUPS):
+                raise ValueError("Choose a workshop service group")
+            pack = form.get("catalogue_pack", "")
+            pack_size = number(pack, 3, MAX_Q) if pack else None
+            if pack_size is not None and (pack_size <= 0 or (unit == "each" and pack_size % 1000)):
+                raise ValueError("Enter a positive pack size in the selected unit")
+            fields.update(label=note(form.get("label"),100,True), unit=unit,
+                          quantity=0, reference="Catalogue only — physical count not entered",
+                          service_group=group, catalogue_pack=pack_size)
+        else:
+            fields.update(label=note(form.get("label"),100,True),unit=unit,
+                          quantity=number(form.get("quantity"),3,MAX_Q),
+                          reference=note(form.get("reference"),180,True))
     else:
         ref(item_id)
         if action=="rename":
@@ -148,6 +307,10 @@ def apply(db, form, actor, item_id):
                 raw=form.get("purchase_cost","")
                 fields["purchase_pence"]=None if raw=="" else number(raw,2,MAX_COST)
             if action=="usage":
+                if form.get("allocation_receipt"):
+                    if not form.get("cost_job"):
+                        raise ValueError("Choose a job before saving a receipt-based allocation")
+                    fields["allocation_receipt"]=ref(form.get("allocation_receipt"))
                 if form.get("cost_job"):
                     choice=form["cost_job"].split(":")
                     if len(choice)!=2 or not re.fullmatch(r"[0-9]{1,18}",choice[1]) or form.get("work_id"):
@@ -211,17 +374,19 @@ def apply(db, form, actor, item_id):
     label=fields.get("label")
     if label and db.execute("SELECT 1 FROM hq_workshop_stock WHERE label_key=? AND id<>?",
                             (label.casefold(),item_id)).fetchone():
-        raise ValueError("Stock name already exists")
+        raise ValueError("Stock name already exists; use the saved material below instead")
     purchase=None
     work_id=None
     reverses=None
     reference=fields.get("reference","")
-    if action=="create":
+    if action in ("create","create_catalogue"):
         if row:
             raise ValueError("Stock item already exists")
         balance=delta=fields["quantity"]
         db.execute("INSERT INTO hq_workshop_stock VALUES(?,?,?,?,?,1,0)",
                    (item_id,label,label.casefold(),fields["unit"],balance))
+        if action == "create_catalogue":
+            assign_group(db, item_id, fields["service_group"], "0")
     else:
         if not row:
             raise LookupError("Stock item not found")
@@ -229,6 +394,12 @@ def apply(db, form, actor, item_id):
             raise ValueError("Stock changed; reload before saving")
         if row["archived"] and action!="restore":
             raise ValueError("Restore this item before editing")
+        if action in ("usage", "waste") and not stock_count_known(db, item_id):
+            raise ValueError("Record a physical count before deducting usage or waste")
+        if "allocation_receipt" in fields:
+            allocation = _receipt_cost_preview(db, row, fields["allocation_receipt"], form.get("quantity"))
+            if fields["actual_cost_pence"] != allocation["total_pence"]:
+                raise ValueError("Receipt-based cost no longer matches; preview again or enter the usage manually")
         balance=row["quantity"]
         delta=0
         if action=="rename":
@@ -358,7 +529,8 @@ def apply(db, form, actor, item_id):
                     "operation_id":op,"material_name":row["label"],"unit":row["unit"],
                     "quantity":str(Decimal(fields["quantity"])/1000),
                     "actual_cost_pence":"" if fields["actual_cost_pence"] is None else str(fields["actual_cost_pence"]),
-                    "source_note":"Stock usage "+op},actor, late=fields.get("completed_review", False))
+                    "source_note":"Stock usage "+op+(" · allocated from receipt "+fields["allocation_receipt"]
+                        if "allocation_receipt" in fields else "")},actor, late=fields.get("completed_review", False))
             except StaleWorkRecordError as exc:
                 raise ValueError(str(exc)) from exc
         db.execute("UPDATE hq_workshop_stock SET quantity=?,revision=? WHERE id=?",
@@ -374,6 +546,83 @@ def apply(db, form, actor, item_id):
 def register(bp):
     from hq_workshop_restock import register as register_restock
     register_restock(bp)
+    @bp.get("/hq/workshop-stock/estimate")
+    @required
+    def workshop_estimate():
+        if not storage_ready():
+            abort(503)
+        if len(request.query_string) > 8192:
+            abort(413)
+        choices = request.args.getlist("receipt_choice")
+        quantities = request.args.getlist("used")
+        error, result, handoff = None, None, None
+        selected = []
+        mix_values = request.args.getlist("paint_mix")
+        mix = mix_values[0] if len(mix_values) == 1 else ""
+        coverage = request.args.getlist("mix_coverage")
+        submitted = bool(choices or quantities or mix_values or coverage)
+        if len(mix_values) > 1 or (coverage and len(coverage) != len(choices)):
+            error = "Review one paint mix amount and one overlap choice per row."
+        if submitted:
+            if not 1 <= len(choices) == len(quantities) <= 12:
+                error = "Review one to twelve receipt and quantity pairs."
+            else:
+                selected = list(zip(choices, quantities))
+        try:
+            with closing(connect()) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                options = [dict(r) for r in db.execute("""SELECT s.id AS item_id,s.label,s.unit,
+                    p.operation,p.reference,p.delta,p.purchase_pence,p.created_at
+                    FROM hq_workshop_stock_events p JOIN hq_workshop_stock s ON s.id=p.item_id
+                    WHERE s.archived=0 AND p.action='purchase' AND p.delta>0
+                    AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+                    AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=p.operation)
+                    ORDER BY p.created_at DESC,p.operation LIMIT 201""")]
+                truncated = len(options) > 200
+                options = options[:200]
+                for opt in options:
+                    opt["choice"] = opt["item_id"] + ":" + opt["operation"]
+                    opt["received"] = format(Decimal(opt["delta"])/1000, "f")
+                    opt["cost"] = _pounds(opt["purchase_pence"])
+                available_choices = {opt["choice"] for opt in options}
+                if submitted and error is None:
+                    try:
+                        triples, reviewed_coverage = [], []
+                        for i, (choice, quantity) in enumerate(selected):
+                            decision = coverage[i] if coverage else ""
+                            if not choice and not quantity and not decision:
+                                continue
+                            if not mix and decision:
+                                raise ValueError("Enter the manual paint mix amount or clear its overlap choices")
+                            parts = choice.split(":")
+                            if len(parts) != 2 or not quantity:
+                                raise ValueError("Choose a receipt and enter a quantity for every used row")
+                            if choice not in available_choices:
+                                raise ValueError("A selected receipt is no longer in the available list. Choose it again or clear that row before reviewing.")
+                            triples.append((parts[0], parts[1], quantity))
+                            reviewed_coverage.append(decision)
+                        result = (reviewed_paint_mix_estimate(db, triples, mix, reviewed_coverage)
+                                  if mix else reviewed_receipt_estimate_batch(db, triples))
+                        if result["total_pence"] is not None:
+                            args = [("page", "calculator"), ("quote_batch", "1")]
+                            for item_id, receipt, used in triples:
+                                args.extend([("quote_stock", item_id), ("quote_receipt", receipt), ("quote_used", used)])
+                            if mix:
+                                args.append(("quote_paint_mix", mix))
+                                args.extend(("quote_mix_coverage", decision) for decision in reviewed_coverage)
+                            handoff = "/?" + urlencode(args) + "#receipt-quote-handoff"
+                    except ValueError as exc:
+                        error = str(exc)
+                return render_template("hq_workshop_estimate.html", options=options,
+                    truncated=truncated, available_choices=available_choices, selected=(selected + [("", "")]*12)[:12],
+                    mix=mix, coverage=(coverage + [""]*12)[:12],
+                    result=result, handoff=handoff, error=error), (400 if error else 200), {
+                    "Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer",
+                    "X-Robots-Tag":"noindex, nofollow"}
+        except (sqlite3.Error, OSError):
+            abort(503)
+
     @bp.route("/hq/workshop-stock",methods=["GET","POST"])
     @bp.route("/hq/workshop-stock/<item_id>",methods=["GET","POST"])
     @required
@@ -408,7 +657,12 @@ def register(bp):
                         abort(403)
                     db.execute("BEGIN IMMEDIATE")
                     try:
-                        saved=apply(db,request.form,actor,item_id)
+                        if request.form.get("action") == "classify":
+                            assign_group(db, item_id, request.form.get("service_group"),
+                                         request.form.get("group_revision"))
+                            saved=item_id
+                        else:
+                            saved=apply(db,request.form,actor,item_id)
                     except ValueError as exc:
                         db.rollback()
                         error,status=str(exc),409
@@ -422,12 +676,29 @@ def register(bp):
                 latest=None
                 debit_options=[]
                 purchase_evidence={}
+                receipt_options=[]
+                receipt_preview=None
+                preview_error=None
+                preview_receipt=""
+                preview_usage=""
                 if item_id is None:
-                    items=[dict(r) for r in db.execute("SELECT * FROM hq_workshop_stock ORDER BY archived,label_key")]
+                    items=[dict(r) for r in db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group
+                        FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
+                        ORDER BY s.archived,s.label_key""")]
+                    for row in items:
+                        row["count_known"] = stock_count_known(db, row["id"])
                 else:
-                    item=db.execute("SELECT * FROM hq_workshop_stock WHERE id=?",(item_id,)).fetchone()
+                    item=db.execute("""SELECT s.*, COALESCE(g.service_group,'unallocated') AS service_group,
+                        COALESCE(g.revision,0) AS group_revision
+                        FROM hq_workshop_stock s LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
+                        WHERE s.id=?""",(item_id,)).fetchone()
                     if not item:
                         abort(404)
+                    item = dict(item)
+                    item["count_known"] = stock_count_known(db, item_id)
+                    catalogue = db.execute("""SELECT payload FROM hq_workshop_stock_events
+                        WHERE item_id=? AND action='create_catalogue'""", (item_id,)).fetchone()
+                    item["catalogue_pack"] = json.loads(catalogue["payload"]).get("catalogue_pack") if catalogue else None
                     events=[dict(r) for r in db.execute("""SELECT e.*, l.entry_id AS material_entry_id, w.revision AS job_revision, w.status AS job_status,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=e.operation) AS reversed,
                         EXISTS(SELECT 1 FROM hq_workshop_stock_events x WHERE x.reverses=json_extract(e.payload,'$.target')) AS source_reversed
@@ -435,6 +706,23 @@ def register(bp):
                         LEFT JOIN hq_workshop_stock_material_links l ON l.stock_operation=CASE WHEN e.action='link_cost' THEN json_extract(e.payload,'$.target') ELSE e.operation END
                         LEFT JOIN hq_work_records w ON w.id=e.work_id
                         WHERE e.item_id=? ORDER BY e.revision DESC LIMIT 100""",(item_id,))]
+                    if not item["archived"]:
+                        receipt_options = db.execute("""SELECT p.* FROM hq_workshop_stock_events p
+                            WHERE p.item_id=? AND p.action='purchase' AND p.delta>0
+                            AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+                            AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=p.operation)
+                            ORDER BY p.revision DESC LIMIT 50""", (item_id,)).fetchall()
+                    if request.method == "GET" and ("preview_receipt" in request.args or "preview_usage" in request.args):
+                        receipts = request.args.getlist("preview_receipt")
+                        quantities = request.args.getlist("preview_usage")
+                        if len(receipts) == 1 and len(quantities) == 1:
+                            preview_receipt, preview_usage = receipts[0][:32], quantities[0][:16]
+                            try:
+                                receipt_preview = _receipt_cost_preview(db, item, receipts[0], quantities[0])
+                            except ValueError as exc:
+                                preview_error = str(exc)
+                        else:
+                            preview_error = "Choose one receipt and enter one quantity used"
                     for link in purchase_links(db):
                         if link["item_id"]==item_id:
                             payload=json.loads(link["payload"])
@@ -462,8 +750,10 @@ def register(bp):
                         WHERE w.kind='job' AND COALESCE(a.is_archived,0)=0
                         ORDER BY w.created_at DESC LIMIT 200""")]
                 return render_template("hq_workshop_stock.html",item=item,items=items,
-                    events=events,jobs=jobs,latest=latest,units=UNITS,csrf=csrf,error=error,
+                    events=events,jobs=jobs,latest=latest,units=UNITS,groups=GROUPS,csrf=csrf,error=error,
                     debit_options=debit_options,purchase_evidence=purchase_evidence,
+                    receipt_options=receipt_options,receipt_preview=receipt_preview,preview_error=preview_error,
+                    preview_receipt=preview_receipt,preview_usage=preview_usage,
                     operation=lambda:secrets.token_hex(16)),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except LookupError:
             abort(404)

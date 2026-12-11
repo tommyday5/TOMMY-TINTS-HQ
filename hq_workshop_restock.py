@@ -8,13 +8,16 @@ from datetime import datetime, timezone
 import re
 import secrets
 import sqlite3
+from urllib.parse import urlencode
 
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
+from hq_workshop_groups import LABELS, schema as groups_schema
 
 
 def schema(db):
+    groups_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_restock (
         item_id TEXT PRIMARY KEY REFERENCES hq_workshop_stock(id),
         signal TEXT NOT NULL CHECK(signal IN ('low','out')),
@@ -28,12 +31,29 @@ def schema(db):
 
 
 def rows(db):
-    return [dict(r) for r in db.execute("""SELECT s.id,s.label,s.unit,s.archived,
-        s.quantity AS stock_quantity,r.signal,r.priority,r.pack_size,r.packs,
+    return [dict(r, group_label=LABELS[r["service_group"]]) for r in db.execute("""SELECT s.id,s.label,s.unit,s.archived,
+        COALESCE(g.service_group,'unallocated') AS service_group,
+        (SELECT json_extract(e.payload,'$.catalogue_pack')
+           FROM hq_workshop_stock_events e
+           WHERE e.item_id=s.id AND e.action='create_catalogue'
+           LIMIT 1) AS usual_pack,r.signal,r.priority,r.pack_size,r.packs,
         r.checked,r.active,r.revision,r.updated_at
         FROM hq_workshop_stock s LEFT JOIN hq_workshop_restock r ON r.item_id=s.id
+        LEFT JOIN hq_workshop_stock_groups g ON g.item_id=s.id
         WHERE s.archived=0 OR r.active=1
-        ORDER BY s.archived,s.label_key""")]
+        ORDER BY s.archived,service_group,s.label_key""")]
+
+
+def flag_matches(all_rows, query):
+    """Search saved labels only; codes embedded in labels are not inferred."""
+    terms = query.casefold().split()
+    return [row for row in all_rows if not row["archived"] and terms
+            and all(term in row["label"].casefold() for term in terms)]
+
+
+def flag_url(query, item_id=None):
+    return "/hq/workshop-stock/shopping?" + urlencode({"view": "flag", "q": query}) + (
+        "#flag-" + item_id if item_id else "")
 
 
 def apply(db, form):
@@ -72,8 +92,8 @@ def apply(db, form):
             if packs_text and not re.fullmatch(r"[1-9][0-9]{0,3}",packs_text):
                 raise ValueError("Enter a whole positive pack count (up to 9999)")
             packs = int(packs_text) if packs_text else None
-            if size == 0:
-                raise ValueError("Pack size must be positive or blank")
+            if size == 0 or (size is not None and item["unit"] == "each" and size % 1000):
+                raise ValueError("Pack size must be positive, whole for each, or blank")
             if (size is None) != (packs is None):
                 raise ValueError("Enter both pack size and count, or leave both unknown")
             # Changed purchase intentions need a new shopping check.
@@ -107,6 +127,8 @@ def register(bp):
         csrf = session.get("csrf")
         if not csrf or not session.get("google_sub"):
             abort(403)
+        flag_view = request.args.get("view") == "flag"
+        query = request.args.get("q", "")[:100].strip()
         error, status = None, 200
         try:
             with closing(connect()) as db, db:
@@ -121,12 +143,28 @@ def register(bp):
                         abort(403)
                     db.execute("BEGIN IMMEDIATE")
                     try:
+                        if flag_view:
+                            if request.form.get("action") not in ("low", "out"):
+                                raise ValueError("Use the shopping checklist to edit an existing plan")
+                            if request.form.get("item_id") not in {
+                                row["id"] for row in flag_matches(rows(db), query)
+                            }:
+                                raise ValueError("Select a matching saved material")
                         apply(db, request.form)
                     except ValueError as exc:
                         db.rollback()
                         error, status = str(exc), 409
                     else:
+                        db.commit()
+                        if flag_view:
+                            item_id = request.form["item_id"]
+                            session["workshop_flag_saved"] = item_id
+                            return redirect(flag_url(query, item_id),303)
                         return redirect("/hq/workshop-stock/shopping",303)
-                return render_template("hq_workshop_restock.html",rows=rows(db),csrf=csrf,error=error),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
+                all_rows = rows(db)
+                saved = session.pop("workshop_flag_saved", None) if flag_view else None
+                return render_template("hq_workshop_restock.html",rows=all_rows,csrf=csrf,error=error,
+                    flag_view=flag_view,query=query,matches=flag_matches(all_rows,query) if flag_view else [],
+                    saved=saved),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except (sqlite3.Error,OSError):
             abort(503)
