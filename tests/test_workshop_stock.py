@@ -204,11 +204,46 @@ class WorkshopStockTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         reviewed_receipt_estimate_batch(db,bad)
             self.assertEqual(rows(),baseline)
+            picker = path + "/estimate"
+            self.assertEqual(app.test_client().get(picker).status_code,302)
+            page = client.get(picker)
+            self.assertEqual(page.status_code,200)
+            self.assertIn(b"Review selected estimate",page.data)
+            self.assertIn("no-store",page.headers["Cache-Control"])
+            self.assertEqual(page.headers["Referrer-Policy"],"no-referrer")
+            batch_query = [("page","calculator"),("quote_batch","1")]
+            picker_query = []
+            for item_id, receipt_id, used in selections:
+                picker_query.extend([("receipt_choice",item_id+":"+receipt_id),("used",used)])
+                batch_query.extend([("quote_stock",item_id),("quote_receipt",receipt_id),("quote_used",used)])
+            page = client.get(picker,query_string=picker_query)
+            self.assertEqual(page.status_code,200)
+            self.assertIn("Combined estimate: £11.51",page.get_data(as_text=True))
+            self.assertIn(b"Open reviewed estimate in private Quick Quote",page.data)
+            quote = client.get("/",query_string=batch_query)
+            self.assertIn(b'data-amount-pence="1151"',quote.data)
+            self.assertIn(b"Use as materials estimate",quote.data)
+            self.assertIn(b'id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">',quote.data)
+            self.assertIn("no-store",quote.headers["Cache-Control"])
+            self.assertNotIn(b"Synthetic P80 discs",app.test_client().get("/",query_string=batch_query).data)
+            for bad in (picker_query + picker_query[:2], [("receipt_choice",pack),("used","15")],
+                        [("receipt_choice",item(discs)+":"+pack),("used","")]):
+                response = client.get(picker,query_string=bad)
+                self.assertEqual(response.status_code,400)
+                self.assertNotIn(b"Open reviewed estimate in private Quick Quote",response.data)
+            self.assertNotIn(b'data-amount-pence="1151"',client.get("/",query_string=batch_query+[("quote_batch","1")]).data)
+            self.assertEqual(rows(),baseline)
             self.assertEqual(post(discs,"reverse",2,uuid.uuid4().hex,target=pack,reference="Synthetic void").status_code,303)
             with connect() as db:
                 with self.assertRaises(ValueError):
                     reviewed_receipt_estimate_batch(db,selections)
             self.assertNotIn("Estimated cost used:",preview(discs,pack,"15"))
+            stale_page = client.get(picker,query_string=picker_query)
+            self.assertEqual(stale_page.status_code,400)
+            self.assertIn(b"Previous receipt unavailable",stale_page.data)
+            self.assertIn(('value="'+item(discs)+":"+pack+'" selected').encode(),stale_page.data)
+            self.assertNotIn(b"Open reviewed estimate in private Quick Quote",stale_page.data)
+            self.assertIn(b"Receipt estimate is unavailable",client.get("/",query_string=batch_query).data)
 
     def test_receipt_preview_prefills_review_and_posts_only_on_explicit_current_confirmation(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(os.environ, {
