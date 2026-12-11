@@ -150,7 +150,13 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 <label for="quoteMaterials">Materials (£)</label><input id="quoteMaterials" type="number" min="0" step=".01" inputmode="decimal">
 {% if quote_receipt_candidate %}
 <div id="receipt-quote-handoff" data-amount-pence="{{ quote_receipt_candidate.total_pence }}">
+{% if quote_receipt_candidate.lines is defined %}
+<p>Combined receipt-based estimate: <strong>{{ quote_receipt_candidate.total }}</strong>. Exact proportions summed before rounding. Individual displayed amounts are rounded.</p>
+<ul>{% for line in quote_receipt_candidate.lines %}<li>{{ line.material }} — {{ line.used }} {{ line.unit }} — {{ line.total }} (receipt {{ line.reference }})</li>{% endfor %}</ul>
+<p>Selected consumables only, not a complete job estimate. Include the actual Octoral mix separately; do not duplicate costs already in Materials or Consumables. Estimate only, not a replacement price or stock movement.</p>
+{% else %}
 <p>Receipt-based cost estimate: <strong>{{ quote_receipt_candidate.total }}</strong> for {{ quote_receipt_candidate.used }} {{ quote_receipt_candidate.unit }} of {{ quote_receipt_candidate.material }}. Source: recorded receipt {{ quote_receipt_candidate.reference }}. Estimate only, not a replacement price.</p>
+{% endif %}
 <button type="button" id="useReceiptQuoteEstimate">Use as materials estimate</button>
 <p id="receiptQuoteStatus" role="status"></p>
 </div>
@@ -976,16 +982,19 @@ text-decoration:none;font-weight:700}</style></head><body>
 <p><a href="/login">Sign in with Google</a></p><script defer src="/static/hq-passkeys.js"></script></body></html>""", build_version(), automatic=True)
     version = build_version()
     handoff_fields = ("quote_stock", "quote_receipt", "quote_used")
-    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in handoff_fields)
+    has_receipt_handoff = request.args.get("page") == "calculator" and any(k in request.args for k in (*handoff_fields, "quote_batch"))
     quote_receipt_candidate = None
     if has_receipt_handoff:
         pieces = [request.args.getlist(k) for k in handoff_fields]
-        if all(len(p) == 1 for p in pieces):
-            from hq_workshop_stock import quote_receipt_handoff
-            try:
+        try:
+            if request.args.getlist("quote_batch") == ["1"] and 1 <= len(pieces[0]) <= 12 and len({len(p) for p in pieces}) == 1:
+                from hq_workshop_stock import quote_receipt_batch_handoff
+                quote_receipt_candidate = quote_receipt_batch_handoff(list(zip(*pieces)))
+            elif "quote_batch" not in request.args and all(len(p) == 1 for p in pieces):
+                from hq_workshop_stock import quote_receipt_handoff
                 quote_receipt_candidate = quote_receipt_handoff(*(p[0] for p in pieces))
-            except (ValueError, OSError, sqlite3.Error):
-                pass
+        except (ValueError, OSError, sqlite3.Error):
+            pass
     html = render_template_string(PAGE.replace("__HQ_CSRF_PLACEHOLDER__", session["csrf"]).replace("</main>", '<form action="/logout" method="post"><input type="hidden" name="csrf" value="' + session["csrf"] + '"><button type="submit">Lock HQ / Sign out</button></form></main>'), hq_build=version, owner_passkeys=registered_passkeys(active), has_sheets_consent=_local_google_consent("sheets"), jobs_return=job_directory_return_url(),
         quote_receipt_candidate=quote_receipt_candidate,
         quote_receipt_error=has_receipt_handoff and quote_receipt_candidate is None)

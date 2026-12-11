@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
+from urllib.parse import urlencode
 
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
@@ -125,6 +126,16 @@ def reviewed_receipt_estimate_batch(db, selections):
     if total > MAX_COST:
         raise ValueError("Combined estimate exceeds the allowed limit")
     return dict(lines=lines, total_pence=total, total=_pounds(total))
+
+
+def quote_receipt_batch_handoff(selections):
+    """Revalidate explicit receipt choices in a consistent, read-only snapshot."""
+    if not storage_ready():
+        raise ValueError("Workshop Stock is unavailable")
+    with closing(connect()) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        return reviewed_receipt_estimate_batch(db, selections)
 
 
 def quote_receipt_handoff(item_id, receipt, used):
@@ -500,6 +511,65 @@ def apply(db, form, actor, item_id):
 def register(bp):
     from hq_workshop_restock import register as register_restock
     register_restock(bp)
+    @bp.get("/hq/workshop-stock/estimate")
+    @required
+    def workshop_estimate():
+        if not storage_ready():
+            abort(503)
+        if len(request.query_string) > 8192:
+            abort(413)
+        choices = request.args.getlist("receipt_choice")
+        quantities = request.args.getlist("used")
+        error, result, handoff = None, None, None
+        selected = []
+        submitted = bool(choices or quantities)
+        if submitted:
+            if not 1 <= len(choices) == len(quantities) <= 12:
+                error = "Review one to twelve receipt and quantity pairs."
+            else:
+                selected = list(zip(choices, quantities))
+        try:
+            with closing(connect()) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                options = [dict(r) for r in db.execute("""SELECT s.id AS item_id,s.label,s.unit,
+                    p.operation,p.reference,p.delta,p.purchase_pence,p.created_at
+                    FROM hq_workshop_stock_events p JOIN hq_workshop_stock s ON s.id=p.item_id
+                    WHERE s.archived=0 AND p.action='purchase' AND p.delta>0
+                    AND p.purchase_pence IS NOT NULL AND p.purchase_pence>=0
+                    AND NOT EXISTS(SELECT 1 FROM hq_workshop_stock_events r WHERE r.reverses=p.operation)
+                    ORDER BY p.created_at DESC,p.operation LIMIT 201""")]
+                truncated = len(options) > 200
+                options = options[:200]
+                for opt in options:
+                    opt["choice"] = opt["item_id"] + ":" + opt["operation"]
+                    opt["received"] = format(Decimal(opt["delta"])/1000, "f")
+                    opt["cost"] = _pounds(opt["purchase_pence"])
+                if submitted and error is None:
+                    try:
+                        triples = []
+                        for choice, quantity in selected:
+                            if not choice and not quantity:
+                                continue
+                            parts = choice.split(":")
+                            if len(parts) != 2 or not quantity:
+                                raise ValueError("Choose a receipt and enter a quantity for every used row")
+                            triples.append((parts[0], parts[1], quantity))
+                        result = reviewed_receipt_estimate_batch(db, triples)
+                        args = [("page", "calculator"), ("quote_batch", "1")]
+                        for item_id, receipt, used in triples:
+                            args.extend([("quote_stock", item_id), ("quote_receipt", receipt), ("quote_used", used)])
+                        handoff = "/?" + urlencode(args) + "#receipt-quote-handoff"
+                    except ValueError as exc:
+                        error = str(exc)
+                return render_template("hq_workshop_estimate.html", options=options,
+                    truncated=truncated, selected=(selected + [("", "")]*12)[:12],
+                    result=result, handoff=handoff, error=error), (400 if error else 200), {
+                    "Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer",
+                    "X-Robots-Tag":"noindex, nofollow"}
+        except (sqlite3.Error, OSError):
+            abort(503)
+
     @bp.route("/hq/workshop-stock",methods=["GET","POST"])
     @bp.route("/hq/workshop-stock/<item_id>",methods=["GET","POST"])
     @required
