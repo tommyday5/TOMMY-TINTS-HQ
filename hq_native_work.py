@@ -1658,3 +1658,7 @@ import hq_job_price_room  # noqa: E402,F401
 
 from hq_job_directory import job_directory_return_url, register_job_directory
 register_job_directory(native_work)
+
+# Draft context reservation only; no images or provider calls.
+from hq_photo_review_context import register as register_photo_review_context
+register_photo_review_context(native_work, native_work_record)
