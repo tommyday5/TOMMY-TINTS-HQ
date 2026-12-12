@@ -20,7 +20,7 @@ from customer_request_store import SERVICES
 from hq_auth import required
 from hq_commerce import basket_quote, database as product_database
 from hq_customer_portal import active_customer
-from hq_service_quotes import _db as canonical_db, public_services
+from hq_service_quotes import _db as canonical_db, customer_quote_tier, visible_service_prices
 from hq_native_work import _tables as _work_tables
 from hq_core_records import _audit_work, StaleWorkRecordError
 
@@ -527,7 +527,7 @@ def customer_basket():
                         lines.append({"id": key[9:], "quantity": int(value)})
             ident = submit_combined(
                 customer_id, request.form.get("operation_id"),
-                request.form.get("vehicle_id"), request.form.get("requested_tier"),
+                request.form.get("vehicle_id"), customer_quote_tier(customer_id),
                 request.form.getlist("services"), lines,
                 request.form.get("fulfilment"), request.form.get("notes", ""))
             return redirect("/customer/basket-requests?submitted=" + ident, code=303)
@@ -538,9 +538,10 @@ def customer_basket():
             abort(503)
     try:
         products, vehicles = _catalogue(customer_id)
+        tier = customer_quote_tier(customer_id)
         return render_template(
             "customer_combined_basket.html", products=products,
-            vehicles=vehicles, services=public_services(),
+            vehicles=vehicles, services=visible_service_prices(tier), show_retail_products=tier == "retail",
             csrf=session.get("customer_portal_csrf", ""),
             operation_id=uuid.uuid4().hex, error=error), (409 if error else 200)
     except (sqlite3.Error, OSError, RuntimeError):
