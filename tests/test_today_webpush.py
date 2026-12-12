@@ -83,6 +83,22 @@ class TodayWebPushTests(unittest.TestCase):
         self.assertFalse(transport(self.subscription, {"kind": "today"}))
         run.assert_called_once()
 
+    @patch("hq_today_webpush.subprocess.run")
+    def test_manual_test_flag_and_fixed_payload(self, run):
+        run.return_value.returncode = 0
+        with patch.dict(os.environ,HQ_OWNER_PUSH_TEST_ENABLED="",
+                        HQ_TODAY_PUSH_MANUAL_ENABLED="1"):
+            self.assertIsNone(sender.reviewed_test_transport())
+        with patch.dict(os.environ,HQ_OWNER_PUSH_TEST_ENABLED="1",
+                        HQ_TODAY_PUSH_MANUAL_ENABLED=""):
+            self.assertIsNone(sender.reviewed_transport())
+            transport=sender.reviewed_test_transport()
+            self.assertFalse(transport(self.subscription,{"kind":"today"}))
+            self.assertFalse(transport(self.subscription,{"kind":"today_test","url":"/other"}))
+            self.assertTrue(transport(self.subscription,{"kind":"today_test"}))
+        run.assert_called_once()
+        self.assertEqual(json.loads(run.call_args.kwargs["input"])["kind"],"today_test")
+
     @patch("requests.Session.request")
     def test_real_encryption_and_vapid_with_mock_http_only(self, request):
         response = Mock(status_code=201, text="")

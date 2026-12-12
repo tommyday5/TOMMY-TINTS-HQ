@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Private push test · Tommy Tints HQ</title>
+<main><h1>Private push test</h1>
+{% if outcome == "accepted" %}<p>The push service accepted the test. Check your selected phone to confirm it arrived.</p>
+{% elif outcome == "uncertain" %}<p>No acceptance was confirmed. No automatic retry will be made today.</p>
+{% elif outcome == "withheld" %}<p>Nothing was sent because the selected device or permission changed.</p>
+{% elif outcome == "expired" %}<p>Nothing was sent because the UK calendar date changed. Return to devices and explicitly request a new test if needed.</p>
+{% else %}<p>Nothing was sent. Check that the selected device is still registered and no test has already been attempted today.</p>{% endif %}
+<p><a href="/hq/timer/alerts/push/">Back to private devices</a></p></main></html>

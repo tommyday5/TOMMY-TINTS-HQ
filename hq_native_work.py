@@ -1535,13 +1535,14 @@ def timer_push_devices():
         readiness = preview.summary(session.get("google_sub"))
         import hq_today_push as today_push
         today_readiness = today_push.summary(session.get("google_sub"))
-        from hq_today_webpush import reviewed_transport, configuration_status
+        from hq_today_webpush import reviewed_transport, reviewed_test_transport, configuration_status
         manual_today_ready = reviewed_transport() is not None
+        manual_test_ready = reviewed_test_transport() is not None
         today_configuration_status = configuration_status()
     except (ValueError, OSError, sqlite3.Error, RuntimeError):
         abort(503)
     response = current_app.make_response(render_template("timer_push_devices.html",
-        devices=records, readiness=readiness, today_readiness=today_readiness, manual_today_ready=manual_today_ready, today_configuration_status=today_configuration_status, public_key=push.public_key(), csrf=session["csrf"], operation_id=uuid.uuid4().hex))
+        devices=records, readiness=readiness, today_readiness=today_readiness, manual_today_ready=manual_today_ready, manual_test_ready=manual_test_ready, today_configuration_status=today_configuration_status, public_key=push.public_key(), csrf=session["csrf"], operation_id=uuid.uuid4().hex))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1565,29 +1566,33 @@ def update_timer_push_devices():
             response = jsonify(enrolled=True)
             response.headers["Cache-Control"] = "no-store"
             return response
-        if action == "today_send_reviewed":
+        if action in ("today_send_reviewed", "today_push_test"):
             # Never infer authority from a posted identity or device selection.
             from hq_auth import active_session
-            from hq_today_webpush import reviewed_transport
+            from hq_today_webpush import reviewed_transport, reviewed_test_transport
             from hq_today_delivery import dispatch_once
+            from hq_owner_push_test import dispatch_test_once
             authenticated = active_session()
             if authenticated is None or authenticated["subject"] != actor:
                 abort(403)
             revision = request.form.get("revision", "")
             consent_revision = request.form.get("consent_revision", "")
             device = request.form.get("device_id", "")
+            test = action == "today_push_test"
             if (not re.fullmatch(r"[0-9a-f]{64}", device) or
                     not re.fullmatch(r"[0-9]{1,18}", revision) or
-                    not re.fullmatch(r"[0-9]{1,18}", consent_revision) or
-                    request.form.get("choice") != "send_reviewed"):
+                    (not test and not re.fullmatch(r"[0-9]{1,18}", consent_revision)) or
+                    request.form.get("choice") != ("send_test" if test else "send_reviewed")):
                 abort(400)
-            transport = reviewed_transport()
+            transport = reviewed_test_transport() if test else reviewed_transport()
             if transport is None:
                 abort(503)
-            outcome = dispatch_once(actor, device, int(revision), int(consent_revision),
-                                    transport=transport)
-            response = current_app.make_response(render_template(
-                "hq_today_delivery_result.html", outcome=outcome))
+            if test:
+                outcome = dispatch_test_once(actor, device, int(revision), transport=transport)
+            else:
+                outcome = dispatch_once(actor, device, int(revision), int(consent_revision), transport=transport)
+            page = "hq_owner_push_test_result.html" if test else "hq_today_delivery_result.html"
+            response = current_app.make_response(render_template(page, outcome=outcome))
             response.headers["Cache-Control"] = "no-store"
             return response
         if action == "today_consent":

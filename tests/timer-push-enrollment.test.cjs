@@ -97,21 +97,24 @@ test("isolated worker accepts only typed notices and legacy timer without payloa
   await push(undefined);
   await push({json: () => ({kind:"timer", body:"Private synthetic", url:"https://evil.invalid/"})});
   await push({json: () => ({kind:"today", body:"Private synthetic", url:"https://evil.invalid/"})});
+  await push({json: () => ({kind:"today_test", body:"Private synthetic", url:"https://evil.invalid/"})});
   await push({json: () => ({kind:"unknown"})});
   await push({json: () => ({})});
   await push({json: () => { throw new Error("Invalid"); }});
-  assert.equal(notifications.length,3);
+  assert.equal(notifications.length,4);
   assert.equal(notifications[0].options.tag,"hq-private-workshop-alert");
   assert.equal(notifications[1].options.body,"Open HQ to review a private workshop alert.");
   assert.equal(notifications[2].options.tag,"hq-private-today-reminder");
   assert.equal(notifications[2].options.body,"Open HQ to review your Today checklist.");
   assert.equal(notifications[2].title,"Tommy Tints HQ");
+  assert.equal(notifications[3].options.tag,"hq-private-push-test");
+  assert.equal(notifications[3].options.body,"This is a test notification. No action is needed.");
   assert.doesNotMatch(JSON.stringify(notifications), /Private synthetic|evil.invalid/);
-  for (const tag of ["hq-private-workshop-alert","hq-private-today-reminder","unknown"]) {
+  for (const tag of ["hq-private-workshop-alert","hq-private-today-reminder","hq-private-push-test","unknown"]) {
     let pending, closed = false;
     listeners.notificationclick({notification:{tag,data:{url:"https://evil.invalid/"},close(){closed=true;}},waitUntil(p){pending=p;}});
     await pending;
     assert.equal(closed,true);
   }
-  assert.deepEqual(navigation,["/hq/timer/alerts","/hq/today"]);
+  assert.deepEqual(navigation,["/hq/timer/alerts","/hq/today","/hq/timer/alerts/push/"]);
 });
