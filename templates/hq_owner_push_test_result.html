@@ -6,5 +6,5 @@
 {% elif outcome == "uncertain" %}<p>No acceptance was confirmed. No automatic retry will be made today.</p>
 {% elif outcome == "withheld" %}<p>Nothing was sent because the selected device or permission changed.</p>
 {% elif outcome == "expired" %}<p>Nothing was sent because the UK calendar date changed. Return to devices and explicitly request a new test if needed.</p>
-{% else %}<p>Nothing was sent. Check the selected device, its opt-in, or whether a test was already attempted today.</p>{% endif %}
+{% else %}<p>Nothing was sent. Check that the selected device is still registered and no test has already been attempted today.</p>{% endif %}
 <p><a href="/hq/timer/alerts/push/">Back to private devices</a></p></main></html>

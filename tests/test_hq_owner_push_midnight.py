@@ -21,9 +21,7 @@ class OwnerPushMidnightTests(unittest.TestCase):
             db = connect()
             try:
                 db.executescript("""CREATE TABLE hq_timer_push_devices(id TEXT,owner_sub TEXT,endpoint TEXT,p256dh TEXT,auth_key TEXT,application_key TEXT,revoked_at INTEGER,revision INTEGER);
-                CREATE TABLE hq_today_push_consent(device_id TEXT,device_revision INTEGER,revision INTEGER,enabled INTEGER);
-                INSERT INTO hq_timer_push_devices VALUES('device','owner','synthetic-endpoint','point','auth','public',NULL,0);
-                INSERT INTO hq_today_push_consent VALUES('device',0,1,1);""")
+                INSERT INTO hq_timer_push_devices VALUES('device','owner','synthetic-endpoint','point','auth','public',NULL,0);""")
             finally:
                 db.close()
             class Clock:
@@ -43,11 +41,11 @@ class OwnerPushMidnightTests(unittest.TestCase):
                 calls.append((Clock.current.astimezone(subject.LONDON).date(), payload))
                 return True
             push = SimpleNamespace(_actor=lambda v: v, public_key=lambda: "public",
-                                   _endpoint=lambda v: v, _point=lambda v: v, _bytes=lambda v,n: v)
+                                   _endpoint=lambda v: v, _point=lambda v: v, _bytes=lambda v,n: v, _tables=lambda db: None)
             with patch.multiple(subject, datetime=Clock, connect=crossing_connect,
-                                push=push, consent_tables=lambda db: None):
+                                push=push):
                 def send():
-                    return subject.dispatch_test_once("owner", "device", 0, 1, transport=transport)
+                    return subject.dispatch_test_once("owner", "device", 0, transport=transport)
                 self.assertEqual(send(), "expired")
                 self.assertEqual(calls, [])
                 self.assertEqual(send(), "accepted")
