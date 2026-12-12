@@ -58,6 +58,9 @@ def _send_child(data):
     from py_vapid import Vapid
     from pywebpush import webpush
 
+    kind = data.get("kind", "today")
+    if kind not in ("today", "today_test"):
+        raise ValueError("Unsupported push type")
     subscription = _subscription(data["subscription"])
     key = _validated_key(data["private"], data["public"])
     contact = _contact(data["contact"])
@@ -74,7 +77,7 @@ def _send_child(data):
         session.trust_env = False
         session.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
         response = webpush(
-            subscription, data='{"kind":"today"}', vapid_private_key=Vapid(key),
+            subscription, data=json.dumps({"kind": kind}, separators=(",", ":")), vapid_private_key=Vapid(key),
             vapid_claims={"sub": contact, "aud": "https://web.push.apple.com"},
             content_encoding="aes128gcm", ttl=TTL_SECONDS,
             timeout=NETWORK_TIMEOUT_SECONDS, requests_session=session,
@@ -105,12 +108,14 @@ def configuration_status():
     return "configured"
 
 
-def make_transport():
+def make_transport(*, kind="today"):
     """Fail closed without explicit matching server-side configuration.
 
     Returning a callable does not contact Apple or reserve a daily attempt.
     No production configuration is changed by this module.
     """
+    if kind not in ("today", "today_test"):
+        return None
     private = os.environ.get("HQ_TODAY_PUSH_PRIVATE_KEY", "")
     public = push.public_key()
     contact = os.environ.get("HQ_TODAY_PUSH_CONTACT", "")
@@ -121,14 +126,14 @@ def make_transport():
         return None
 
     def transport(subscription, payload):
-        if payload != {"kind": "today"}:
+        if payload != {"kind": kind}:
             return False
         try:
             # Recheck the active public key before any process or network call.
             if public != push.public_key():
                 return False
             data = {"subscription": _subscription(subscription),
-                    "private": private, "public": public, "contact": contact}
+                    "private": private, "public": public, "contact": contact, "kind": kind}
             # Secrets only via stdin; no inherited app environment, output or
             # exception text. A child timeout also bounds slow DNS/TLS/response.
             result = subprocess.run(
@@ -151,6 +156,13 @@ def reviewed_transport():
     if os.environ.get("HQ_TODAY_PUSH_MANUAL_ENABLED") != "1":
         return None
     return make_transport()
+
+
+def reviewed_test_transport():
+    """Test feature flag is independent of regular Today reminder delivery."""
+    if os.environ.get("HQ_OWNER_PUSH_TEST_ENABLED") != "1":
+        return None
+    return make_transport(kind="today_test")
 
 
 if __name__ == "__main__":
