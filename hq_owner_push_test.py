@@ -42,6 +42,8 @@ def dispatch_test_once(actor, device, revision, consent_revision, *, transport, 
             push._bytes(row["auth_key"], 16)
         except ValueError:
             return "skipped"
+        if (now or datetime.now(LONDON)).astimezone(LONDON).date().isoformat() != day:
+            return "expired"
         inserted = db.execute("""INSERT INTO hq_push_manual_tests VALUES (?,?,?)
             ON CONFLICT DO NOTHING""", (device, day, int(current.timestamp())))
         if inserted.rowcount != 1:
@@ -60,6 +62,9 @@ def dispatch_test_once(actor, device, revision, consent_revision, *, transport, 
         if not key or latest is None or (latest["endpoint"],latest["p256dh"],latest["auth_key"]) != (
                 endpoint, point, row["auth_key"]):
             return "withheld"
+        # A request reserved yesterday cannot use today's send window.
+        if (now or datetime.now(LONDON)).astimezone(LONDON).date().isoformat() != day:
+            return "expired"
         try:
             return "accepted" if transport(
                 {"endpoint": endpoint, "keys":{"p256dh":point,"auth":row["auth_key"]}},
