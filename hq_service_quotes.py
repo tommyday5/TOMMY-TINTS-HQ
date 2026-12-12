@@ -181,6 +181,27 @@ def public_services():
             FROM hq_service_prices WHERE published=1 ORDER BY service""")]
 
 
+def customer_quote_tier(customer_id):
+    """Never accept a tariff classification from customer form data."""
+    if not customer_id:
+        return "retail"
+    from hq_customer_account_types import BASIS, account_status
+    account = account_status(customer_id)
+    tier = account.get("tier")
+    if tier in TIERS and account.get("reviewed") is True and account.get("basis") == BASIS[tier]:
+        return tier
+    return "retail"
+
+
+def visible_service_prices(tier):
+    column = {"retail": "retail_pence", "trade": "trade_pence",
+              "maintenance": "maintenance_pence"}[tier]
+    with _db() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT service," + column + " AS customer_price_pence "
+            "FROM hq_service_prices WHERE published=1 ORDER BY service")]
+
+
 def _require_active_portal_session(db, customer_id, sid):
     """Recheck the same session inside the write lock, before any replay or mutation."""
     if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,60}", sid):
@@ -845,7 +866,7 @@ def customer_catalogue():
         _csrf("customer_portal_csrf")
         try:
             create_request(ident, request.form.get("operation_id"),
-                           request.form.get("vehicle_id"), request.form.get("requested_tier"),
+                           request.form.get("vehicle_id"), customer_quote_tier(ident),
                            request.form.getlist("services"), request.form.get("notes", ""),
                            sid=session.get("customer_portal_sid"))
             return redirect("/customer/service-enquiries?saved=1", code=303)
@@ -859,7 +880,8 @@ def customer_catalogue():
             vehicles = [dict(v) for v in db.execute(
                 "SELECT id,make,model,registration FROM hq_vehicles WHERE customer_id=? ORDER BY make,model",
                 (ident,))] if ident else []
-        return render_template("customer_services.html", services=public_services(),
+        tier = customer_quote_tier(ident)
+        return render_template("customer_services.html", services=visible_service_prices(tier),
                                vehicles=vehicles, customer_active=bool(ident),
                                csrf=session.get("customer_portal_csrf"),
                                operation_id=uuid.uuid4().hex, error=error), (409 if error else 200)

@@ -141,6 +141,8 @@ class CombinedBasketTests(unittest.TestCase):
         response = self.customer.post("/book/basket", data=payload)
         self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
         ident = _list(self.a)[0]["id"]
+        self.assertEqual(_list(self.a)[0]["requested_tier"], "retail")
+        self.assertNotIn(b'name="requested_tier"', page.data)
         self.assertIn(ident, response.headers["Location"])
         customer_page = self.customer.get("/customer/basket-requests")
         self.assertEqual(customer_page.status_code, 200)

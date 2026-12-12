@@ -144,6 +144,9 @@ class ServiceQuoteTests(unittest.TestCase):
         saved = self.customer_client.post("/book/services", data=form)
         self.assertEqual(saved.status_code, 303, saved.get_data(as_text=True))
         ident = customer_requests(self.customer_a)[0]["id"]
+        saved_request = next(r for r in owner_requests() if r["id"] == ident)
+        self.assertEqual(saved_request["requested_tier"], "retail")
+        self.assertNotIn(b'name="requested_tier"', self.customer_client.get("/book/services").data)
         self.assertEqual(self.customer_client.post("/book/services", data=form).status_code, 303)
         self.assertEqual(len(customer_requests(self.customer_a)), 1)
         self.assertIn(b"Window Tinting", self.customer_client.get("/customer/service-enquiries").data)
