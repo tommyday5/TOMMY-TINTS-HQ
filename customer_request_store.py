@@ -1,4 +1,6 @@
 """Customer booking/quote requests: unconfirmed, owner-reviewed, no external actions."""
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -29,6 +31,9 @@ def connect():
       remote_fingerprint TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS request_fingerprint ON customer_requests(remote_fingerprint,created_at)")
     db.execute("""CREATE TABLE IF NOT EXISTS customer_request_drafts(id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, draft_type TEXT NOT NULL, created_at TEXT NOT NULL, FOREIGN KEY(request_id) REFERENCES customer_requests(id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_request_retries(
+      token TEXT PRIMARY KEY, payload_digest TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+      FOREIGN KEY(request_id) REFERENCES customer_requests(id))""")
     return db
 
 def _text(value,limit,required=False):
@@ -64,16 +69,35 @@ def create_request(payload,fingerprint):
     if not payload.get("privacy_acknowledged"): raise ValueError("Please acknowledge the privacy notice")
     if service=="Residential Window Tinting" and not notes:
         raise ValueError("Describe the property windows and location")
+    retry_token=payload.get("retry_token")
+    values=(kind,name,email,phone,service,make,model,year,reg,date,time,notes)
+    if retry_token is not None:
+        if not isinstance(retry_token,str) or not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", retry_token
+        ):
+            raise ValueError("Invalid request retry reference")
+        digest=hashlib.sha256(json.dumps([retry_token,values],ensure_ascii=False).encode("utf-8")).hexdigest()
     now=datetime.now(timezone.utc).isoformat()
     identifier=uuid.uuid4().hex
     with connect() as db:
         # Serialize the limit check and insertion across concurrent web workers.
         # A read outside this transaction lets simultaneous requests all pass.
         db.execute("BEGIN IMMEDIATE")
+        if retry_token is not None:
+            previous=db.execute(
+                "SELECT payload_digest,request_id FROM customer_request_retries WHERE token=?",
+                (retry_token,),
+            ).fetchone()
+            if previous is not None:
+                if previous["payload_digest"] != digest:
+                    raise ValueError("These details have changed. Start a new request.")
+                return previous["request_id"]
         count=db.execute("SELECT COUNT(*) FROM customer_requests WHERE remote_fingerprint=? AND created_at>?",(fingerprint,(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat())).fetchone()[0]
         if count>=3: raise ValueError("Too many requests. Please contact us directly.")
         db.execute("""INSERT INTO customer_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-          (identifier,kind,name,email,phone,service,make,model,year,reg,date,time,notes,"new",now,fingerprint))
+          (identifier,*values,"new",now,fingerprint))
+        if retry_token is not None:
+            db.execute("INSERT INTO customer_request_retries VALUES(?,?,?)", (retry_token,digest,identifier))
     return identifier
 
 def list_requests(limit=100):
