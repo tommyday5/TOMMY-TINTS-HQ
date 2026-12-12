@@ -20,8 +20,19 @@ summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-
 #today-pull-fill{display:block;height:4px;background:#ff9197;width:0;margin:.4rem auto 0;border-radius:4px}
 #today-pull[data-ready="true"]{border-color:#ffa9af;background:#3a1925}
 @media(prefers-reduced-motion:no-preference){ #today-pull{transition:background .12s,border-color .12s}}
+</style><style id="holiday-2026-style">
+.holiday-snow[hidden],.holiday-hat[hidden]{display:none!important}
+.holiday-logo-wrap{position:relative;display:inline-flex;flex:none;align-items:center;overflow:visible}
+.holiday-hat{position:absolute;width:clamp(20px,65%,48px);height:auto;top:-22%;right:-8%;transform:rotate(14deg);pointer-events:none;z-index:1;filter:drop-shadow(0 1px 2px #0008)}
+.holiday-tools{display:flex;align-items:center;justify-content:flex-end;position:relative;gap:.35rem;margin:.1rem 0 .35rem}
+.holiday-toggle{position:relative;z-index:1;min-height:44px;border:1px solid #858993;background:transparent;color:inherit;border-radius:.65rem;padding:.25rem .65rem;font:600 .78rem system-ui;cursor:pointer}
+.holiday-snow{position:absolute;inset:0;overflow:hidden;pointer-events:none;opacity:.58;mask-image:linear-gradient(90deg,transparent,#000 20%,#000 72%,transparent);background-image:radial-gradient(circle at 8% 21%,#ecf6ff 1px,transparent 1.8px),radial-gradient(circle at 32% 47%,#ecf6ff 1px,transparent 1.8px),radial-gradient(circle at 57% 19%,#ecf6ff 1.2px,transparent 2px),radial-gradient(circle at 85% 73%,#ecf6ff 1px,transparent 1.8px);background-size:92px 52px}
+@media(prefers-reduced-motion:no-preference){.holiday-snow{animation:holiday-soft-snow 4.5s linear 1 both}}
+@media(prefers-reduced-motion:reduce){.holiday-snow{display:none}}
+@keyframes holiday-soft-snow{from{background-position:0 -35px}to{background-position:12px 29px}}
+@media print{.holiday-tools,.holiday-hat{display:none}}
 </style></head><body><main>
-<a href="/">← HQ home</a><h1>Today</h1>
+<div data-holiday-anchor="owner"><a href="/">← HQ home</a><h1>Today</h1><img data-holiday-logo src="/static/company-logo-header.webp" width="72" height="48" alt="Tommy Tints" loading="lazy"></div>
 
 {% if notice %}<p role="alert">{{ notice }}</p>{% endif %}
 <form class="quick" method="post">
@@ -73,4 +84,40 @@ summary{min-height:44px;cursor:pointer;padding-top:.6rem}details .options{align-
 <details data-group="done"><summary>Recently done ({{ done|length }})</summary>{{ task_list(done) }}</details></section><span data-board-end hidden></span></div>
 <p><a href="{{ url_for('today_board.summary') }}">Preview daily summary</a></p>
 <p>Private checklist. Ticking a task does not send messages, change bookings or make payments. Phone alerts are not enabled.</p>
-</main><script defer src="/static/hq-today-refresh.js"></script></body></html>
+</main><script defer src="/static/hq-today-refresh.js"></script><script id="holiday-2026-script">
+(() => {
+  'use strict';
+  const now = new Date();
+  if (now.getMonth() !== 11 || now.getDate() < 12 || now.getDate() > 26) return;
+  const anchor = document.querySelector('[data-holiday-anchor]');
+  if (!anchor) return;
+  const key = 'holiday-effects-2026:' + anchor.dataset.holidayAnchor;
+  let enabled = true;
+  try { enabled = localStorage.getItem(key) !== 'off'; } catch (_) {}
+  const tools = document.createElement('div'); tools.className = 'holiday-tools';
+  const snow = document.createElement('div'); snow.className = 'holiday-snow'; snow.setAttribute('aria-hidden', 'true');
+  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'holiday-toggle';
+  const logos = [...document.querySelectorAll('[data-holiday-logo]')].map(logo => {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'holiday-logo-wrap';
+    logo.before(wrapper); wrapper.append(logo);
+    const icon = document.createElement('template'); icon.innerHTML = '<svg class="holiday-hat" aria-hidden="true" focusable="false" viewBox="0 0 64 48"><path d="M7 35c5-5 9-23 18-29C37-3 47 8 52 23l-9 3-8-8-5 17Z" fill="#e92a42" stroke="#92122d" stroke-width="2"/><path d="M6 32h32a5 5 0 0 1 5 5v3a4 4 0 0 1-4 4H7a5 5 0 0 1-5-5v-3a4 4 0 0 1 4-4Z" fill="#f8f9ff"/><circle cx="50" cy="27" r="7" fill="#f8f9ff"/></svg>';
+    const decoration = icon.content.firstElementChild; wrapper.append(decoration);
+    return decoration;
+  });
+  function render() {
+    snow.hidden = !enabled;
+    for (const hat of logos) hat.hidden = !enabled;
+    toggle.textContent = 'Christmas effects';
+    toggle.setAttribute('aria-pressed', String(enabled));
+  }
+  toggle.addEventListener('click', () => {
+    enabled = !enabled;
+    try { localStorage.setItem(key, enabled ? 'on' : 'off'); } catch (_) {}
+    render();
+  });
+  tools.append(snow, toggle);
+  anchor.after(tools);
+  render();
+})();
+</script></body></html>
