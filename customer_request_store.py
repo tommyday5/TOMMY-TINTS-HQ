@@ -48,9 +48,16 @@ def create_request(payload,fingerprint):
     kind=_text(payload.get("kind",""),12,True)
     service=_text(payload.get("service",""),80,True)
     if kind not in KINDS or service not in SERVICES: raise ValueError("Invalid request type or service")
-    name=_text(payload.get("name",""),100,True)
-    email=_text(payload.get("email",""),180,True)
-    phone=_text(payload.get("phone",""),35,True)
+    def contact(field, label, limit):
+        value = payload.get(field, "")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Enter your " + label + ".")
+        if len(value.strip()) > limit:
+            raise ValueError("Your " + label + " is too long.")
+        return value.strip()
+    name=contact("name","full name",100)
+    email=contact("email","email address",180)
+    phone=contact("phone","phone number",35)
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): raise ValueError("Invalid email address")
     if not re.fullmatch(r"[+0-9 ()-]{7,35}",phone): raise ValueError("Invalid telephone number")
     make=_text(payload.get("make",""),60,service!="Residential Window Tinting")
