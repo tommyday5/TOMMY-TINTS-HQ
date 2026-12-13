@@ -24,3 +24,12 @@ test('raw input never appears in answers and unsupported questions abstain', () 
   assert.equal(reply('a'.repeat(281)), null);
   assert.equal(reply('  '), null);
 });
+
+test('upcoming fitting gets no quote or booking handoff',()=>{
+  for (const query of ['How much for a dash cam?', 'Can I book a Ghost?', 'Ghost immobiliser quote']) {
+    const response=reply(query);
+    assert.match(response,/coming soon/i);
+    assert.match(response,/not available to quote or book/i);
+    assert.doesNotMatch(response,/use.*request/i);
+  }
+});
