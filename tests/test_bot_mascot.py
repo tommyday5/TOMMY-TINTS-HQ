@@ -12,7 +12,7 @@ class BotMascotTests(unittest.TestCase):
  def test_accessibility_preferences_and_manual_handover(self):
   root=Path(__file__).resolve().parents[1]
   js=(root/'static/tommy-bot.js').read_text();css=(root/'static/tommy-bot.css').read_text()
-  for required in ('aria-expanded','aria-controls','role="dialog"','aria-labelledby','Escape','localStorage.getItem','localStorage.setItem','dismissed','target.click()','Automated service help','Questions stay on this page'):
+  for required in ('aria-expanded','aria-controls','role="dialog"','aria-labelledby','Escape','localStorage.getItem','localStorage.setItem','dismissed','target.click()','Virtual assistant','Questions stay on this page','Email Tommy Tints'):
    self.assertIn(required,js)
   self.assertNotIn('/api/hq/',js)
   self.assertIn('prefers-reduced-motion',css);self.assertIn('safe-area-inset-bottom',css)
