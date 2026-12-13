@@ -13,6 +13,8 @@ const booking='Use “Request a time” to tell the team what suits you. It isn�
 function reply(input) {
   if (typeof input!=='string' || !input.trim() || input.length>280) return null;
   const q=input.trim();
+  if (/\b(dash[ -]?cams?|ghosts?(?: immobilisers?)?|immobilis[ez]ers?)\b/i.test(q))
+    return 'Dashcams and Ghost immobilisers are coming soon. Fitting will be handled by an external specialist and is not available to quote or book yet.';
   if (/\b(payments?|refunds?|order status|order number|private|trade prices?|trade rates?|password|credit card)\b/i.test(q))
     return 'I can’t look up orders, account details, private prices or payments. Use the human help option to speak to the team.';
   let matches=rules.filter(([,words])=>words.test(q));

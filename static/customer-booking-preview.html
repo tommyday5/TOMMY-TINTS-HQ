@@ -19,6 +19,12 @@ body{background:#09090c}main{max-width:1200px}header{max-width:1200px}
 
 .brand img{width:85px;height:auto;aspect-ratio:3/2;border-radius:0;object-fit:contain;mix-blend-mode:normal}
 .services-showroom{margin:32px 0}.services-showroom h2,#step-title{letter-spacing:-.04em}
+.upcoming-service{display:grid;grid-template-columns:48px minmax(0,1fr);gap:12px;align-items:start;border:1px solid #43414a;border-radius:13px;background:#191a20;margin-top:16px;padding:14px;color:#fff}
+.upcoming-service svg{width:44px;height:44px;color:#ffcf50}
+.upcoming-service h3{margin:5px 0;font-size:1.1rem;line-height:1.3}
+.upcoming-service p{margin:0;color:#d6d4da;line-height:1.5}
+.upcoming-service .upcoming-status{display:inline-block;border:1px solid #aa8740;border-radius:999px;color:#ffdf89;padding:2px 8px;font-size:.75rem;font-weight:700}
+
 #showroom,#services{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:12px}
 .service-tile{display:grid;text-align:left;gap:7px;align-content:start;overflow:hidden;background:#191a20;border:1px solid #43414a;color:#fff;border-radius:13px;padding:0 0 12px;min-height:135px;width:100%}
 .service-tile img{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;background:#25252c;display:block}
@@ -67,7 +73,11 @@ button:focus-visible,a:focus-visible{outline:2px solid #ffdb52;outline-offset:3p
 <p>If you opened the link in a messaging app, use its menu to open it in Safari or Chrome first.</p>
 </details></div>
 <div class="company-logo-stage"><div class="company-logo-art"><img class="hero-logo" width="1536" height="1024" src="/static/company-logo-approved.webp" srcset="/static/company-logo-header.webp 768w, /static/company-logo-approved.webp 1536w" sizes="(max-width:700px) 285px, 400px" alt="Tommy Tints Vehicle Customisation" fetchpriority="high"></div></div></section>
-<section class="services-showroom"><h2>Explore our services</h2><div id="showroom"></div><p class="hint">Service images are illustrative.</p></section></div>
+<section class="services-showroom"><h2>Explore our services</h2><div id="showroom"></div><p class="hint">Service images are illustrative.</p>
+<aside class="upcoming-service" aria-labelledby="upcoming-dashcam-ghost">
+  <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="27" height="21" rx="4"/><circle cx="17.5" cy="21.5" r="5.5"/><path d="M12 11l2-4h8l2 4M34 30v-4a4 4 0 0 1 8 0v4"/><rect x="31" y="30" width="14" height="12" rx="2"/></svg>
+  <div><span class="upcoming-status">Coming soon</span><h3 id="upcoming-dashcam-ghost">Dashcams &amp; Ghost Immobilisers</h3><p>Fitting will be carried out by an external specialist. Not available to book yet.</p></div>
+</aside></section></div>
 <section id="wizard" class="hidden"><div class="eyebrow">TOMMY TINTS • CUSTOMER BOOKING</div><h2 id="step-title">Choose your service</h2><div class="steps" id="steps"><span class="step current">1. Service</span><span class="step">2. Vehicle</span><span class="step">3. Work details</span><span class="step">4. Review</span></div>
 <div class="panel" id="stage1"><p>What would you like us to help with?</p><div class="choices" id="services"></div></div>
 <div class="panel hidden" id="stage2"><div id="vehicleFields"><p>Tell us a little about your vehicle.</p><div class="cols"><div class="field"><label for="reg">Registration (optional)</label><input id="reg" maxlength="15" autocomplete="off" placeholder="AB12 CDE"></div><div class="field"><label for="make">Make</label><input id="make" maxlength="50" placeholder="e.g. BMW"></div><div class="field"><label for="model">Model</label><input id="model" maxlength="50" placeholder="e.g. 3 Series"></div><div class="field"><label for="year">Year (optional)</label><input id="year" type="number" min="1950" max="2030" placeholder="2019"></div></div></div><div id="propertyFields" class="hidden"><label for="propertyAddress">Property address / postcode</label><input id="propertyAddress" maxlength="240"><label for="propertyWindows">Windows, approximate dimensions and film requirements</label><textarea id="propertyWindows" maxlength="650"></textarea></div></div>
