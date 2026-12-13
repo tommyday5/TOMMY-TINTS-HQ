@@ -161,13 +161,53 @@ def job_service_guidance(data, workbook):
             notes.append(f"Customer loyalty {loyalty * 100:f}% from the matching Customers worksheet entry.")
         else:
             notes.append("Enter the agreed customer loyalty percentage, including zero if applicable, to see the recommended and premium prices.")
-    values = _bands(minimum, _decimal(inputs.get(tier + "_multiplier")),
-                    _decimal(settings.get("uplift_strength")), loyalty,
-                    _decimal(settings.get(("trade" if tier == "trade" else "retail") + "_premium")))
+    multiplier = _decimal(inputs.get(tier + "_multiplier"))
+    strength = _decimal(settings.get("uplift_strength"))
+    uplift = _decimal(settings.get(("trade" if tier == "trade" else "retail") + "_premium"))
+    values = _bands(minimum, multiplier, strength, loyalty, uplift)
+    def percent(fraction):
+        return None if fraction is None else format((fraction * 100).quantize(Decimal(".01")).normalize(), "f")
+    recommended_uplift = max(0, multiplier - 1) * strength if multiplier is not None and strength is not None else None
     if any(value is None for value in values) and loyalty is not None:
         notes.append("Some rate or service inputs are unavailable in the workbook.")
     return dict(classify_price_offer(None, *values), source="job_service_sheet",
-                basis=f"{service} · {tier.title()} · Jobs worksheet, single-service scope.", assumptions=notes)
+                basis=f"{service} · {tier.title()} · Jobs worksheet, single-service scope.", assumptions=notes,
+                calculation={"hours": str(hours) if hours is not None else None, "rate_pence": _pence(rate),
+                             "labour_pence": _pence(labour), "materials_pence": _pence(materials),
+                             "consumables_pence": _pence(consumables), "travel_pence": _pence(travel),
+                             "recommended_uplift_percent": percent(recommended_uplift) if values[1] is not None else None,
+                             "loyalty_percent": percent(loyalty) if values[1] is not None else None,
+                             "premium_uplift_percent": percent(uplift) if values[2] is not None else None})
+
+
+def combined_job_service_guidance(data, workbook):
+    """Price each distinct service using the current worksheet, then add shared travel once."""
+    names = data.get("services")
+    if not isinstance(names, list) or not 2 <= len(names) <= 8 or any(
+            not isinstance(name, str) or name not in workbook["services"] for name in names
+    ) or len(set(names)) != len(names):
+        raise ValueError("Choose 2 to 8 different current Cost Library services.")
+    if any(data.get(key) not in (None, "") for key in ("service", "hours", "minutes", "materials", "consumables")):
+        raise ValueError("Whole-job hours and costs cannot be applied to every service.")
+    travel = _decimal(data.get("travel"))
+    if travel is None or travel != travel.quantize(PENNY):
+        raise ValueError("Enter a travel charge to the nearest penny, including zero for workshop work.")
+    travel_pence = _pence(travel)
+    lines = []
+    for name in names:
+        line = job_service_guidance(dict(service=name, tier=data.get("tier"), travel="0",
+                                         loyalty_percent=data.get("loyalty_percent")), workbook)
+        lines.append({"service": name, **line})
+    amounts = []
+    for key in ("minimum_pence", "recommended_pence", "premium_pence"):
+        values = [line[key] for line in lines]
+        total = travel_pence + sum(values) if all(v is not None for v in values) else None
+        amounts.append(total if total is None or total <= MAX_DISPLAY_PENCE else None)
+    assumptions = ["Uses each service’s standard Cost Library allowance and pricing rules. Travel is added once after the service prices.",
+                   "Check for overlapping work before quoting. Missing line prices are not treated as zero."]
+    return dict(classify_price_offer(None, *amounts), source="combined_job_service_sheet",
+                basis=f"{len(lines)} services · {data['tier'].title()} · one job",
+                lines=lines, travel_pence=travel_pence, assumptions=assumptions)
 
 
 def quick_quote_guidance(data, result, workbook=None):

@@ -129,7 +129,7 @@ def native_price_guidance(record, owner=None, calculated_floor=None):
 
 def register_price_guide(bp):
     from hq_auth import required
-    from hq_price_guidance import job_service_guidance
+    from hq_price_guidance import combined_job_service_guidance, job_service_guidance
     from hq_sheets_live import read_workbook_with_access_token
 
     @bp.post("/api/hq/work/<work_id>/service-price-guide")
@@ -151,15 +151,16 @@ def register_price_guide(bp):
         service = data.get("service")
         if service is not None and not isinstance(service, str):
             return jsonify(error="Choose a current Cost Library service."), 400
-        customer = work["name"] if service and data.get("tier") == "trade" and data.get("loyalty_percent") in (None, "") else None
+        multiple = "services" in data
+        customer = work["name"] if (service or multiple) and data.get("tier") == "trade" and data.get("loyalty_percent") in (None, "") else None
         try:
             workbook = read_workbook_with_access_token(provider[0], include_price_guidance=True, trader_customer=customer)
         except (requests.RequestException, KeyError, ValueError, RuntimeError):
             return jsonify(error="Could not refresh the Cost Library. Try again."), 502
-        if not service:
+        if not service and not multiple:
             return jsonify(services=sorted(workbook["services"])), 200, {"Cache-Control": "private, no-store"}
         try:
-            bands = job_service_guidance(data, workbook)
+            bands = combined_job_service_guidance(data, workbook) if multiple else job_service_guidance(data, workbook)
         except (TypeError, ValueError) as exc:
             return jsonify(error=str(exc)), 400
         return jsonify(bands=bands), 200, {"Cache-Control": "private, no-store"}
