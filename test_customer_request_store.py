@@ -29,6 +29,11 @@ class CustomerRequestTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"],ref)
         self.assertEqual(rows[0]["status"],"new")
         self.assertEqual(rows[0]["email"],"customer@example.org")
+    def test_missing_contact_details_name_the_field(self):
+        for field, label in (("name","full name"),("email","email address"),("phone","phone number")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Enter your "+label):
+                create_request(dict(self.payload, **{field: "  "}), "test-ip")
+        self.assertEqual(list_requests(), [])
     def test_status_review_without_external_actions(self):
         ref=create_request(self.payload,"test-ip")
         self.assertEqual(update_request_status(ref,"reviewing"),"reviewing")

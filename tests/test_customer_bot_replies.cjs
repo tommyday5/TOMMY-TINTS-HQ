@@ -33,3 +33,12 @@ test('upcoming fitting gets no quote or booking handoff',()=>{
     assert.doesNotMatch(response,/use.*request/i);
   }
 });
+
+test('guides contact problems and combinations without inventing bookings', () => {
+  assert.match(reply('Missing or oversized form field'), /phone number/);
+  assert.match(reply('I want a deep clean, machine polish and two windows tinted'), /one enquiry.*Additional details/);
+  assert.match(reply('Can you fix scratches?'), /Which panel is damaged/);
+  assert.match(reply('And how much?', ['Wheel refurbishment']), /alloy wheel refurbishment.*can’t confirm a price/);
+  assert.match(reply('Thanks'), /welcome/);
+  assert.match(reply('Can I book a Ghost and a deep clean?'), /not available to quote or book/);
+});
