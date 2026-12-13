@@ -12,8 +12,12 @@ class BotMascotTests(unittest.TestCase):
  def test_accessibility_preferences_and_manual_handover(self):
   root=Path(__file__).resolve().parents[1]
   js=(root/'static/tommy-bot.js').read_text();css=(root/'static/tommy-bot.css').read_text()
-  for required in ('aria-expanded','aria-controls','role="dialog"','aria-labelledby','Escape','localStorage.getItem','localStorage.setItem','dismissed','target.click()','AI chat not connected'):
+  for required in ('aria-expanded','aria-controls','role="dialog"','aria-labelledby','Escape','localStorage.getItem','localStorage.setItem','dismissed','target.click()','Automated service help','Questions stay on this page'):
    self.assertIn(required,js)
   self.assertNotIn('/api/hq/',js)
   self.assertIn('prefers-reduced-motion',css);self.assertIn('safe-area-inset-bottom',css)
-  self.assertNotIn('fetch(',js) # No pretend or private AI requests.
+  self.assertNotIn('fetch(',js) # Local chat does not relay questions.
+  self.assertNotIn('XMLHttpRequest',js)
+  self.assertNotIn('sendBeacon',js)
+  self.assertIn('answer.textContent=',js)
+  self.assertIn('input.value=',js)
