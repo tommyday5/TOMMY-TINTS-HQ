@@ -129,9 +129,16 @@ PAGE = r"""{% set pane_titles = {"overview":"Command centre","calculator":"Trade
 .job-actuals h4{font-size:1.05rem;margin:0 0 .5rem}.job-actuals dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));gap:.65rem;margin:.5rem 0}
 .job-actuals dt{font-size:.83rem;color:#b9c0c9}.job-actuals dd{margin:2px 0 0;font-size:1.05rem;font-weight:700}.job-overrun dd{color:#ffd36b}
 .job-actual-actions{display:flex;flex-wrap:wrap;gap:.25rem 1rem}.job-actual-actions a{display:inline-flex;align-items:center;min-height:44px}
-#jobCardFocus:not([hidden]) ~ #hqJobCards details{border-top:1px solid #40444d}
-#jobCardFocus:not([hidden]) ~ #hqJobCards summary{padding:.8rem 0;cursor:pointer;font-weight:650}
-#jobCardFocus:not([hidden]) ~ #hqJobCards details>.button,#jobCardFocus:not([hidden]) ~ #hqJobCards details>button{display:inline-block;margin:.25rem}
+#hqJobCards article{min-width:0;overflow-wrap:anywhere}
+#hqJobCards .job-card-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:.5rem;margin:.8rem 0 0}
+#hqJobCards .job-card-tools{border-top:1px solid #40444d}
+#hqJobCards .job-card-tools summary{padding:.75rem 0;min-height:44px;cursor:pointer;font-weight:650}
+#hqJobCards :is(.job-card-actions,.job-card-tools)>:is(.button,button){
+ display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;width:100%;margin:0;white-space:normal;line-height:1.3;text-align:center;text-decoration:none;font:inherit;font-weight:650
+}
+#hqJobCards .job-card-tools>:is(.button,button){margin-bottom:.55rem}
+#hqJobCards .job-card-tools>p{margin:.25rem 0}
+#hqJobCards .job-card-tools>div:empty{display:none}
 </style><meta name="hq-csrf" content="__HQ_CSRF_PLACEHOLDER__"><link rel="stylesheet" href="/static/hq-mobile-nav.css"><link rel="stylesheet" href="/static/sheet-job-browser.css"><script src="/static/hq-sheet-comparison.js"></script><script src="/static/hq-job-actuals.js?v=2"></script><link rel="stylesheet" href="/static/hq-price-guidance.css"><script src="/static/hq-price-guidance.js"></script><script src="/static/hq-quick-price.js"></script><script src="/static/hq-bodywork-quote.js"></script><script src="/static/hq-quote-kits.js" defer></script><script src="/static/hq-assistant-actions.js" defer></script><script src="/static/hq-shell-navigation.js"></script></head><body><div class="shell"><aside><div class="brand" aria-label="Tommy Tints HQ"><img class="brand-logo" src="/static/company-logo-header.webp" width="100" height="100" alt="Tommy Tints Vehicle Customisation shield logo"><span class="brand-name">TOMMY <b>TINTS</b> <em>HQ</em></span><small>VEHICLE CUSTOMISATION</small></div><a class="nav" href="/hq/finance">£ Finance</a><a class="nav" href="/hq/customers">◉ HQ Customers</a><a class="nav" href="/hq/services">✎ Service Tariffs</a><a class="nav" href="/hq/cost-library">⚒ Cost Library</a><a class="nav" href="/hq/service-enquiries">✉ Service Quote Inbox</a><button class="nav active" data-page="overview">⌂  Dashboard</button><button class="nav" data-page="calculator">▣  Quick Quotes</button><button class="nav" data-page="timer">◷  Job Timer</button><button class="nav" data-page="materials">⚒  Materials & Costs</button><button class="nav" data-page="jobs">▤  Jobs & Job Cards</button><button class="nav" data-page="customer-requests">✉  Customer Requests</button><button class="nav" data-page="maintenance">⌖  Maintenance Routes</button><button class="nav" data-page="assistant">✦  HQ Assistant</button><button class="nav" data-page="integrations">⚙  Integrations</button><button class="nav" data-page="settings">Settings</button></aside><main><h1 id="heading" tabindex="-1">{{ pane_titles[pane] }}</h1>
 <section id="overview" class="page{% if pane != 'overview' %} hidden{% endif %}"><div class="dashboard-intro"><div><span class="eyebrow">BUSINESS COMMAND CENTRE</span><h2>Welcome to Tommy Tints HQ</h2><p>Everything you need to run the workshop, in one place.</p><p><a href="/hq/integrations">Integration health</a></p></div><div class="dashboard-intro-actions"><a class="dashboard-reminders" href="/hq/today"><span aria-hidden="true">✓</span> Reminders</a><button class="primary" data-go="calculator">＋ New Quote</button></div></div><div class="grid metric-grid"><a class="card metric hq-jobs-shortcut" href="/hq/jobs"><span class="metric-icon" aria-hidden="true">▤</span><small>Workshop</small><div class="value">Jobs</div><span class="metric-note">Browse by customer or vehicle</span></a><div class="card metric"><span class="metric-icon">▦</span><small>Bookings &amp; availability</small><div class="value">Calendar</div><span class="metric-note">Check appointment conflicts</span></div><div class="card metric"><span class="metric-icon">£</span><small>Job profitability</small><div class="value">Costing</div><span class="metric-note">Calculate before accepting work</span></div><div class="card metric"><span class="metric-icon">⌖</span><small>Maintenance routes</small><div class="value">Planner</div><span class="metric-note">Find customers due together</span></div></div><div class="dashboard-panels"><div class="card action-panel"><div class="panel-title"><h2>Quick actions</h2><span class="eyebrow">WORKSHOP TOOLS</span></div><div class="action-grid"><button class="primary" data-go="calculator">＋ Create Quote</button><a class="button" href="/hq/jobs">▤ View Jobs</a><button data-go="maintenance">▦ Calendar &amp; Routes</button><button data-go="materials">⚒ Job Costing</button><button data-go="timer">◷ Job Timer</button><button data-go="integrations">⚙ Connections</button></div></div><div class="card status-panel"><h2>HQ connection status</h2><div class="status-line"><span>Google Sheets</span><span class="status-pill">Connect to view live data</span></div><div class="status-line"><span>Google Calendar</span><span class="status-pill">Check in Maintenance</span></div><div class="status-line"><span>Square appointments</span><span class="status-pill muted-pill">Not yet integrated</span></div><p class="status-footnote">This dashboard deliberately does not show invented bookings, income or customer balances. Live KPI cards will be enabled after data sources are verified.</p></div></div></section>
 <section id="calculator" class="page{% if pane != 'calculator' %} hidden{% endif %}"><div class="card">
@@ -361,12 +368,13 @@ async function loadJobCards(){
   for(const job of result.records){
    const box=document.createElement("article");box.className="card";
    const section=title=>{
-    if(!focused)return box;
     const details=document.createElement("details");
+    details.className="job-card-tools";
     line(details,"summary",title);
     return details;
    };
-   const pricing=section("Price, deposit and job costs");
+   const actions=document.createElement("div");actions.className="job-card-actions";
+   const pricing=section("Job costs and contribution");
    const admin=section("Customer, history and Sheets");
    const actuals=document.createElement("section");
    actuals.className="job-actuals";actuals.setAttribute("aria-label","Saved time and job costs");
@@ -386,15 +394,23 @@ async function loadJobCards(){
    }
    line(box,"p","Requested date "+(job.preferred_date||"not recorded"));
    const approved=["approved","in_progress","completed"].includes(job.status);
+   const scopeUrl="/hq/work/"+encodeURIComponent(job.id)+"/";
+   const editWork=document.createElement("a");
+   editWork.className="button primary";editWork.textContent=["draft","ready_for_review","approved","in_progress"].includes(job.status)?"Edit job work":"View job work";
+   editWork.href=scopeUrl+"work-list";actions.append(editWork);
    if(approved){
     const documentLink=document.createElement("a");
     documentLink.className="button";documentLink.textContent="Print or share customer PDF";
     documentLink.href="/hq/jobs/breakdown?job_id="+encodeURIComponent(job.id)+"&include_usage=1&review=1";
-    box.append(documentLink);
+    actions.append(documentLink);
    }
-   line(pricing,"p",(approved?"Approved price ":"Recorded price ")+(job.price_pence===null?"not recorded":currency(job.price_pence)));
-   line(pricing,"p","Planned deposit (not verified as received) "+currency(job.deposit_pence));
-   if(job.price_pence!==null)line(pricing,"p","Price less planned deposit "+currency(job.price_pence-job.deposit_pence)+" · illustrative only, not verified amount owed");
+   if(job.source_request_id.startsWith("HQ-")&&["draft","ready_for_review"].includes(job.status)){
+    const quoteLink=document.createElement("a");quoteLink.className="button";quoteLink.textContent="Review draft price";
+    quoteLink.href=scopeUrl+"review";actions.append(quoteLink);
+   }
+   line(box,"p",(approved?"Approved price ":"Recorded price ")+(job.price_pence===null?"not recorded":currency(job.price_pence)));
+   line(box,"p","Planned deposit (not verified as received) "+currency(job.deposit_pence));
+   if(job.price_pence!==null)line(box,"p","Price less planned deposit "+currency(job.price_pence-job.deposit_pence)+" · illustrative only, not verified amount owed");
    if(focused){
     box.append(actuals);
     renderJobActuals(actuals,job.id,null,"Loading saved time and costs…");
@@ -415,7 +431,7 @@ async function loadJobCards(){
      try{await assistantTaskApi("/api/hq/work-records/"+encodeURIComponent(job.id)+"/status","POST",{status:transition[1],expected_revision:job.revision});await loadJobCards();}
      catch(error){jobCardStatus.textContent=error.message;action.disabled=false;}
     });
-    box.append(action);
+    actions.append(action);
    }
    const historyDetail=document.createElement("div");historyDetail.setAttribute("role","status");
     const historyButton=document.createElement("button");historyButton.type="button";historyButton.textContent="Review quote & job history";
@@ -504,14 +520,15 @@ async function loadJobCards(){
    });
    pricing.append(openCost,costDetail);
    const edit=document.createElement("a");edit.className="button";edit.textContent="Edit customer";
-   edit.href="/hq/customers/"+encodeURIComponent(job.customer_id)+"/edit";admin.append(edit);if(job.source_request_id.startsWith("HQ-")){const scopeEdit=document.createElement("a");scopeEdit.className="button";scopeEdit.textContent="Edit work scope & tier";scopeEdit.href="/hq/work/"+encodeURIComponent(job.id)+"/edit";admin.append(scopeEdit);}
-   const progressLink=document.createElement("a");progressLink.className="button";progressLink.textContent="Record / view work stages";progressLink.href="/hq/work/"+encodeURIComponent(job.id)+"/progress";box.append(progressLink);
+   edit.href="/hq/customers/"+encodeURIComponent(job.customer_id)+"/edit";admin.append(edit);if(job.source_request_id.startsWith("HQ-")&&["draft","ready_for_review"].includes(job.status)){const scopeEdit=document.createElement("a");scopeEdit.className="button";scopeEdit.textContent="Edit work scope & tier";scopeEdit.href="/hq/work/"+encodeURIComponent(job.id)+"/edit";admin.append(scopeEdit);}
+   const progressLink=document.createElement("a");progressLink.className="button";progressLink.textContent="Record / view work stages";progressLink.href="/hq/work/"+encodeURIComponent(job.id)+"/progress";actions.append(progressLink);
+   box.append(actions,pricing,admin);
    if(focused){
     const related=document.createElement("a");
     related.href="/hq/jobs?group_by=customer&selected="+encodeURIComponent(job.customer_id);
     related.textContent="All jobs for "+job.name;
     const sheetCompare=createSheetComparison(document,job);
-    box.append(sheetCompare,pricing,admin,related);
+    box.append(sheetCompare,related);
    }
    jobCards.append(box);
   }

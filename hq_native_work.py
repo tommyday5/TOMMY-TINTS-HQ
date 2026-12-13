@@ -891,6 +891,38 @@ def edit_vehicle(vehicle_id):
                            values={}, error=None)
 
 
+@native_work.route("/hq/work/<work_id>/work-list", methods=["GET", "POST"])
+@required
+def job_work_list(work_id):
+    from hq_job_work_list import snapshot, save
+    try:
+        current = snapshot(work_id)
+        if request.method == "POST":
+            if request.content_length is None or request.content_length > 20000:
+                abort(413)
+            if not secrets.compare_digest(request.form.get("csrf", ""), session.get("csrf", "not-set")):
+                abort(403)
+            raw_version = request.form.get("version", "")
+            if not re.fullmatch(r"[0-9]{1,18}", raw_version):
+                abort(400)
+            submitted = request.form.get("items", "")
+            try:
+                save(work_id, submitted, int(raw_version))
+            except StaleWorkRecordError as exc:
+                return render_template("hq_job_work_list.html", job=snapshot(work_id), csrf=session["csrf"],
+                                       submitted=submitted, error=str(exc), conflict=True), 409
+            except ValueError as exc:
+                return render_template("hq_job_work_list.html", job=snapshot(work_id), csrf=session["csrf"],
+                                       submitted=submitted, error=str(exc)), 400
+            return redirect(url_for(".job_work_list", work_id=work_id, saved="1"), 303)
+        return render_template("hq_job_work_list.html", job=current, csrf=session["csrf"])
+    except LookupError:
+        abort(404)
+    except (OSError, sqlite3.Error):
+        current_app.logger.exception("Job work list unavailable")
+        abort(503)
+
+
 @native_work.route("/hq/work/<work_id>/progress", methods=["GET", "POST"])
 @required
 def edit_work_progress(work_id):
