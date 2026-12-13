@@ -30,3 +30,10 @@
 .native-price-options summary { min-height: 44px; padding-block: .6rem; cursor: pointer; }
 .native-price-options select { display: block; width: 100%; min-height: 44px; color: inherit; background: #171a20; border: 1px solid #626a75; border-radius: .4rem; font: inherit; }
 .native-price-options [hidden] { display: none; }
+.native-price-options [data-service-results] { display: grid; gap: .4rem; }
+.native-price-options [data-service-results] button { margin: 0; min-height: 44px; text-align: left; overflow-wrap: anywhere; }
+.native-price-options [data-selected-services] { padding-left: 1.2rem; }
+.native-price-options [data-selected-services] li { margin-block: .3rem; overflow-wrap: anywhere; }
+.native-price-options [data-selected-services] button { width: auto; margin: 0; min-height: 44px; }
+[data-price-explanation] summary, [data-customer-breakdown] summary { min-height: 44px; padding-block: .65rem; cursor: pointer; }
+[data-price-explanation] p { margin-top: .75rem; font-weight: 700; }

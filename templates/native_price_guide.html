@@ -9,12 +9,17 @@
     {% if guide.linked %}<button type="button" data-linked>Use this job’s original worksheet prices</button>{% endif %}
     <button type="button" data-services>Load Cost Library services</button>
     <div data-inputs hidden>
-      <label>Cost Library service<select form="private-price-comparison" data-field="service"></select></label>
+      <label>Search Cost Library services<input form="private-price-comparison" type="search" data-search autocomplete="off" placeholder="e.g. deep clean, polish, tint"></label>
+      <div data-service-results aria-label="Matching services"></div>
+      <p role="status" data-search-status></p>
+      <p><strong>Selected services</strong></p>
+      <ul data-selected-services></ul>
+      <p data-multi-help hidden>Each line uses its own Cost Library allowance. Check for overlapping work before quoting.</p>
       <label>Customer pricing<select form="private-price-comparison" data-field="tier"><option value="">Choose a tier</option>
         {% for tier in ('retail','trade','maintenance') %}<option value="{{ tier }}" {% if guide.tier == tier %}selected{% endif %}>{{ tier.title() }}</option>{% endfor %}
       </select></label>
       <label>Travel charge (£)<input form="private-price-comparison" type="number" data-field="travel" min="0" step=".01" inputmode="decimal" placeholder="Enter 0 for workshop work"></label>
-      <details><summary>Adjust job hours and costs</summary>
+      <details data-single-overrides><summary>Adjust job hours and costs</summary>
         <p>Saved job figures are filled in where available. A blank field uses the selected service’s standard allowance.</p>
         <label>Total hours<input form="private-price-comparison" type="number" data-field="hours" data-minutes="{{ guide.minutes }}" min="0" step="any" value="{{ guide.hours }}"></label>
         <label>Materials (£)<input form="private-price-comparison" type="number" data-field="materials" min="0" step=".01" value="{{ guide.materials }}"></label>

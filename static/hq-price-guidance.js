@@ -56,6 +56,8 @@
       const offer = readOffer(input);
       const verdict = offer.invalid ? {state: 'invalid', label: 'Enter zero or a positive price, to the nearest penny'} : compare(offer.amount, bands);
       output.dataset.priceState = verdict.state;
+      const explanationOpen = output.querySelector?.('[data-price-explanation]')?.open;
+      const customerOpen = output.querySelector?.('[data-customer-breakdown]')?.open;
       output.textContent = '';
       output.append(node('strong', status && !bands && !offer.invalid ? status : verdict.label));
       if (bands) {
@@ -83,6 +85,52 @@
           bands.source === 'quick_quote_sheet' ? 'Quick Quote worksheet pricing rules.' : '');
         if (basis) output.append(node('small', basis));
         for (const note of bands.assumptions || []) if (note && note !== basis) output.append(node('small', note));
+        const lines = Array.isArray(bands.lines) ? bands.lines : [];
+        if (lines.length && hasPrice(bands.recommended_pence)) {
+          const customer = node('details', '');
+          customer.dataset.customerBreakdown = '';
+          customer.open = !!customerOpen;
+          customer.append(node('summary', 'Customer price breakdown'));
+          const items = node('ul', '');
+          for (const line of lines) items.append(node('li', line.service + ': ' + asMoney(line.recommended_pence)));
+          if (bands.travel_pence) items.append(node('li', 'Travel: ' + asMoney(bands.travel_pence)));
+          customer.append(items, node('strong', 'Recommended total: ' + asMoney(bands.recommended_pence)),
+                          node('small', 'Guide only. Review overlap and scope before giving a price.'));
+          output.append(customer);
+        }
+        if (lines.length || bands.calculation) {
+          const explanation = node('details', '');
+          explanation.dataset.priceExplanation = '';
+          explanation.open = !!explanationOpen;
+          explanation.append(node('summary', 'How it’s calculated · private'));
+          for (const line of lines.length ? lines : [bands]) {
+            if (line.service) explanation.append(node('p', line.service));
+            const basis = line.calculation || {};
+            const inputs = [];
+            if (hasPrice(basis.labour_pence) && hasPrice(basis.rate_pence)) {
+              const hours = Number(basis.hours).toLocaleString('en-GB', {maximumFractionDigits: 4});
+              inputs.push('Labour: ' + hours + ' h × ' + asMoney(basis.rate_pence) + ' = ' + asMoney(basis.labour_pence));
+            } else inputs.push('Labour: unavailable');
+            inputs.push('Materials: ' + (hasPrice(basis.materials_pence) ? asMoney(basis.materials_pence) : 'unavailable'));
+            inputs.push('Consumables: ' + (hasPrice(basis.consumables_pence) ? asMoney(basis.consumables_pence) : 'unavailable'));
+            if (!lines.length && hasPrice(basis.travel_pence)) inputs.push('Travel: ' + asMoney(basis.travel_pence));
+            explanation.append(node('small', inputs.join(' · ')));
+            const adjustments = [];
+            if (basis.recommended_uplift_percent != null) adjustments.push('Service uplift: ' + basis.recommended_uplift_percent + '%');
+            if (basis.loyalty_percent && basis.loyalty_percent !== '0') adjustments.push('Loyalty discount: ' + basis.loyalty_percent + '%');
+            if (basis.premium_uplift_percent != null) adjustments.push('Premium uplift: ' + basis.premium_uplift_percent + '%');
+            if (adjustments.length) explanation.append(node('small', adjustments.join(' · ')));
+            const amounts = [[line.minimum_pence,'Minimum'], [line.recommended_pence,'Recommended'], [line.premium_pence,'Premium']];
+            explanation.append(node('small', amounts.map(([v, name]) => name + ': ' + (hasPrice(v) ? asMoney(v) : 'unavailable')).join(' · ')));
+            if (lines.length) for (const note of line.assumptions || []) {
+              if (note.startsWith('Includes £0.00 travel.')) continue;
+              explanation.append(node('small', note));
+            }
+          }
+          if (lines.length) explanation.append(node('small', 'Shared travel added once: ' + asMoney(bands.travel_pence)));
+          explanation.append(node('small', 'The worksheet rounds each minimum up to £5, then applies the service’s pricing adjustments and applicable discounts to its higher prices.'));
+          output.append(explanation);
+        }
       }
     }
     const control = {

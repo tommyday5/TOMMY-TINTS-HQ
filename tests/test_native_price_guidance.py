@@ -44,7 +44,10 @@ class NativePriceGuidanceTests(unittest.TestCase):
     def source(self, names, discounts):
         def get(url, params, **_):
             headers = [["Service", "Default Hours", "Material £", "Consumables £", "Retail Mult.", "Trader Mult.", "Maintenance Mult."],
-                       ["Window Tint demo", 2, 20, 0, 1.4, 1.8, 1.3]]
+                       ["Window Tint demo", 2, 20, 0, 1.4, 1.8, 1.3],
+                       ["Deep clean", 4, 15, 3, 1.4, 1.8, 1.3],
+                       ["Machine polish", 2, 12, 2, 1.4, 1.8, 1.3],
+                       ["Unknown materials", 1, "", 2, 1.4, 1.8, 1.3]]
             values = {RANGES["settings"]: [["Setting", "Value"], ["Retail Labour Rate", 85], ["Trader Labour Rate", 70],
                                             ["Maintenance Labour Rate", 45], ["Default Consumables %", .02]],
                       RANGES["library"]: headers,
@@ -71,7 +74,7 @@ class NativePriceGuidanceTests(unittest.TestCase):
         self.assertNotEqual(self.request({}).status_code, 200)
         self.login()
         before = native_work_record(self.work_id)
-        self.assertEqual(self.request({}).json, {"services": ["Window Tint demo"]})
+        self.assertEqual(self.request({}).json, {"services": ["Deep clean", "Machine polish", "Unknown materials", "Window Tint demo"]})
         self.assertFalse(any("Customers" in v or "Jobs" in v for v in self.reads[-1]))
         data = dict(service="Window Tint demo", tier="trade", travel="10")
         guide = self.request(data).json["bands"]
@@ -93,6 +96,27 @@ class NativePriceGuidanceTests(unittest.TestCase):
                                     consumables="0", travel="0")).json["bands"]
         self.assertEqual(minutes["minimum_pence"], 3000)
         for invalid in (dict(data, travel=""), dict(data, service="unknown"), dict(data, loyalty_percent="101")):
+            self.assertEqual(self.request(invalid).status_code, 400)
+        self.assertEqual(native_work_record(self.work_id), before)
+
+    def test_combined_compare_itemises_and_only_charges_shared_travel_once(self):
+        self.login()
+        before = native_work_record(self.work_id)
+        selected = ["Deep clean", "Machine polish", "Window Tint demo"]
+        data = dict(services=selected, tier="retail", travel="12.50")
+        combined = self.request(data).json["bands"]
+        self.assertEqual([row["service"] for row in combined["lines"]], selected)
+        self.assertEqual(combined["travel_pence"], 1250)
+        for key in ("minimum_pence", "recommended_pence", "premium_pence"):
+            self.assertEqual(combined[key], 1250 + sum(row[key] for row in combined["lines"]))
+        self.assertEqual([row["calculation"]["rate_pence"] for row in combined["lines"]], [8500, 8500, 7000])
+        self.assertTrue(all(row["calculation"]["travel_pence"] == 0 for row in combined["lines"]))
+        incomplete = self.request(dict(data, services=["Deep clean", "Unknown materials"])).json["bands"]
+        self.assertIsNone(incomplete["recommended_pence"])
+        self.assertIsNone(incomplete["minimum_pence"])
+        for invalid in (dict(data, hours="3"), dict(data, services=selected[:1]),
+                        dict(data, services=selected * 2), dict(data, services=["Deep clean", "invalid"]),
+                        dict(data, travel="1.001")):
             self.assertEqual(self.request(invalid).status_code, 400)
         self.assertEqual(native_work_record(self.work_id), before)
 
