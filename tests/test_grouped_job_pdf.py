@@ -150,7 +150,7 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertEqual(option.status_code, 200)
         self.assertIn(f'name="jobs" value="{self.job}" checked'.encode(), option.data)
         self.assertIn(b'name="usage" value="yes" checked', option.data)
-        self.assertNotIn(b'name="materials" value="yes" checked', option.data)
+        self.assertIn(b'name="materials" value="yes" checked', option.data)
         form = unescape(re.search(r'id="jobPicker" action="([^"]+)"', option.get_data(as_text=True))[1])
         self.assertIn('customer_id=', urlsplit(form).query)
         preview = self.client.post(form, data={'csrf': 'test', 'jobs': self.job, 'usage': 'yes',
@@ -323,6 +323,47 @@ class GroupedJobPDFTests(unittest.TestCase):
         for view in rendered(True):
             self.assertIn('Not available', view)
             self.assertNotIn('54.13', view)
+
+    def test_customer_pdf_entry_points_include_materials_and_show_overrun_separately(self):
+        import html
+        import io
+        import re
+        from pypdf import PdfReader
+        from hq_core_records import read_work_record
+
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET price_pence=5000 WHERE id=?", (self.job,))
+        append_work_time(self.job, dict(operation_id=uuid.uuid4().hex, minutes="39",
+            stage="repair", hourly_cost_pence="2400", note="PRIVATE LABOUR"), 0, "owner")
+        append_work_material(self.job, dict(operation_id=uuid.uuid4().hex,
+            material_name="Paint", quantity="150", unit="ml", actual_cost_pence="863",
+            source_note="PRIVATE SUPPLIER"), 1, "owner")
+        before = read_work_record(self.job)
+        urls = [
+            f"/hq/jobs/breakdown?job_id={self.job}&include_usage=1&include_materials=1&review=1",
+        ]
+        for path in ("time", "labour-breakdown"):
+            page = self.client.get(f"/hq/work/{self.job}/{path}").get_data(as_text=True)
+            link = re.search(r'href="([^"]*include_materials=1[^"]*)"[^>]*>Customer PDF', page)
+            self.assertIsNotNone(link)
+            urls.append(html.unescape(link[1]))
+
+        for url in urls:
+            review = self.client.get(url)
+            self.assertEqual(review.status_code, 200)
+            download = re.search(rb'href="([^"]+/preview/[^"]+\?download=1)"', review.data)[1].decode()
+            pdf = self.client.get(download)
+            self.assertEqual(pdf.mimetype, "application/pdf")
+            for rendered in (review.get_data(as_text=True),
+                    " ".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.data)).pages)):
+                for expected in ("45.50", "8.63", "54.13", "4.13", "50.00",
+                                 "Above recorded job price", "not amount due"):
+                    self.assertIn(expected, rendered)
+                for private in ("PRIVATE LABOUR", "PRIVATE SUPPLIER", "15.60"):
+                    self.assertNotIn(private, rendered)
+        after = read_work_record(self.job)
+        self.assertEqual(after["price_pence"], before["price_pence"])
+        self.assertEqual(after["revision"], before["revision"])
 
     def test_actual_materials_unknowns_and_no_ledger_writes_on_preview(self):
         from hq_core_records import read_work_record
