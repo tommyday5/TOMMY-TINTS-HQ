@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
-from hq_workshop_supplier_prices import decorate, load_prices, price_label
+from hq_workshop_supplier_prices import decorate, load_prices, paint_total, price_label
 from hq_workshop_groups import LABELS, schema as groups_schema
 
 
@@ -168,7 +168,7 @@ def register(bp):
                 saved = session.pop("workshop_flag_saved", None) if flag_view else None
                 return render_template("hq_workshop_restock.html",rows=all_rows,csrf=csrf,error=error,
                     flag_view=flag_view,query=query,matches=flag_matches(all_rows,query) if flag_view else [],
-                    saved=saved, price_month=price_month,
+                    saved=saved, price_month=price_month, paint_estimate=paint_total(all_rows) if not flag_view and prices else None,
                     price_reference=[price_label(code, size, net) for (code, size), net in prices.items()]),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except (sqlite3.Error,OSError):
             abort(503)

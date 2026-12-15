@@ -52,7 +52,10 @@ def decorate(rows, data):
     for (code, size), net in data.items():
         catalog.setdefault(code, []).append((size, net))
     for row in rows:
-        if row["archived"] or row["unit"] != "ml" or not BRAND.search(row["label"]):
+        if row["archived"] or not BRAND.search(row["label"]):
+            continue
+        row["octobase_paint"] = True
+        if row["unit"] != "ml":
             continue
         codes = set(re.findall(rf"(?<![A-Z0-9])({CODE})(?![A-Z0-9])", row["label"].upper()))
         if len(codes) != 1:
@@ -72,4 +75,23 @@ def decorate(rows, data):
         elif data[key] is None:
             row["supplier_line"] = "The supplier did not list a price for this pot."
         else:
-            row["supplier_line"] = f"Estimated line total: {pounds(with_vat(data[key] * row['packs']))} incl. VAT."
+            net = data[key] * row["packs"]
+            gross = with_vat(net)
+            row["supplier_net_pence"] = net
+            row["supplier_gross_pence"] = gross
+            row["supplier_line"] = f"Estimated line total: {pounds(gross)} incl. VAT."
+
+
+def paint_total(rows):
+    """Price the whole saved paint checklist; ticks do not change the estimate."""
+    planned = [r for r in rows if r.get("active") and not r.get("archived") and r.get("octobase_paint")]
+    if not planned:
+        return None
+    priced = [r for r in planned if "supplier_gross_pence" in r]
+    missing = len(planned) - len(priced)
+    if not priced:
+        return dict(priced=0, missing=missing)
+    net = sum(r["supplier_net_pence"] for r in priced)
+    gross = sum(r["supplier_gross_pence"] for r in priced)
+    return dict(priced=len(priced), missing=missing, net=pounds(net),
+                vat=pounds(gross - net), gross=pounds(gross))

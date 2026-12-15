@@ -1,5 +1,5 @@
 import unittest
-from hq_workshop_supplier_prices import decorate, load_prices, price_label, with_vat
+from hq_workshop_supplier_prices import decorate, load_prices, paint_total, price_label, with_vat
 
 FIXTURE = '{"month":"2026-11","rows":[["B00",3500,12345],["B12",3500,null],["BW78",110,3214]]}'
 
@@ -34,6 +34,21 @@ class SupplierPriceTests(unittest.TestCase):
         self.assertIn("price not supplied",blank["supplier_options"][0])
         self.assertIn("supplier_options",no_plan)
         self.assertNotIn("supplier_line",no_plan)
+
+    def test_total_adds_vat_includes_ticks_and_flags_incomplete_lists(self):
+        paint = dict(row(), active=1, checked=1)
+        effect = dict(row(label="Octobase BW78", size=110000, packs=3), active=1)
+        blank = dict(row(label="Octobase B12"), active=1)
+        other = dict(row(label="Sanding discs"), active=1)
+        inactive = dict(row(), active=0)
+        archived = dict(row(archived=1), active=1)
+        items = [paint, effect, other, inactive, archived]
+        decorate(items+[blank], self.data)
+        self.assertEqual(paint_total(items), dict(priced=2, missing=0,
+            net="£343.32", vat="£68.66", gross="£411.98"))
+        self.assertEqual(paint_total(items + [blank])["missing"], 1)
+        self.assertEqual(paint_total([blank]), dict(priced=0, missing=1))
+        self.assertIsNone(paint_total([other, inactive, archived]))
 
     def test_invalid_and_duplicate_configuration_fail_closed(self):
         for raw in ("", "null", "[]", '{"month":"2026-11","rows":[["B00",1,2],["B00",1,3]]}'):

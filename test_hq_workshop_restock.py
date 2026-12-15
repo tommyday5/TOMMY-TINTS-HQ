@@ -233,8 +233,11 @@ class RestockTest(unittest.TestCase):
                     html = result.get_data(as_text=True)
                     self.assertEqual(html.count("Estimated line total: £296.28"),2)
                     self.assertIn("B12 · 3.5 L · price not supplied",html)
+                    self.assertIn("£296.28 including VAT",html)
+                    self.assertIn("£246.90 excluding VAT + £49.38 VAT",html)
                     flag = client.get(flag_url("B00")).get_data(as_text=True)
                     self.assertIn("£148.14 incl. VAT per pot",flag)
+                    self.assertNotIn("Estimated paint cost",flag)
                 self.assertEqual(before,snapshot())
 
     def test_owner_gate(self):
