@@ -401,7 +401,7 @@ async function loadJobCards(){
    if(approved){
     const documentLink=document.createElement("a");
     documentLink.className="button";documentLink.textContent="Print or share customer PDF";
-    documentLink.href="/hq/jobs/breakdown?job_id="+encodeURIComponent(job.id)+"&include_usage=1&review=1";
+    documentLink.href="/hq/jobs/breakdown?job_id="+encodeURIComponent(job.id)+"&include_usage=1&include_materials=1&review=1";
     actions.append(documentLink);
    }
    if(job.source_request_id.startsWith("HQ-")&&["draft","ready_for_review"].includes(job.status)){

@@ -135,6 +135,10 @@ def pdf_bytes(rows, materials, date):
                            ("Recorded material cost", recorded),
                            ("Labour + materials total", money(row["labour_materials_total"]) if
                             row["labour_materials_total"] is not None else "Not available - missing labour or material cost")])
+        if materials and row["labour_materials_total"] is not None and row["price"] is not None:
+            over = row["labour_materials_total"] - row["price"]
+            if over > 0:
+                values.append(("Above recorded job price (not amount due)", money(over)))
         values.append(("Recorded job price", money(row["price"])))
         block.append(amounts(values, highlight_last=True))
         if row["stages"]:
@@ -262,10 +266,11 @@ def grouped_job_breakdown():
         customer_id = original['customer_id']
         selected = [initial_job]
         usage = request.args.get('include_usage') == '1'
+        materials = request.args.get('include_materials') == '1'
         if request.args.get('review') == '1':
             try:
-                rows = grouped_snapshot(selected, False, customer_id, disclose_usage=usage)
-                token = _review_token(rows, selected, False, usage, customer_id)
+                rows = grouped_snapshot(selected, materials, customer_id, disclose_usage=usage)
+                token = _review_token(rows, selected, materials, usage, customer_id)
             except ValueError as exc:
                 error = str(exc)
     if request.method == 'POST':

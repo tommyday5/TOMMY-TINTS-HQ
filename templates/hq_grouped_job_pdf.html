@@ -45,6 +45,9 @@ body,main{margin:0;padding:0}
         <div class="doc-value-row"><dt>Estimated materials</dt><dd>{{ money(r.estimated_materials) }}</dd></div>
         <div class="doc-value-row"><dt>Recorded actual materials</dt><dd>{{ 'Incomplete — costs unknown' if r.missing_materials else money(r.actual_materials) }}</dd></div>
         <div class="doc-value-row"><dt>Labour + materials total</dt><dd><strong>{{ money(r.labour_materials_total) if r.labour_materials_total is not none else 'Not available: missing labour or material cost' }}</strong></dd></div>
+        {% if r.labour_materials_total is not none and r.price is not none and r.labour_materials_total > r.price %}
+        <div class="doc-value-row"><dt>Above recorded job price (not amount due)</dt><dd>{{ money(r.labour_materials_total - r.price) }}</dd></div>
+        {% endif %}
         {% endif %}
         <div class="doc-value-row doc-price-row"><dt>Recorded job price</dt><dd><strong>{{ money(r.price) }}</strong></dd></div>
       </dl>
