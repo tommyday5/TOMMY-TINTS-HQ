@@ -25,6 +25,19 @@
 <p class="screen-only"><a href="/hq/workshop-stock/shopping?view=flag">Flag stock — search saved materials</a></p>
 <p>Manual Low / Out signals for saved materials. Supplier prices are estimates only. No order, expenditure, stock movement or job price change is recorded here. A shopping tick is not a purchase.</p>
 {% if error %}<p role="alert" class="warning screen-only">{{ error }}</p>{% endif %}
+{% if paint_estimate %}
+<aside aria-labelledby="paint-total-heading" id="paint-estimate">
+  <h2 id="paint-total-heading">Estimated paint cost</h2>
+  {% if paint_estimate.priced %}
+  <p><strong>{{ paint_estimate.gross }} including VAT</strong>{% if paint_estimate.missing %} for priced items only{% endif %}.</p>
+  <p>{{ paint_estimate.net }} excluding VAT + {{ paint_estimate.vat }} VAT (20%).</p>
+  {% endif %}
+  {% if paint_estimate.missing %}
+  <p class="warning">{% if not paint_estimate.priced %}No paint total yet. {% endif %}{{ paint_estimate.missing }} paint {{ 'line is' if paint_estimate.missing == 1 else 'lines are' }} missing a matching price or a saved pot size and quantity.</p>
+  {% endif %}
+  <p>Octobase paint only. Ticked items stay in the estimate; actual till totals may vary.</p>
+</aside>
+{% endif %}
 {% macro fields(row) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="item_id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision or 0 }}">{% endmacro %}
 {% macro pack(row) %}{% if row.pack_size is not none and row.packs is not none %}{{ row.packs }} × {{ '%.3f'|format(row.pack_size/1000) }} {{ row.unit }}{% else %}Pack and quantity not yet chosen{% endif %}{% endmacro %}
 {% for priority, heading in [('needed','Needed for booked work'),('wait','Can wait'),('review','Priority not yet reviewed')] %}
@@ -60,6 +73,8 @@ document.querySelectorAll('[data-usual-pack]').forEach(button=>{
 });
 document.getElementById('copy-list').addEventListener('click',async()=>{
  const lines=['Shopping list, not ordered'];
+ const estimate=document.getElementById('paint-estimate');
+ if(estimate) lines.push('', ...Array.from(estimate.querySelectorAll('h2,p'), line=>line.textContent.trim()));
  document.querySelectorAll('main > section').forEach(section=>{
   lines.push('',section.querySelector('h2').textContent);
   section.querySelectorAll('ul.print-only li').forEach(li=>lines.push(li.textContent.trim()));
