@@ -2,6 +2,7 @@ import sqlite3
 import unittest
 import tempfile
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 
 from flask import Blueprint, Flask
@@ -189,6 +190,52 @@ class RestockTest(unittest.TestCase):
             with connect_fixture() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_restock").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_workshop_stock").fetchone()[0],2)
+
+    def test_supplier_prices_display_only_for_owner_and_do_not_write(self):
+        self.db.execute("UPDATE hq_workshop_stock SET label=? WHERE id=?", ("Octobase B00 White",ITEM))
+        self.act("low",0)
+        self.act("edit",1,signal="low",priority="review",pack_size="3500",packs="2")
+        with tempfile.TemporaryDirectory() as tmp:
+            database = str(Path(tmp) / "synthetic.db")
+            self.db.commit()
+            with closing(sqlite3.connect(database)) as target:
+                self.db.backup(target)
+            def conn():
+                db = sqlite3.connect(database)
+                db.row_factory = sqlite3.Row
+                return db
+            def snapshot():
+                with closing(conn()) as db:
+                    return "\n".join(db.iterdump())
+            app = Flask(__name__)
+            app.secret_key = "fixture-only"
+            bp = Blueprint("restock_test", __name__)
+            register(bp)
+            app.register_blueprint(bp)
+            path = "/hq/workshop-stock/shopping"
+            client = app.test_client()
+            before = snapshot()
+            with patch.dict("os.environ", {"HQ_OCTOBASE_SHOPPING_PRICES":
+                    '{"month":"2026-11","rows":[["B00",3500,12345],["B12",3500,null]]}'}), patch(
+                    "hq_auth.configured", return_value=True), patch(
+                    "hq_workshop_restock.storage_ready", return_value=True), patch(
+                    "hq_workshop_restock.connect", side_effect=conn), patch("hq_workshop_stock.tables"):
+                with patch("hq_auth.active_session", return_value=None):
+                    denied = client.get(path)
+                    self.assertEqual(denied.status_code, 302)
+                    self.assertNotIn("148.14",denied.get_data(as_text=True))
+                with client.session_transaction() as sess:
+                    sess["csrf"], sess["google_sub"] = "fixture-only", "fixture-owner"
+                with patch("hq_auth.active_session", return_value={"owner": True}):
+                    result = client.get(path)
+                    self.assertEqual(result.status_code,200)
+                    self.assertIn("private",result.headers["Cache-Control"])
+                    html = result.get_data(as_text=True)
+                    self.assertEqual(html.count("Estimated line total: £296.28"),2)
+                    self.assertIn("B12 · 3.5 L · price not supplied",html)
+                    flag = client.get(flag_url("B00")).get_data(as_text=True)
+                    self.assertIn("£148.14 incl. VAT per pot",flag)
+                self.assertEqual(before,snapshot())
 
     def test_owner_gate(self):
         app = Flask(__name__)
