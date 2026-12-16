@@ -10,8 +10,30 @@
 <p>From the public Bookings form. <a href="/?page=customer-requests">Open Customer requests to review or prepare a draft</a>.</p>
 {% if recent_bookings is none %}<p>Online requests could not be loaded here.</p>
 {% else %}
+<p><strong>{{ totals.count }} online {{ 'request awaiting a decision' if totals.count == 1 else 'requests awaiting a decision' }}</strong>{% if totals.oldest %} · Oldest received {{ totals.oldest[:10] }} at {{ totals.oldest[11:16] }} UTC{% endif %}. Pending requests are shown oldest first.</p>
+<form method="get" action="/hq/service-enquiries">
+<label for="online-reference">Find online request by reference</label>
+<input id="online-reference" name="reference" value="{{ reference }}" maxlength="32" autocapitalize="off">
+<button type="submit">Find request</button>
+</form>
+{% if invalid_reference %}<p role="alert">Enter the 10-character reference from the receipt, or the full reference.</p>
+{% elif selected_booking %}
+<article aria-labelledby="online-result-title"><h3 id="online-result-title">{{ selected_booking.name }} · {{ selected_booking.service }}</h3>
+<p>{{ 'Quote request' if selected_booking.kind == 'quote' else 'Booking request' }} · {{ selected_booking.status|title }} · Ref <code>{{ selected_booking.id[:10] }}</code></p>
+<p>{{ selected_booking.email }} · {{ selected_booking.phone }}</p>
+<p>{{ selected_booking.vehicle_make }} {{ selected_booking.vehicle_model }} {{ selected_booking.registration }}</p>
+{% if selected_booking.preferred_date %}<p>Preferred: {{ selected_booking.preferred_date }} {{ selected_booking.preferred_time }}</p>{% endif %}
+{% if selected_booking.notes %}<p>{{ selected_booking.notes }}</p>{% endif %}</article>
+{% elif reference %}
+{% if reference_matches %}<p>More than one request matches. Check the name before opening:</p>
+<ul>{% for item in reference_matches[:10] %}
+<li><a href="/hq/service-enquiries?reference={{ item.id }}">{{ item.name }} · {{ item.service }}</a></li>
+{% endfor %}</ul>
+{% if reference_matches|length > 10 %}<p>More results exist. Use the full reference for an exact match.</p>{% endif %}
+{% else %}<p>No online request matches that reference.</p>{% endif %}
+{% endif %}
 <ul>{% for item in recent_bookings %}
-<li><strong>{{ item.name }} · {{ item.service }}</strong> · {{ 'Quote request' if item.kind == 'quote' else 'Booking request' }} · {{ item.status|title }} · Ref <code>{{ item.id[:10] }}</code></li>
+<li><strong>{{ item.name }} · {{ item.service }}</strong> · {{ 'Quote request' if item.kind == 'quote' else 'Booking request' }} · {{ item.status|title }} · <a href="/hq/service-enquiries?reference={{ item.id }}">Ref <code>{{ item.id[:10] }}</code></a></li>
 {% else %}<li>No online requests yet.</li>{% endfor %}</ul>
 {% endif %}
 </section>

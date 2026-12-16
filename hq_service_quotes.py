@@ -947,17 +947,39 @@ def customer_index():
 
 def _owner_service_inbox(error=None, status=200):
     enquiries = owner_requests()
+    reference = request.args.get("reference", "").strip().lower()
+    invalid_reference = bool(reference and not re.fullmatch(r"[0-9a-f]{10}(?:[0-9a-f]{22})?", reference))
+    totals = None
+    matches = []
+    selected = None
     try:
-        # Public Bookings submissions are already durable records. Display them
-        # alongside signed-in enquiries without copying them or creating work.
+        # Report the whole pending queue, not just the preview's ten rows.
         with closing(connect()) as db:
-            recent_bookings = db.execute("""SELECT id, kind, name, service, status, created_at
-                FROM customer_requests ORDER BY created_at DESC LIMIT 10""").fetchall()
+            with db:
+                db.execute("BEGIN")
+                totals = db.execute("""SELECT COUNT(*) AS count, MIN(created_at) AS oldest
+                    FROM customer_requests WHERE status IN ('new', 'reviewing')""").fetchone()
+                recent_bookings = db.execute("""SELECT id, kind, name, service, status, created_at
+                    FROM customer_requests
+                    ORDER BY CASE WHEN status IN ('new','reviewing') THEN 0 ELSE 1 END,
+                    CASE WHEN status IN ('new','reviewing') THEN created_at END ASC,
+                    created_at DESC, id LIMIT 10""").fetchall()
+                if reference and not invalid_reference:
+                    matches = db.execute("""SELECT id, kind, name, service, status FROM customer_requests
+                        WHERE id GLOB ? ORDER BY id LIMIT 11""",
+                        (reference + ("*" if len(reference) == 10 else ""),)).fetchall()
+                    if len(matches) == 1:
+                        selected = db.execute("""SELECT id, kind, name, service, status, created_at,
+                            email, phone, vehicle_make, vehicle_model, registration, preferred_date,
+                            preferred_time, notes FROM customer_requests WHERE id=?""",
+                            (matches[0]["id"],)).fetchone()
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.warning("Public Bookings overview unavailable")
         recent_bookings = None
     return render_template("hq_service_enquiries.html", enquiries=enquiries,
-                           recent_bookings=recent_bookings, csrf=session.get("csrf"),
+                           recent_bookings=recent_bookings, totals=totals, reference=reference,
+                           invalid_reference=invalid_reference, reference_matches=matches,
+                           selected_booking=selected, csrf=session.get("csrf"),
                            error=error), status, {"Cache-Control": "private, no-store"}
 
 
