@@ -81,7 +81,7 @@ for (const actions of document.querySelectorAll('[data-hq-pdf-actions]')) {
         share.textContent = originalShareLabel;
         status.textContent = 'Preparing your PDF…';
         const form = actions.closest('form');
-        const response = await fetch(form ? form.action : open.href, {
+        const response = await fetch(form ? form.getAttribute('action') : open.href, {
           ...(form ? {method: 'POST', body: new FormData(form)} : {}),
           credentials: 'same-origin', cache: 'no-store', redirect: 'error'
         });

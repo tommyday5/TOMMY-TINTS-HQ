@@ -22,7 +22,7 @@ function fixture({ ios = false, unsupported = false, error, file = '%PDF-example
   const actions = {
     dataset:{statusId:'status'},
     querySelector(s){return nodes[s.match(/data-pdf-(\w+)/)[1]];},
-    closest(s){return s === 'form' && form ? {action:'/hq/jobs/breakdown'} : null;}
+    closest(s){return s === 'form' && form ? {action:{name:'action'},getAttribute:()=> '/hq/jobs/breakdown'} : null;}
   };
   const window = {print(){prints++;},addEventListener(_, listener){pagehide = listener;}};
   const navigator = {userAgent:ios ? 'iPhone' : '', canShare:()=>!unsupported,
@@ -57,6 +57,7 @@ test('share uses a validated PDF, then opens the native sheet on a fresh tap',as
   assert.equal(await t.nodes.share.tap(),true);
   assert.equal(t.shares(),0);
   assert.equal(t.requests[0].options.method,'POST');
+  assert.equal(t.requests[0].url,'/hq/jobs/breakdown');
   assert.equal(t.requests[0].options.redirect,'error');
   assert.match(t.nodes.share.textContent,/Open share sheet/);
   await t.nodes.share.tap();
