@@ -52,8 +52,8 @@ class PreviewReply:
 
 def converse(turns: list[dict], generate: Callable | None = None) -> PreviewReply:
     """Call an explicitly supplied test adapter with bounded, sanitised conversation."""
-    if not isinstance(turns, list) or not 1 <= len(turns) <= 7 or len(turns) % 2 != 1:
-        raise ValueError("Use one to seven turns ending in a customer message")
+    if not isinstance(turns, list) or not 1 <= len(turns) <= 25 or len(turns) % 2 != 1:
+        raise ValueError("Use one to twenty-five turns ending in a customer message")
     messages = []
     for index, turn in enumerate(turns):
         role = "user" if index % 2 == 0 else "assistant"
@@ -63,6 +63,7 @@ def converse(turns: list[dict], generate: Callable | None = None) -> PreviewRepl
         if not isinstance(content, str) or not 1 <= len(content.strip()) <= 600:
             raise ValueError("Message must contain 1 to 600 characters")
         messages.append({"role": role, "content": _CONTACT.sub("[contact removed]", content.strip())})
+    messages = messages[-9:]  # Feed at most five customer turns and their replies.
     fallback = PreviewReply(_FALLBACK, "contact_team", False)
     if generate is None:
         return fallback

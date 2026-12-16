@@ -19,6 +19,26 @@ class CustomerChatPreviewTests(TestCase):
         self.assertIs(args["facts"], PUBLIC_FACTS)
         self.assertIn("respect corrections", args["instructions"])
 
+    def test_fifth_customer_turn_including_correction_reaches_adapter(self):
+        turns = []
+        for n, text in enumerate((
+            "Could you tint the car?",
+            "A Golf.",
+            "Also a scratched wheel.",
+            "Actually skip the wheel.",
+            "Just the two rear side windows. Can I have a quote?",
+        )):
+            if n:
+                turns.append({"role":"assistant","text":"Tell me a bit more."})
+            turns.append({"role":"user","text":text})
+        adapter = Mock(return_value={"reply":"Just the two rear windows, then.", "handoff":"quote"})
+        self.assertEqual(converse(turns, adapter).next_step, "request_quote")
+        self.assertEqual(adapter.call_args.kwargs["messages"][-3]["content"], "Actually skip the wheel.")
+        long_turns = [{"role":"user","text":"Old detail"},{"role":"assistant","text":"Thanks"}] + turns
+        self.assertEqual(converse(long_turns, adapter).next_step, "request_quote")
+        self.assertEqual(len(adapter.call_args.kwargs["messages"]),9)
+        self.assertEqual(adapter.call_args.kwargs["messages"][0]["content"],"Could you tint the car?")
+
     def test_private_input_redaction_and_unsupported_claims_fall_back(self):
         turns = [{"role":"user", "text":"Email sample@example.invalid or ring 07700 900123."}]
         for out in (
