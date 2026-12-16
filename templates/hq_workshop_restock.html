@@ -9,6 +9,7 @@
 <label>VAT on that price<select name="price_basis"><option value="net"{% if basis!='gross' %} selected{% endif %}>Excluding VAT (add 20%)</option><option value="gross"{% if basis=='gross' %} selected{% endif %}>Already includes VAT</option></select></label>
 {% endmacro %}
 {% macro supply_add() %}
+{% set supply_form = supply_form|default({}) %}
 <details class="screen-only" id="add-supply"{% if supply_form or flag_view and query and not matches and not paint_matches %} open{% endif %}>
 <summary><strong>Add other supplies</strong></summary>
 <p>Add anything you need to buy, even if it isn’t saved in stock. This won’t change your stock or your saved paint.</p>
