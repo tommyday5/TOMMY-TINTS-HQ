@@ -3,6 +3,22 @@
 </style></head><body><main>
 <nav class="screen-only"><a href="/hq/workshop-stock">Workshop material stock</a> · <a href="/hq/cost-library">Cost Library</a></nav>
 {% macro supplier(row) %}{% if row.supplier_options %}{{ row.supplier_options|join(' · ') }}{% if row.supplier_line %} · {{ row.supplier_line }}{% endif %}{% endif %}{% endmacro %}
+{% macro supply_input(packs, price, basis) %}
+<label>Number of packs or items<input name="packs" type="number" inputmode="numeric" min="1" max="9999" step="1" required value="{{ packs }}"></label>
+<label>Price per pack or item (£, optional)<input name="price" inputmode="decimal" maxlength="9" placeholder="e.g. 12.50" value="{{ price }}"></label>
+<label>VAT on that price<select name="price_basis"><option value="net"{% if basis!='gross' %} selected{% endif %}>Excluding VAT (add 20%)</option><option value="gross"{% if basis=='gross' %} selected{% endif %}>Already includes VAT</option></select></label>
+{% endmacro %}
+{% macro supply_add() %}
+{% set supply_form = supply_form|default({}) %}
+<details class="screen-only" id="add-supply"{% if supply_form or flag_view and query and not matches and not paint_matches %} open{% endif %}>
+<summary><strong>Add other supplies</strong></summary>
+<p>Add anything you need to buy, even if it isn’t saved in stock. This won’t change your stock or your saved paint.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Supply name (include size if useful)<input name="label" maxlength="100" required placeholder="e.g. 5 L thinners or masking tape" value="{{ supply_form.get('label','') }}"></label>
+{{ supply_input(supply_form.get('packs','1'), supply_form.get('price',''), supply_form.get('price_basis','net')) }}
+<button name="action" value="supply-add">Add supply to shopping list</button></form>
+</details>
+{% endmacro %}
 {% if flag_view %}
 <h1>Add paint or flag stock</h1>
 <p><a href="/hq/workshop-stock/shopping">Back to grouped shopping list</a></p>
@@ -30,13 +46,22 @@
 </article>
 {% else %}<p>No matching saved material. Nothing has been created.</p>{% endfor %}
 {% else %}<p>Enter a saved code or name to find a material.</p>{% endif %}
+{{ supply_add() }}
 <script>const savedRow=document.querySelector('[data-saved="yes"]');if(savedRow){savedRow.focus();}</script>
 {% else %}
 <h1>Workshop shopping list</h1>
 <p><strong>Shopping list, not ordered</strong></p>
 <p class="screen-only"><a href="/hq/workshop-stock/shopping?view=flag">Add paint / Flag stock</a></p>
-<p>Add supplier paint by code or flag saved materials as Low / Out. Supplier prices are estimates only. No order, expenditure, stock movement or job price change is recorded here. A shopping tick is not a purchase.</p>
+<p>Add supplier paint by code or flag saved materials as Low / Out. Supplier prices are estimates only. For other supplies, add your own item and price below. Nothing is ordered or added to stock. A shopping tick is not a purchase.</p>
 {% if error %}<p role="alert" class="warning screen-only">{{ error }}</p>{% endif %}
+{{ supply_add() }}
+{% if shopping_estimate %}
+<aside id="shopping-estimate" aria-labelledby="shopping-total-heading">
+<h2 id="shopping-total-heading">Estimated shopping total</h2>
+{% if shopping_estimate.gross %}<p><strong>{{ shopping_estimate.gross }} including VAT</strong>{% if shopping_estimate.missing %} for priced items only{% endif %}.</p>{% endif %}
+{% if shopping_estimate.missing %}<p class="warning">{{ shopping_estimate.missing }} {{ 'line is' if shopping_estimate.missing == 1 else 'lines are' }} missing a price or quantity. The total is incomplete.</p>{% endif %}
+</aside>
+{% endif %}
 {% if paint_estimate %}
 <aside aria-labelledby="paint-total-heading" id="paint-estimate">
   <h2 id="paint-total-heading">Estimated paint cost</h2>
@@ -51,14 +76,22 @@
 </aside>
 {% endif %}
 {% macro fields(row) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="item_id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision or 0 }}">{% endmacro %}
-{% macro pack(row) %}{% if row.pack_size is not none and row.packs is not none %}{{ row.packs }} × {{ ('%g'|format(row.size_ml/1000) ~ ' L' if row.size_ml >= 1000 else row.size_ml ~ ' ml') if row.catalogue_paint else ('%.3f'|format(row.pack_size/1000) ~ ' ' ~ row.unit) }}{% else %}Pack and quantity not yet chosen{% endif %}{% endmacro %}
+{% macro pack(row) %}{% if row.custom_supply %}Qty {{ row.packs }}{% elif row.pack_size is not none and row.packs is not none %}{{ row.packs }} × {{ ('%g'|format(row.size_ml/1000) ~ ' L' if row.size_ml >= 1000 else row.size_ml ~ ' ml') if row.catalogue_paint else ('%.3f'|format(row.pack_size/1000) ~ ' ' ~ row.unit) }}{% else %}Pack and quantity not yet chosen{% endif %}{% endmacro %}
 {% for priority, heading in [('needed','Needed for booked work'),('wait','Can wait'),('review','Priority not yet reviewed')] %}
 <section><h2>{{ heading }}</h2>
-<ul class="print-only">{% for row in rows if row.active and row.priority==priority %}<li>{{ '[x]' if row.checked else '[ ]' }} {{ row.label }} — {{ row.group_label }} — {{ "BUY" if row.catalogue_paint else row.signal|upper }} — {{ pack(row) }}{% if row.archived %} — archived, do not purchase{% elif row.supplier_options %} — {{ supplier(row) }}{% endif %}</li>{% else %}<li>No entries</li>{% endfor %}</ul>
+<ul class="print-only">{% for row in rows if row.active and row.priority==priority %}<li>{{ '[x]' if row.checked else '[ ]' }} {{ row.label }} — {{ row.group_label }} — {{ "BUY" if row.catalogue_paint else row.signal|upper }} — {{ pack(row) }}{% if row.custom_supply %} — {{ row.line_label }}{% elif row.archived %} — archived, do not purchase{% elif row.supplier_options %} — {{ supplier(row) }}{% endif %}</li>{% else %}<li>No entries</li>{% endfor %}</ul>
 <div class="screen-only">{% for row in rows if row.active and row.priority==priority %}
 <article><h3>{{ row.label }} · {{ row.signal|upper }}</h3><p>{{ row.group_label }} · {{ pack(row) }} · {{ 'Checked while shopping' if row.checked else 'Not checked' }}</p>
 {% if row.supplier_options %}<p>{{ supplier(row) }}</p>{% endif %}
-{% if row.catalogue_paint %}
+{% if row.custom_supply %}
+<p>{{ row.line_label }}</p>
+<details><summary>Edit quantity or price</summary>
+<form method="post">{{ fields(row) }}{{ supply_input(row.packs, row.price_value, row.price_basis) }}
+<button name="action" value="supply-edit">Save supply</button></form></details>
+<form method="post">{{ fields(row) }}
+<button name="action" value="{{ 'supply-uncheck' if row.checked else 'supply-check' }}">{{ 'Undo shopping tick' if row.checked else 'Tick while shopping' }}</button>
+<button name="action" value="supply-remove">Remove from list</button></form>
+{% elif row.catalogue_paint %}
 <form method="post">{{ fields(row) }}<label>Number of tins<input name="packs" type="number" min="1" max="9999" step="1" required value="{{ row.packs }}"></label>
 <button name="action" value="paint-edit">Save tin quantity</button>
 <button name="action" value="{{ 'paint-uncheck' if row.checked else 'paint-check' }}" formnovalidate>{{ 'Undo shopping tick' if row.checked else 'Tick while shopping' }}</button>
@@ -91,8 +124,10 @@ document.querySelectorAll('[data-usual-pack]').forEach(button=>{
 });
 document.getElementById('copy-list').addEventListener('click',async()=>{
  const lines=['Shopping list, not ordered'];
- const estimate=document.getElementById('paint-estimate');
- if(estimate) lines.push('', ...Array.from(estimate.querySelectorAll('h2,p'), line=>line.textContent.trim()));
+ for(const id of ['shopping-estimate','paint-estimate']){
+  const estimate=document.getElementById(id);
+  if(estimate) lines.push('', ...Array.from(estimate.querySelectorAll('h2,p'), line=>line.textContent.trim()));
+ }
  document.querySelectorAll('main > section').forEach(section=>{
   lines.push('',section.querySelector('h2').textContent);
   section.querySelectorAll('ul.print-only li').forEach(li=>lines.push(li.textContent.trim()));
