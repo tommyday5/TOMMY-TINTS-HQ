@@ -61,6 +61,7 @@ def decorate(rows, data):
         if len(codes) != 1:
             continue
         code = codes.pop()
+        row["supplier_code"] = code
         variants = catalog.get(code, [])
         if not variants:
             continue
