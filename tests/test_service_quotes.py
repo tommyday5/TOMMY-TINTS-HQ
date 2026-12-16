@@ -94,6 +94,30 @@ class ServiceQuoteTests(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_requests").fetchone()[0], 0)
 
+    def test_oldest_online_request_not_buried_and_reference_is_owner_only(self):
+        original = "1234567890" + "a" * 22
+        with connect() as db:
+            for index in range(12):
+                pending = index < 2
+                ref = original if index == 0 else f"{index:032x}"
+                db.execute("""INSERT INTO customer_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (ref, "quote", f"Synthetic Queue {index}", "contact@example.invalid", "07700 900123",
+                     SERVICE, "Test", "Car", "", "", "", "", "private note", "new" if pending else "quoted",
+                     f"2026-12-{index+1:02d}T09:00:00+00:00", "fixture"))
+        link = "/hq/service-enquiries?reference=1234567890"
+        self.assertEqual(self.customer_client.get(link).status_code, 302)
+        self.login_owner()
+        page = self.owner_client.get("/hq/service-enquiries").data
+        self.assertIn(b"2 online requests awaiting a decision", page)
+        self.assertIn(b"Oldest received 2026-12-01", page)
+        self.assertLess(page.index(b"Synthetic Queue 0"), page.index(b"Synthetic Queue 11"))
+        self.assertNotIn(b"contact@example.invalid", page)
+        exact = self.owner_client.get(link).data
+        self.assertIn(b"contact@example.invalid", exact)
+        self.assertIn(b"private note", exact)
+        self.assertIn(b"Enter the 10-character reference", self.owner_client.get(
+            "/hq/service-enquiries?reference=*").data)
+
     def test_owner_tariff_edit_archive_conflicts_and_private_fields(self):
         self.assertEqual(catalogue()[[s["service"] for s in catalogue()].index(SERVICE)]["revision"], 1)
         self.assertEqual(save_service_price(SERVICE, "120.00", "90.00",
