@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
-from hq_workshop_supplier_prices import decorate, load_prices, paint_total, price_label
+from hq_workshop_supplier_prices import CODE, decorate, load_prices, paint_total, price_label
 from hq_workshop_groups import LABELS, schema as groups_schema
 
 
@@ -29,6 +29,91 @@ def schema(db):
         active INTEGER NOT NULL CHECK(active IN (0,1)),
         revision INTEGER NOT NULL CHECK(revision>0),
         updated_at TEXT NOT NULL)""")
+
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_paint_plan (
+        code TEXT NOT NULL,
+        size_ml INTEGER NOT NULL CHECK(size_ml BETWEEN 1 AND 25000),
+        packs INTEGER NOT NULL CHECK(packs BETWEEN 1 AND 9999),
+        checked INTEGER NOT NULL CHECK(checked IN (0,1)),
+        active INTEGER NOT NULL CHECK(active IN (0,1)),
+        revision INTEGER NOT NULL CHECK(revision>0),
+        PRIMARY KEY(code,size_ml))""")
+
+
+def paint_id(code, size):
+    return f"paint:{code}:{size}"
+
+
+def paint_rows(db, prices):
+    result = []
+    for row in db.execute("SELECT * FROM hq_workshop_paint_plan WHERE active=1 ORDER BY code,size_ml"):
+        code, size = row["code"], row["size_ml"]
+        result.append(dict(row, id=paint_id(code, size), label=f"Octobase {code}", unit="ml",
+            pack_size=size*1000, archived=0, group_label="Bodywork / Paint", priority="needed",
+            signal="buy", catalogue_paint=True, octobase_paint=True,
+            supplier_options=[price_label(code, size, prices.get((code, size)))]))
+    return result
+
+
+def supplier_matches(prices, query, active_keys=()):
+    # Supplier codes and sizes are distinct from the owner's saved stock names.
+    terms = query.casefold().split()
+    return [dict(code=code, size=size, price=price_label(code, size, net),
+                 active=(code,size) in active_keys)
+            for (code,size),net in sorted(prices.items())
+            if all(term in f"octobase octoral {price_label(code,size,None).split(' · price')[0].casefold()}"
+                   for term in terms)]
+
+
+def stock_paint_keys(active_rows, prices):
+    return {(row["supplier_code"], row["pack_size"] // 1000)
+            for row in active_rows if not row.get("catalogue_paint") and row.get("active")
+            and not row["archived"] and row.get("supplier_code") and row.get("pack_size")
+            and row.get("packs") and row["pack_size"] % 1000 == 0
+            and (row["supplier_code"],row["pack_size"] // 1000) in prices}
+
+
+def apply_paint(db, form, prices, query, flag_view):
+    item = form.get("item_id", "")
+    match = re.fullmatch(rf"paint:({CODE}):([1-9][0-9]{{0,4}})", item)
+    if not match or int(match[2]) > 25000:
+        raise ValueError("Select a supplier paint and exact tin size")
+    key = (match[1], int(match[2]))
+    action = form.get("action")
+    old = db.execute("SELECT * FROM hq_workshop_paint_plan WHERE code=? AND size_ml=?", key).fetchone()
+    if action == "paint-add" and flag_view:
+        if key not in {(r["code"], r["size"]) for r in supplier_matches(prices, query)}:
+            raise ValueError("Select a matching paint from the supplier list")
+        stock = rows(db)
+        decorate(stock, prices)
+        if key in stock_paint_keys(stock, prices):
+            raise ValueError("This exact paint and tin size is already on your shopping list")
+        if old and old["active"]:
+            return  # Double taps do not add a second tin or reset a checked line.
+        count, checked, active = 1, 0, 1
+    elif not flag_view and old and old["active"]:
+        if form.get("revision") != str(old["revision"]):
+            raise ValueError("Shopping list changed; review the latest row")
+        count, checked, active = old["packs"], old["checked"], 1
+        if action == "paint-edit":
+            value = form.get("packs", "")
+            if not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+                raise ValueError("Enter a whole positive tin quantity (up to 9999)")
+            count = int(value)
+            if count != old["packs"]:
+                checked = 0
+        elif action in ("paint-check", "paint-uncheck"):
+            checked = int(action == "paint-check")
+        elif action == "paint-remove":
+            active = 0
+        else:
+            raise ValueError("Select a valid paint checklist action")
+    else:
+        raise ValueError("Select an active paint checklist item")
+    db.execute("""INSERT INTO hq_workshop_paint_plan(code,size_ml,packs,checked,active,revision)
+       VALUES(?,?,?,?,?,?) ON CONFLICT(code,size_ml) DO UPDATE SET packs=excluded.packs,
+       checked=excluded.checked,active=excluded.active,revision=excluded.revision""",
+       (*key,count,checked,active,old["revision"]+1 if old else 1))
 
 
 def rows(db):
@@ -137,6 +222,7 @@ def register(bp):
                 tables(db)
                 schema(db)
                 db.commit()
+                price_month, prices = load_prices()
                 if request.method == "POST":
                     if request.content_length is None or request.content_length > 4096:
                         abort(413)
@@ -144,31 +230,45 @@ def register(bp):
                         abort(403)
                     db.execute("BEGIN IMMEDIATE")
                     try:
-                        if flag_view:
-                            if request.form.get("action") not in ("low", "out"):
-                                raise ValueError("Use the shopping checklist to edit an existing plan")
-                            if request.form.get("item_id") not in {
-                                row["id"] for row in flag_matches(rows(db), query)
-                            }:
-                                raise ValueError("Select a matching saved material")
-                        apply(db, request.form)
+                        if request.form.get("action", "").startswith("paint-"):
+                            apply_paint(db, request.form, prices, query, flag_view)
+                        else:
+                            if flag_view:
+                                if request.form.get("action") not in ("low", "out"):
+                                    raise ValueError("Use the shopping checklist to edit an existing plan")
+                                if request.form.get("item_id") not in {
+                                    row["id"] for row in flag_matches(rows(db), query)
+                                }:
+                                    raise ValueError("Select a matching saved material")
+                            apply(db, request.form)
+                            if request.form.get("action") == "edit" and prices:
+                                affected = [r for r in rows(db) if r["id"] == request.form.get("item_id")]
+                                decorate(affected, prices)
+                                active_paint = {(r["code"],r["size_ml"]) for r in paint_rows(db, prices)}
+                                if stock_paint_keys(affected, prices) & active_paint:
+                                    raise ValueError("This exact supplier tin is already on the list; edit its quantity there")
                     except ValueError as exc:
                         db.rollback()
                         error, status = str(exc), 409
                     else:
                         db.commit()
-                        if flag_view:
+                        if flag_view and request.form.get("action") != "paint-add":
                             item_id = request.form["item_id"]
                             session["workshop_flag_saved"] = item_id
                             return redirect(flag_url(query, item_id),303)
                         return redirect("/hq/workshop-stock/shopping",303)
-                all_rows = rows(db)
-                price_month, prices = load_prices()
+                stock_rows = rows(db)
+                catalogue_rows = paint_rows(db, prices)
+                all_rows = stock_rows + catalogue_rows
                 decorate(all_rows, prices)
+                active_keys = stock_paint_keys(stock_rows, prices) | {
+                    (r["code"],r["size_ml"]) for r in catalogue_rows
+                }
                 saved = session.pop("workshop_flag_saved", None) if flag_view else None
                 return render_template("hq_workshop_restock.html",rows=all_rows,csrf=csrf,error=error,
-                    flag_view=flag_view,query=query,matches=flag_matches(all_rows,query) if flag_view else [],
-                    saved=saved, price_month=price_month, paint_estimate=paint_total(all_rows) if not flag_view and prices else None,
+                    flag_view=flag_view,query=query,matches=flag_matches(stock_rows,query) if flag_view else [],
+                    paint_matches=supplier_matches(prices,query,active_keys) if flag_view else [],
+                    saved=saved, price_month=price_month, paint_estimate=paint_total(all_rows) if not flag_view and (prices or catalogue_rows) else None,
                     price_reference=[price_label(code, size, net) for (code, size), net in prices.items()]),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except (sqlite3.Error,OSError):
             abort(503)
