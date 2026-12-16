@@ -87,10 +87,13 @@ class GroupedJobPDFTests(unittest.TestCase):
         before = read_work_record(self.job)['revision']
         review = self.preview([self.job])
         links = re.findall(rb'href="([^"]+/preview/[^"]+)"', review.data)
-        self.assertEqual(len(links), 1)
-        download = links[0].decode()
+        self.assertEqual(len(links), 4)
+        download = next(link.decode() for link in links if link.endswith(b'?download=1'))
+        inline = next(link.decode() for link in links if not link.endswith(b'?download=1'))
+        self.assertTrue(self.client.get(inline).headers['Content-Disposition'].startswith('inline;'))
+        self.assertEqual(set(links), {inline.encode(), download.encode()})
         self.assertTrue(download.endswith('?download=1'))
-        self.assertIn(b'data-hq-print', review.data)
+        self.assertIn(b'data-pdf-print', review.data)
         self.assertIn(b'Download branded PDF', review.data)
         self.assertIn(b'class="doc-masthead"', review.data)
         self.assertIn(b'company-logo-approved.webp', review.data)
@@ -239,7 +242,7 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertEqual(app.test_client().get(url).status_code, 302)
         review = self.client.get(url)
         self.assertEqual(review.mimetype, 'text/html')
-        for item in ('Back to job card', 'data-hq-print', 'sharePdf', '150 ml', '0h 39m', '45.50', '550.00'):
+        for item in ('Back to job card', 'data-pdf-print', 'sharePdf', '150 ml', '0h 39m', '45.50', '550.00'):
             self.assertIn(item, review.get_data(as_text=True))
         self.assertIn(f'href="/?page=jobs&amp;job_id={self.job}"', review.get_data(as_text=True))
         self.assertNotIn('SECRET', review.get_data(as_text=True))

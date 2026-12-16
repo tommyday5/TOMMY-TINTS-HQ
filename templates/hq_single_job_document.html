@@ -7,17 +7,20 @@
   <title>{{ title }} · Tommy Tints</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='hq-single-job-document.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='hq-customer-document-brand.css', v=1) }}">
-<script defer src="/static/hq-document-print.js"></script>
+<script defer src="/static/hq-document-print.js?v=2"></script>
 </head>
 <body>
 <main>
   <nav class="tools" aria-label="Document actions">
     <a href="{{ url_for('native_work.edit_work_time', work_id=job_key) if rate_form else url_for('native_work.job_directory') }}">← {{ 'Back to timer' if rate_form else 'Back to jobs' }}</a>
-    <div class="file-actions">
+    <div class="file-actions" data-hq-pdf-actions data-status-id="singlePdfStatus">
       {% if rate_form and rate_form.is_job %}<a href="{{ url_for('native_work.grouped_job_breakdown', job_id=job_key, include_usage=1, include_materials=1, review=1, origin='labour') }}">Customer PDF (labour + materials)</a>{% endif %}
       <a class="download" href="#document-preview">View document</a>
-      <a class="print" href="?format=pdf" download>{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
-      <button type="button" class="print" data-hq-print hidden>Print</button>
+      <a class="print" href="?format=preview" target="_blank" rel="noopener noreferrer" data-pdf-print>Print</a>
+      <a class="print" href="?format=pdf" download data-pdf-download>{{ 'Download labour-only PDF' if rate_form else 'Download customer PDF' }}</a>
+      <a class="print" href="?format=preview" target="_blank" rel="noopener noreferrer" data-pdf-share>Share PDF…</a>
+      <a class="download" href="?format=preview" target="_blank" rel="noopener noreferrer" data-pdf-open>Open PDF</a>
+      <p id="singlePdfStatus" role="status">On iPhone, use Share in the PDF viewer to print or save it.</p>
     </div>
   </nav>
   <article id="document-preview">
