@@ -102,3 +102,44 @@ class PaintCatalogueTest(unittest.TestCase):
                        ('a'*32,'low','needed',3500000,1,0,1,1,'now'))
         self.assertEqual(self.add('B00',3500).status_code,409)
         self.assertIn('£12.00 including VAT',self.client.get(URL).get_data(as_text=True))
+
+    def test_custom_supplies_preserve_existing_paint_and_stock_and_total(self):
+        self.assertEqual(self.add('B00',3500).status_code,303)
+        self.assertEqual(self.client.post(URL,data=dict(action='paint-check',
+            item_id=paint_id('B00',3500),revision='1',csrf='csrf')).status_code,303)
+
+        def add_supply(label, packs='1', price='', basis='net', csrf='csrf', flag=False):
+            return self.client.post(URL,query_string={'view':'flag','q':label} if flag else {},
+                data=dict(action='supply-add',label=label,packs=packs,price=price,price_basis=basis,csrf=csrf))
+
+        with closing(self.conn()) as db:
+            saved_paint = tuple(db.execute('SELECT * FROM hq_workshop_paint_plan').fetchone())
+        self.assertEqual(add_supply('5 L thinners','2','12.50').status_code,303)
+        self.assertEqual(add_supply('5 L  THINNERS','2','12.50').status_code,303)
+        self.assertEqual(add_supply('5 L thinners','3','12.50').status_code,409)
+        self.assertEqual(add_supply('Clear coat / lacquer',price='18.25',basis='gross',flag=True).status_code,303)
+        self.assertEqual(add_supply('Body filler').status_code,303)
+        self.assertEqual(add_supply('Masking paper',price='0').status_code,409)
+        self.assertEqual(add_supply('Masking paper',price='-12').status_code,409)
+        self.assertEqual(add_supply('Masking tape',csrf='wrong').status_code,403)
+        with patch('hq_auth.active_session',return_value=None):
+            self.assertEqual(add_supply('Masking tape').status_code,302)
+        with closing(self.conn()) as db:
+            supply = db.execute("SELECT * FROM hq_workshop_supply_plan WHERE label='5 L thinners'").fetchone()
+        edit=dict(item_id='supply:'+supply['id'],csrf='csrf',revision='1',action='supply-edit',
+                  packs='1',price='12.50',price_basis='net')
+        html=self.client.get(URL).get_data(as_text=True)
+        self.assertIn('£60.25 including VAT',html)  # £12 paint, £30 thinners and £18.25 lacquer
+        self.assertIn('£12.00 including VAT',html)
+        self.assertIn('1 line is missing a price or quantity',html)
+        self.assertIn('Body filler',html)
+        self.assertEqual(self.client.post(URL,data=edit).status_code,303)
+        self.assertEqual(self.client.post(URL,data=edit).status_code,409)
+        self.assertEqual(self.client.post(URL,data={**edit,'action':'supply-check','revision':'2'}).status_code,303)
+        self.assertIn('£45.25 including VAT',self.client.get(URL).get_data(as_text=True))
+        self.assertEqual(self.client.post(URL,data={**edit,'action':'supply-remove','revision':'3'}).status_code,303)
+        self.assertIn('£30.25 including VAT',self.client.get(URL).get_data(as_text=True))
+        with closing(self.conn()) as db:
+            self.assertEqual(tuple(db.execute('SELECT * FROM hq_workshop_paint_plan').fetchone()),saved_paint)
+            self.assertEqual(tuple(db.execute('SELECT id,quantity,revision FROM hq_workshop_stock').fetchone()),('a'*32,7,1))
+            self.assertEqual(db.execute('SELECT count(*) FROM hq_workshop_stock_events').fetchone()[0],0)

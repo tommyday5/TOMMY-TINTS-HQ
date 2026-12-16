@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from flask import abort, redirect, render_template, request, session
 from customer_request_store import connect, storage_ready
 from hq_auth import required
-from hq_workshop_supplier_prices import CODE, decorate, load_prices, paint_total, price_label
+from hq_workshop_supplier_prices import CODE, decorate, load_prices, paint_total, pounds, price_label, with_vat
 from hq_workshop_groups import LABELS, schema as groups_schema
 
 
@@ -38,6 +38,102 @@ def schema(db):
         active INTEGER NOT NULL CHECK(active IN (0,1)),
         revision INTEGER NOT NULL CHECK(revision>0),
         PRIMARY KEY(code,size_ml))""")
+
+
+    db.execute("""CREATE TABLE IF NOT EXISTS hq_workshop_supply_plan (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        label_key TEXT NOT NULL UNIQUE,
+        packs INTEGER NOT NULL CHECK(packs BETWEEN 1 AND 9999),
+        price_pence INTEGER CHECK(price_pence BETWEEN 1 AND 10000000),
+        price_basis TEXT NOT NULL CHECK(price_basis IN ('net','gross')),
+        checked INTEGER NOT NULL CHECK(checked IN (0,1)),
+        active INTEGER NOT NULL CHECK(active IN (0,1)),
+        revision INTEGER NOT NULL CHECK(revision>0))""")
+
+
+def supply_values(form):
+    packs = form.get("packs", "")
+    price = form.get("price", "").strip()
+    basis = form.get("price_basis")
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", packs):
+        raise ValueError("Enter a whole pack quantity from 1 to 9999")
+    if basis not in ("net", "gross"):
+        raise ValueError("Choose whether your pack price includes VAT")
+    if not price:
+        return int(packs), None, basis
+    if not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?", price):
+        raise ValueError("Enter the price per pack in pounds, like 12.50, or leave it blank")
+    whole, _, fractional = price.partition(".")
+    pence = int(whole) * 100 + int(fractional.ljust(2, "0"))
+    if not 1 <= pence <= 10000000:
+        raise ValueError("Enter a positive pack price up to £100,000 or leave it blank")
+    return int(packs), pence, basis
+
+
+def apply_supply(db, form, flag_view):
+    action = form.get("action")
+    if action == "supply-add":
+        label = " ".join(form.get("label", "").split())
+        if not label or len(label) > 100 or not label.isprintable():
+            raise ValueError("Enter a supply name up to 100 characters")
+        values = supply_values(form)
+        key = label.casefold()
+        old = db.execute("SELECT * FROM hq_workshop_supply_plan WHERE label_key=?", (key,)).fetchone()
+        if old and old["active"]:
+            if values == tuple(old[k] for k in ("packs", "price_pence", "price_basis")):
+                return  # Retry or double-tap must not touch the existing line.
+            raise ValueError("That supply is already on the list. Edit its price or quantity there.")
+        if old:
+            db.execute("""UPDATE hq_workshop_supply_plan SET label=?,packs=?,price_pence=?,
+                price_basis=?,checked=0,active=1,revision=revision+1 WHERE id=?""",
+                (label, *values, old["id"]))
+        else:
+            db.execute("INSERT INTO hq_workshop_supply_plan VALUES (?,?,?,?,?,?,0,1,1)",
+                       (secrets.token_hex(16), label, key, *values))
+        return
+    item = re.fullmatch(r"supply:([a-f0-9]{32})", form.get("item_id", ""))
+    if flag_view or not item:
+        raise ValueError("Select an existing custom supply from the shopping list")
+    old = db.execute("SELECT * FROM hq_workshop_supply_plan WHERE id=? AND active=1", (item[1],)).fetchone()
+    if not old or form.get("revision") != str(old["revision"]):
+        raise ValueError("Shopping list changed; review the latest row")
+    packs, price, basis, checked = (old[k] for k in ("packs", "price_pence", "price_basis", "checked"))
+    active = 1
+    if action == "supply-edit":
+        values = supply_values(form)
+        if values != (packs, price, basis):
+            checked = 0
+        packs, price, basis = values
+    elif action == "supply-remove":
+        active = 0
+    elif action in ("supply-check", "supply-uncheck"):
+        checked = int(action == "supply-check")
+    else:
+        raise ValueError("Select a valid supply checklist action")
+    db.execute("""UPDATE hq_workshop_supply_plan SET packs=?,price_pence=?,price_basis=?,
+        checked=?,active=?,revision=revision+1 WHERE id=?""", (packs, price, basis, checked, active, item[1]))
+
+
+def supply_rows(db):
+    output = []
+    for row in db.execute("SELECT * FROM hq_workshop_supply_plan WHERE active=1 ORDER BY label_key"):
+        unit_price = row["price_pence"]
+        gross = None if unit_price is None else row["packs"] * unit_price
+        if gross is not None and row["price_basis"] == "net":
+            gross = with_vat(gross)
+        output.append(dict(row, id="supply:" + row["id"], custom_supply=True, archived=0,
+            group_label="Workshop supplies", priority="review", signal="buy",
+            price_value=f"{unit_price // 100}.{unit_price % 100:02d}" if unit_price is not None else "",
+            line_label=pounds(gross) + " incl. VAT" if gross is not None else "Price not entered",
+            supply_gross_pence=gross))
+    return output
+
+
+def shopping_estimate(all_rows):
+    lines = [r for r in all_rows if r.get("active") and not r.get("archived")]
+    priced = [gross for r in lines if (gross := r.get("supplier_gross_pence", r.get("supply_gross_pence"))) is not None]
+    return dict(gross=pounds(sum(priced)) if priced else None, missing=len(lines) - len(priced))
 
 
 def paint_id(code, size):
@@ -230,7 +326,10 @@ def register(bp):
                         abort(403)
                     db.execute("BEGIN IMMEDIATE")
                     try:
-                        if request.form.get("action", "").startswith("paint-"):
+                        action = request.form.get("action", "")
+                        if action.startswith("supply-"):
+                            apply_supply(db, request.form, flag_view)
+                        elif action.startswith("paint-"):
                             apply_paint(db, request.form, prices, query, flag_view)
                         else:
                             if flag_view:
@@ -252,7 +351,7 @@ def register(bp):
                         error, status = str(exc), 409
                     else:
                         db.commit()
-                        if flag_view and request.form.get("action") != "paint-add":
+                        if flag_view and action in ("low", "out"):
                             item_id = request.form["item_id"]
                             session["workshop_flag_saved"] = item_id
                             return redirect(flag_url(query, item_id),303)
@@ -261,6 +360,8 @@ def register(bp):
                 catalogue_rows = paint_rows(db, prices)
                 all_rows = stock_rows + catalogue_rows
                 decorate(all_rows, prices)
+                custom = supply_rows(db)
+                all_rows += custom
                 active_keys = stock_paint_keys(stock_rows, prices) | {
                     (r["code"],r["size_ml"]) for r in catalogue_rows
                 }
@@ -268,7 +369,8 @@ def register(bp):
                 return render_template("hq_workshop_restock.html",rows=all_rows,csrf=csrf,error=error,
                     flag_view=flag_view,query=query,matches=flag_matches(stock_rows,query) if flag_view else [],
                     paint_matches=supplier_matches(prices,query,active_keys) if flag_view else [],
-                    saved=saved, price_month=price_month, paint_estimate=paint_total(all_rows) if not flag_view and (prices or catalogue_rows) else None,
+                    saved=saved, price_month=price_month, supply_form=request.form if error and request.form.get("action") == "supply-add" else {},
+                    shopping_estimate=shopping_estimate(all_rows) if custom and not flag_view else None, paint_estimate=paint_total(all_rows) if not flag_view and (prices or catalogue_rows) else None,
                     price_reference=[price_label(code, size, net) for (code, size), net in prices.items()]),status,{"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"}
         except (sqlite3.Error,OSError):
             abort(503)
