@@ -4,6 +4,19 @@
 <p>Requests use canonical HQ customer and vehicle IDs. Customer-selected tiers are unverified. Owner tariffs shown here are submission-time snapshots, not a guaranteed price; check vehicle, scope, current costs and entitlement before approving. After reviewing a price, explicitly create a native HQ quote linked to the existing customer and vehicle. The owner must then separately approve it as a job. Nothing here reserves an appointment, sends messages, collects payment or writes to Google Sheets.</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get('saved') %}<p role="status">Owner review saved and audited.</p>{% endif %}
+{% if recent_bookings is defined %}
+<section aria-labelledby="bookings-requests-title">
+<h2 id="bookings-requests-title">Online quote and booking requests</h2>
+<p>From the public Bookings form. <a href="/?page=customer-requests">Open Customer requests to review or prepare a draft</a>.</p>
+{% if recent_bookings is none %}<p>Online requests could not be loaded here.</p>
+{% else %}
+<ul>{% for item in recent_bookings %}
+<li><strong>{{ item.name }} · {{ item.service }}</strong> · {{ 'Quote request' if item.kind == 'quote' else 'Booking request' }} · {{ item.status|title }} · Ref <code>{{ item.id[:10] }}</code></li>
+{% else %}<li>No online requests yet.</li>{% endfor %}</ul>
+{% endif %}
+</section>
+<h2>Signed-in service enquiries</h2>
+{% endif %}
 {% for e in enquiries %}<article>
 <h2>{{ e.customer_name }} · {{ 'Withdrawn by customer' if e.customer_withdrawn else e.status|title }}</h2><p>{{ e.make }} {{ e.model }} · {{ e.registration }}</p>
 <p>Request <code>{{ e.id }}</code> · customer <code>{{ e.customer_id }}</code> · vehicle <code>{{ e.vehicle_id }}</code> · requested {{ e.requested_tier|title }} · {{ e.created_at }}</p>

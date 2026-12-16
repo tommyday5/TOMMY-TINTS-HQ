@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -944,6 +945,22 @@ def customer_index():
         abort(503)
 
 
+def _owner_service_inbox(error=None, status=200):
+    enquiries = owner_requests()
+    try:
+        # Public Bookings submissions are already durable records. Display them
+        # alongside signed-in enquiries without copying them or creating work.
+        with closing(connect()) as db:
+            recent_bookings = db.execute("""SELECT id, kind, name, service, status, created_at
+                FROM customer_requests ORDER BY created_at DESC LIMIT 10""").fetchall()
+    except (sqlite3.Error, OSError, RuntimeError):
+        current_app.logger.warning("Public Bookings overview unavailable")
+        recent_bookings = None
+    return render_template("hq_service_enquiries.html", enquiries=enquiries,
+                           recent_bookings=recent_bookings, csrf=session.get("csrf"),
+                           error=error), status, {"Cache-Control": "private, no-store"}
+
+
 @service_quotes.route("/hq/service-enquiries", methods=["GET", "POST"])
 @required
 def owner_index():
@@ -970,9 +987,7 @@ def owner_index():
             current_app.logger.exception("Owner service inbox unavailable")
             abort(503)
     try:
-        return render_template("hq_service_enquiries.html",
-                               enquiries=owner_requests(), csrf=session.get("csrf"),
-                               error=error), (409 if error else 200)
+        return _owner_service_inbox(error, 409 if error else 200)
     except (sqlite3.Error, OSError, RuntimeError):
         current_app.logger.exception("Owner service inbox unavailable")
         abort(503)

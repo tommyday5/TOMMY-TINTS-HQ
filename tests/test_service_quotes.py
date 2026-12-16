@@ -71,6 +71,29 @@ class ServiceQuoteTests(unittest.TestCase):
             sess.update(hq_sid=issue_session(db, "synthetic-owner"),
                         csrf="owner-csrf", google_sub="synthetic-owner")
 
+    def test_public_bookings_quote_appears_in_owner_quote_inbox_without_copy(self):
+        with patch.dict(os.environ, {"HQ_PUBLIC_REQUESTS_ENABLED": "true"}):
+            response = self.customer_client.post("/api/public/customer-request", json={
+                "kind": "quote", "name": "Synthetic Bookings quote", "email": "quote@example.invalid",
+                "phone": "07700 900123", "service": SERVICE, "make": "Test", "model": "Car",
+                "privacy_acknowledged": True,
+            })
+        self.assertEqual(response.status_code, 201, response.get_json())
+        reference = response.get_json()["reference"]
+        self.assertEqual(self.customer_client.get("/hq/service-enquiries").status_code, 302)
+        self.login_owner()
+        res = self.owner_client.get("/hq/service-enquiries")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("no-store", res.headers["Cache-Control"])
+        self.assertIn(b"Synthetic Bookings quote", res.data)
+        self.assertIn(reference[:10].encode(), res.data)
+        self.assertIn(b"/?page=customer-requests", res.data)
+        self.assertNotIn(b"quote@example.invalid", res.data)
+        original = self.owner_client.get("/api/hq/customer-requests").get_json()["requests"]
+        self.assertEqual([row["id"] for row in original], [reference])
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_service_quote_requests").fetchone()[0], 0)
+
     def test_owner_tariff_edit_archive_conflicts_and_private_fields(self):
         self.assertEqual(catalogue()[[s["service"] for s in catalogue()].index(SERVICE)]["revision"], 1)
         self.assertEqual(save_service_price(SERVICE, "120.00", "90.00",
