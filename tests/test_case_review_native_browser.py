@@ -157,6 +157,39 @@ async function main() {
     await wait(() => gate('draft_finished'),'held draft response completed');
     await wait(() => js(ready + " && !!document.getElementById('case-prepared-reply') && document.getElementById('case-prepared-reply').hidden && document.getElementById('draftText').value === ''"),'stale draft suppressed');
     assert.equal(await js(reply),false);
+    // Separate cache-eligible, synthetic GET fixture: actual browser history
+    // traversal with the exact application script. Never weaken the real route's
+    // no-store response or claim that Safari restores that route from BFCache.
+    for (const direction of ['back','forward']) {
+      const away = cfg.origin + '/__case_test_history_away';
+      const fixtureUrl = cfg.origin + '/__case_test_history_' + direction;
+      await cdp('Page.navigate',{url:away});
+      await wait(() => js("document.readyState === 'complete' && !!document.getElementById('case-test-away')"),'history away page');
+      await cdp('Page.navigate',{url:fixtureUrl});
+      await wait(() => js("document.readyState === 'complete' && " + snapshot + ' && ' + reply),'history fixture initially current');
+      assert.equal(await js("document.getElementById('draftText').value"),'Synthetic reply');
+      await js("window.__caseHistoryMarker='same-document';sessionStorage.setItem('hq.case-review.pending.v1','synthetic-outstanding');true");
+      const before = await cdp('Page.getNavigationHistory');
+      const fixtureEntry = before.entries[before.currentIndex].id;
+      if (direction === 'back') {
+        await cdp('Page.navigate',{url:away});
+      } else {
+        await cdp('Page.navigateToHistoryEntry',{entryId:before.entries[before.currentIndex-1].id});
+      }
+      await wait(() => js("document.readyState === 'complete' && !!document.getElementById('case-test-away')"),'left fixture');
+      await cdp('Page.navigateToHistoryEntry',{entryId:fixtureEntry});
+      await wait(() => js("window.__caseHistoryMarker === 'same-document' && window.__caseHistoryPersisted === true"),'genuine cached ' + direction + ' restoration');
+      assert.equal(await gate('history_' + direction + '_reloaded'),false);
+      assert.equal(await js(snapshot),false);
+      assert.equal(await js(reply),false);
+      assert.equal(await js("document.getElementById('draftText').value"),'');
+      assert.equal(await js("document.querySelector('[name=claimed_total]').value"),'120');
+      assert.equal(await js("document.querySelector('[name=item_amounts]').value"),'Invoice A | 25');
+      assert.equal(await js("document.querySelector('[name=include_amounts]').disabled"),true);
+      assert.equal(await js("document.querySelector('[name=reviewed]').checked"),false);
+      assert.equal(await js("sessionStorage.getItem('hq.case-review.pending.v1')"),null);
+    }
+    console.log('PASS genuine back and forward BFCache restore with no fixture refetch; exact application script, cache-eligible synthetic GET only');
     console.log('PASS real Flask route and native mobile-width Chromium form navigation, edit/revert/clear/reopen, reordered calculation, changed-source draft and simulated pageshow');
   } finally {
     if (ws) ws.close();
@@ -179,9 +212,40 @@ class CaseBrowserGateTests(unittest.TestCase):
                   ("old_waiting", "old_release", "old_finished", "old_timed_out",
                    "old_waiting_edited", "new_finished_while_old_held",
                    "draft_waiting", "draft_release", "draft_finished", "draft_timed_out",
-                   "draft_waiting_edited")}
+                   "draft_waiting_edited", "history_back_seen", "history_back_reloaded",
+                   "history_forward_seen", "history_forward_reloaded")}
         def fixture(environ, start_response):
             path = environ.get("PATH_INFO")
+            if path == "/__case_test_history_away":
+                start_response("200 OK", [("Content-Type", "text/html")])
+                return [b'<!doctype html><p id="case-test-away">Synthetic history away</p>']
+            if path in ("/__case_test_history_back", "/__case_test_history_forward"):
+                direction = path.rsplit("_", 1)[1]
+                seen = states["history_" + direction + "_seen"]
+                if seen.is_set():
+                    states["history_" + direction + "_reloaded"].set()
+                seen.set()
+                body = """<!doctype html><html><head><script>
+                sessionStorage.setItem('hq.case-review.pending.v1','fixture-current');
+                window.__caseHistoryPersisted=false;
+                window.addEventListener('pageshow',e=>{window.__caseHistoryPersisted=e.persisted;});
+                </script><script src="/static/case-assistant-review.js" defer></script></head>
+                <body><form id="case-figures" data-creditor-review>
+                <input name="kind" value="creditor" type="hidden">
+                <input name="record" value="synthetic" type="hidden">
+                <input name="claimed_total" value="120">
+                <textarea name="item_amounts">Invoice A | 25</textarea>
+                <input name="review_request_id" value="fixture-current" type="hidden">
+                <input name="review_context" value="synthetic" type="hidden">
+                <button name="action" value="reconcile">Check</button></form>
+                <p id="case-review-stale" hidden>Check again</p>
+                <div id="case-checked-snapshot" hidden>Checked 120</div>
+                <div id="case-checked-inclusion" hidden><input name="include_amounts" form="case-figures" type="checkbox" checked></div>
+                <input name="reviewed" form="case-figures" type="checkbox" checked>
+                <div id="case-prepared-reply" hidden><textarea id="draftText">Synthetic reply</textarea></div>
+                </body></html>"""
+                start_response("200 OK", [("Content-Type", "text/html"), ("Cache-Control", "private, max-age=60")])
+                return [body.encode()]
             if path == "/__case_test_gate":
                 body = json.dumps({k:v.is_set() for k,v in states.items()}).encode()
                 start_response("200 OK", [("Content-Type","application/json")])
