@@ -1,0 +1,215 @@
+"""Real loopback Flask + Chromium regression; no provider or production data.
+Runs in existing free CI with Node 22 and preinstalled Chrome, no new packages.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs
+import uuid
+
+from werkzeug.serving import make_server
+from app import app
+from hq_auth import issue_session
+from hq_auth_store import auth_db
+from hq_creditor_cases import save_case
+
+BROWSER = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {spawn} = require('node:child_process');
+const cfg = JSON.parse(fs.readFileSync(0, 'utf8'));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function wait(fn, label) {
+  for (let i = 0; i < 160; i++) {
+    try { if (await fn()) return; } catch (_) {}
+    await sleep(50);
+  }
+  throw Error('Timed out: ' + label);
+}
+async function main() {
+  const chrome = spawn(cfg.chrome, ['--headless=new', '--no-sandbox',
+    '--disable-dev-shm-usage', '--disable-background-networking',
+    '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
+    '--user-data-dir=' + cfg.profile, 'about:blank'], {stdio:'ignore'});
+  let ws;
+  try {
+    const portFile = cfg.profile + '/DevToolsActivePort';
+    await wait(() => fs.existsSync(portFile), 'browser startup');
+    const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+    const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+    const tab = tabs.find(t => t.type === 'page');
+    assert.ok(tab);
+    ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, {once:true});
+      ws.addEventListener('error', reject, {once:true});
+    });
+    const calls = new Map();
+    let seq = 0;
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(event.data);
+      if (!calls.has(msg.id)) return;
+      const [resolve,reject] = calls.get(msg.id);
+      calls.delete(msg.id);
+      if (msg.error) reject(Error(msg.error.message)); else resolve(msg.result);
+    });
+    const cdp = (method, params = {}) => new Promise((resolve,reject) => {
+      const id = ++seq;
+      calls.set(id,[resolve,reject]);
+      ws.send(JSON.stringify({id,method,params}));
+    });
+    const js = async expression => {
+      const response = await cdp('Runtime.evaluate', {expression,returnByValue:true,awaitPromise:true});
+      if (response.exceptionDetails) throw Error('Browser evaluation failed');
+      return response.result.value;
+    };
+    const visible = id => "!!document.getElementById('" + id + "') && !document.getElementById('" + id + "').hidden && document.getElementById('" + id + "').getClientRects().length > 0";
+    const snapshot = visible('case-checked-snapshot');
+    const reply = visible('case-prepared-reply');
+    const ready = "document.readyState === 'complete' && !!document.querySelector('#case-figures[data-creditor-review]')";
+    const field = (name,value) => js("(()=>{const x=document.querySelector('#case-figures').elements.namedItem(" + JSON.stringify(name) + "); x.value=" + JSON.stringify(value) + ";x.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+    const click = value => js("document.querySelector('button[value=" + value + "]').click(); true");
+    const check = async (amount, items) => {
+      await field('claimed_total',amount);
+      await field('item_amounts',items);
+      await click('reconcile');
+      await wait(() => js(ready + ' && ' + snapshot + " && document.getElementById('case-checked-snapshot').textContent.includes('£" + amount + ".00')"),'current calculation ' + amount);
+    };
+    const include = () => js("(()=>{const f=document.querySelector('#case-figures');f.elements.namedItem('include_amounts').click();f.elements.namedItem('reviewed').click();return true})()");
+    const gate = async name => (await (await fetch(cfg.origin + '/__case_test_gate')).json())[name];
+    const release = name => fetch(cfg.origin + '/__case_test_release/' + name, {method:'POST'});
+    await cdp('Page.enable');
+    await cdp('Network.enable');
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    const cookie = await cdp('Network.setCookie',{name:cfg.cookie_name,value:cfg.cookie,url:cfg.origin});
+    assert.equal(cookie.success,true);
+    await cdp('Page.navigate',{url:cfg.url});
+    await wait(() => js(ready),'authenticated real route');
+    const items = 'Invoice A p1 line 1 | 25';
+    await check('120',items);
+    await include();
+    await field('claimed_total','110');
+    await field('claimed_total','120');
+    assert.equal(await js(snapshot),false);
+    assert.equal(await js("document.querySelector('#case-figures').elements.namedItem('include_amounts').disabled"),true);
+    assert.equal(await js("document.querySelector('#case-figures').elements.namedItem('reviewed').checked"),false);
+    await check('120',items);
+    await field('item_amounts','');
+    assert.equal(await js(snapshot),false);
+    await check('120',items);
+    await include();
+    await click('draft');
+    await wait(() => js(ready + ' && ' + reply + " && document.getElementById('draftText').value.includes('£95.00 difference')"),'fresh draft');
+    // Exercise the actual response DOM and event handler, not actual BFCache.
+    await js("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));true");
+    assert.equal(await js(reply),false);
+    assert.equal(await js("document.getElementById('draftText').value"),'');
+    assert.equal(await js("document.getElementById('claimed').value"),'120');
+    await cdp('Page.navigate',{url:cfg.url});
+    await wait(() => js(ready + " && !document.getElementById('case-checked-snapshot')"),'reopen');
+    // A real older HTTP calculation stays blocked until the newer one returns.
+    await field('claimed_total','100');
+    await field('item_amounts',items);
+    await click('reconcile');
+    await wait(() => gate('old_waiting'),'older request held');
+    await field('claimed_total','120');
+    await click('reconcile');
+    await wait(() => js(ready + ' && ' + snapshot + " && document.getElementById('case-checked-snapshot').textContent.includes('£120.00')"),'new request first');
+    await release('old');
+    await wait(() => gate('old_finished'),'older server request released');
+    await sleep(250);
+    assert.equal(await js(snapshot + " && document.getElementById('case-checked-snapshot').textContent.includes('£120.00')"),true);
+    // A late server receipt may require a fresh check; never reuse old approval.
+    await check('120','Invoice HOLD p1 line 1 | 25');
+    await include();
+    await click('draft');
+    await wait(() => gate('draft_waiting'),'draft request held');
+    await field('item_amounts','Invoice B p1 line 1 | 25');
+    await release('draft');
+    await wait(() => js(ready + " && !!document.getElementById('case-prepared-reply') && document.getElementById('case-prepared-reply').hidden && document.getElementById('draftText').value === ''"),'stale draft suppressed');
+    assert.equal(await js(reply),false);
+    console.log('PASS real Flask route and native mobile-width Chromium form navigation, edit/revert/clear/reopen, reordered calculation, changed-source draft and simulated pageshow');
+  } finally {
+    if (ws) ws.close();
+    chrome.kill();
+  }
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});
+"""
+
+
+class CaseBrowserGateTests(unittest.TestCase):
+    def test_real_route_mobile_native_navigation(self):
+        chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+        node = shutil.which("node")
+        if not chrome or not node:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail("Expected existing CI Chrome and Node browser tools are unavailable.")
+            self.skipTest("Existing local Chrome or Node unavailable.")
+        states = {key: threading.Event() for key in
+                  ("old_waiting", "old_release", "old_finished", "draft_waiting", "draft_release")}
+        def fixture(environ, start_response):
+            path = environ.get("PATH_INFO")
+            if path == "/__case_test_gate":
+                body = json.dumps({k:v.is_set() for k,v in states.items()}).encode()
+                start_response("200 OK", [("Content-Type","application/json")])
+                return [body]
+            if path in ("/__case_test_release/old", "/__case_test_release/draft") and environ.get("REQUEST_METHOD") == "POST":
+                states[path.rsplit("/",1)[1] + "_release"].set()
+                start_response("200 OK", [("Content-Type","text/plain")])
+                return [b"released"]
+            old = False
+            if path == "/hq/case-assistant" and environ.get("REQUEST_METHOD") == "POST":
+                raw = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+                environ["wsgi.input"] = io.BytesIO(raw)
+                data = parse_qs(raw.decode(), keep_blank_values=True)
+                old = data.get("action") == ["reconcile"] and data.get("claimed_total") == ["100"]
+                hold_draft = data.get("action") == ["draft"] and data.get("item_amounts") == ["Invoice HOLD p1 line 1 | 25"]
+                if old or hold_draft:
+                    prefix = "old" if old else "draft"
+                    states[prefix + "_waiting"].set()
+                    states[prefix + "_release"].wait(15)
+            response = app(environ, start_response)
+            if old:
+                states["old_finished"].set()
+            return response
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(
+            os.environ, HQ_DATA_DIR=tmp, HQ_SESSION_SECRET="synthetic-case-browser",
+            GOOGLE_CLIENT_ID="test", GOOGLE_CLIENT_SECRET="test",
+            HQ_ALLOWED_GOOGLE_EMAIL="owner@example.invalid"), app.app_context():
+            identifier = uuid.uuid4().hex
+            client = app.test_client()
+            with client.session_transaction() as sess, auth_db() as db:
+                sess.update(hq_sid=issue_session(db,"case-owner"),csrf="test-csrf",google_sub="case-owner")
+            save_case(identifier,uuid.uuid4().hex,0,dict(creditor="Synthetic Supplier",
+                reference="CASE-1234",scope="business",status="disputed",inclusion="exclude",
+                claimed_balance="120"),"case-owner")
+            cookie_name = app.config["SESSION_COOKIE_NAME"]
+            cookie = client.get_cookie(cookie_name).value
+            server = make_server("127.0.0.1",0,fixture,threaded=True)
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                origin = "http://127.0.0.1:" + str(server.server_port)
+                cfg = dict(chrome=chrome,profile=str(Path(tmp)/"browser"),origin=origin,
+                           url=origin+"/hq/case-assistant?kind=creditor&record="+identifier,
+                           cookie_name=cookie_name,cookie=cookie)
+                with patch("hq_case_assistant.gmail._get") as provider:
+                    result = subprocess.run([node,"-e",BROWSER],input=json.dumps(cfg),
+                        text=True,capture_output=True,timeout=80)
+                    self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+                    self.assertIn("PASS real Flask route",result.stdout)
+                    provider.assert_not_called()
+            finally:
+                states["old_release"].set()
+                states["draft_release"].set()
+                server.shutdown()
+                thread.join(timeout=5)
+                server.server_close()
