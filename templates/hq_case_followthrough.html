@@ -1,0 +1,17 @@
+{% if record.scope in ('business', 'joint_or_guarantee') %}
+<section aria-label="Company case follow-through">
+<h4>Company case follow-through</h4>
+<p>{% if record.scope == 'business' %}Company scope recorded; personal liability is not established here.{% else %}Joint or guarantee scope recorded; not proof of a signed personal guarantee.{% endif %}</p>
+<p>Recorded status source: {{ record.evidence or 'Not recorded' }}. Recorded evidence date: {{ record.last_confirmed or 'Not recorded' }}. These are owner-recorded details, not independent confirmation.</p>
+{% if record.status == 'hold_requested' %}<p><strong>Hold requested, not confirmed.</strong> A request or proposed hold is not evidence of an active hold.</p>
+{% elif record.status == 'hold_reported' %}<p><strong>Hold reported, not independently confirmed.</strong> The party granting it, its scope and its actual end date need checking. No court stay is verified here.</p>
+{% elif record.status == 'arrangement_proposed' %}<p>Arrangement proposed; acceptance is not established.</p>
+{% elif record.status == 'arrangement_reported' %}<p>Arrangement reported; verify the actual terms and acceptance.</p>
+{% elif record.status == 'closed_reported' %}<p>Closure reported; verify the closing evidence before treating the matter as resolved.</p>{% endif %}
+{% if record.deadline_date %}<p><strong>Reported external date: {{ record.deadline_date }}</strong> · {{ record.deadline_action }} · Source: {{ record.deadline_reference }}. Verify the original notice; no extension or missed deadline is inferred.</p>
+{% else %}<p>Reported external date: not recorded. Check the original notice before assuming no deadline applies.</p>{% endif %}
+<p><strong>Internal check-back:</strong> {{ record.review_date or 'Not set' }}. This is not an external deadline.</p>
+<p><strong>Next review owner:</strong> HQ owner. {% if record.archived or record.status == 'closed_reported' %}Review the closing evidence before taking further action.{% elif record.status in ('hold_requested', 'hold_reported') %}Check the original notice and obtain or locate written confirmation of the hold, its scope, granting party and end date.{% elif record.deadline_date %}Check the original notice and verify the response route and date.{% else %}Check the latest original correspondence and record the next action and date in the creditor register.{% endif %}</p>
+<p>Use the existing case and evidence log below to review or correct the recorded details. No status or external action is changed here.</p>
+</section>
+{% elif record.deadline_date %}<p><strong>Reported date: {{ record.deadline_date }}</strong> · {{ record.deadline_action }} · Source: {{ record.deadline_reference }}. Verify the original notice.</p>{% endif %}
