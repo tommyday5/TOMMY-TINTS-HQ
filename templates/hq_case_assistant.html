@@ -27,8 +27,9 @@
 <h3>{{ record.creditor }} · {{ record.reference or 'No reference recorded' }}</h3>
 <p>HQ status: {{ record.status | replace('_',' ') }}. Latest case revision: {{ record.revision }}.</p>
 {% if record.claimed_balance is not none %}<p>Reported demand: {{ money(record.claimed_balance) }}. Not verified or admitted.</p>{% endif %}
-{% if record.deadline_date %}<p><strong>Reported date: {{ record.deadline_date }}</strong> · {{ record.deadline_action }} · Source: {{ record.deadline_reference }}. Verify the original notice.</p>{% endif %}
+{% include 'hq_case_followthrough.html' %}
 <a href="/hq/finance/creditors?case={{ record.id }}">Open original case and terms</a> · <a href="/hq/finance/creditors/{{ record.id }}/evidence">Open evidence log</a> · <a href="/hq/finance/contracts">Contract reviews</a>
+{% if evidence_count > events|length %}<p role="note">Showing {{ events|length }} of {{ evidence_count }} recorded evidence entries (the total includes corrected entries). Earlier correspondence and evidence requests may still need action. Review the case evidence log and original correspondence before replying.</p>{% endif %}
 {% if events %}<h4>Latest uncorrected evidence notes</h4><ul>
 {% for e in events %}<li>{{ e.occurred_on }} · {{ e.kind | replace('_',' ') }} · {{ e.reference }}<br>{{ e.summary }}</li>{% endfor %}
 </ul>{% endif %}
@@ -45,7 +46,7 @@
 {% if not mails %}<p>No exact matches in the messages checked. Check Gmail directly before assuming there is no correspondence.</p>{% endif %}
 {% for mail in mails %}<article><h3><a href="{{ mail.url }}" target="_blank" rel="noopener noreferrer">{{ mail.subject }}</a></h3>
 <p>Sender shown: {{ mail.from }} · {{ mail.date }}</p><p>{{ mail.snippet }}</p>
-<form method="post">{{ hidden() }}{{ mail_reference() }}<input type="hidden" name="message" value="{{ mail.id }}">
+<form method="post">{{ hidden() }}{{ mail_reference() }}<input type="hidden" name="message" value="{{ mail.id }}"><input type="hidden" name="expected_thread" value="{{ mail.thread_id }}">
 <button name="action" value="read_email">Review this email in HQ</button></form></article>{% endfor %}
 {% if mail_limited %}<p>Results are limited to five candidate messages. Check for later replies in Gmail.</p>{% endif %}
 {% endif %}
@@ -55,7 +56,8 @@
 {% if selected_mail.text %}<div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ selected_mail.text }}</div>
 {% if selected_mail.excerpt %}<p>Only the first 6,000 characters are shown.</p>{% endif %}
 {% else %}<p>No readable plain-text body. Open the original in Gmail after checking the sender.</p>{% endif %}
-<p>Attachments are not opened automatically. Review the latest thread before replying.</p>
+{% if selected_mail.preview_incomplete %}<p role="note"><strong>Incomplete text preview.</strong> Some message parts could not be read within the preview limits. Open the original email before relying on it, especially for evidence requests and deadlines.</p>{% endif %}
+<p>This is a plain-text preview, not the complete original message. HTML and attachments are not opened automatically. Review the latest thread before replying.</p>
 {% endif %}
 </section>
 {% endif %}
@@ -73,16 +75,18 @@
 {% if not pdf.pages %}<p>No excerpt found. Confirm the wording and page in the original PDF.</p>{% endif %}
 {% for page in pdf.pages %}<details {% if page.matched %}open{% endif %}><summary>Page {{ page.page }}{% if page.excerpt_only %} · excerpt only{% endif %}</summary><p>{{ page.excerpt }}</p></details>{% endfor %}
 {% endif %}
-<form method="post">{{ hidden() }}
+<form method="post" id="case-figures"{% if kind == "creditor" %} data-creditor-review{% endif %}>{{ hidden() }}
+{% if kind == "creditor" %}<input type="hidden" name="review_request_id" value="{{ request.form.get('review_request_id','') }}"><noscript><p>Enable JavaScript to safely display creditor calculation and draft results. No financial figures or reply are displayed without the freshness check.</p></noscript>{% endif %}
 <label for="claimed">Total claimed (£)</label><input id="claimed" name="claimed_total" inputmode="decimal" maxlength="14" value="{{ request.form.get('claimed_total','') }}">
 <label for="items">One amount per line. Optionally add a source reference, then | and the signed amount. Use minus for credits; do not repeat the printed total.</label>
 <textarea id="items" name="item_amounts" rows="5" maxlength="2600" placeholder="Invoice A p1 line 2 | 350.00&#10;Agreement p4 clause 10 | 25.00&#10;Credit note B p1 | -50.00">{{ request.form.get('item_amounts','') }}</textarea>
-<button name="action" value="reconcile">Check the itemised total</button>
+<button name="action" value="reconcile" formnovalidate>Check the itemised total</button>
 </form>
-{% if amounts %}<p><strong>Claimed: {{ amounts.claimed }} · Entered items: {{ amounts.explained }} · Difference: {{ amounts.gap }}</strong>. {{ amounts.direction }}. This checks arithmetic only, not whether the charges are valid. Source labels are owner-entered, not verified citations.</p>
+<p id="case-review-stale" hidden role="status">Figures or case inputs changed, the page was restored, or this result is no longer current. Check your current inputs and calculate again before including figures in a draft.</p>
+{% if amounts %}<div id="case-checked-snapshot"{% if kind == "creditor" %} hidden{% endif %}><p>Last calculated snapshot. If you edit the figures, check the itemised total again before relying on this result.</p><p><strong>Claimed: {{ amounts.claimed }} · Entered items: {{ amounts.explained }} · Difference: {{ amounts.gap }}</strong>. {{ amounts.direction }}. This checks arithmetic only, not whether the charges are valid. Source labels are owner-entered, not verified citations.</p>
 <table><thead><tr><th>Line</th><th>Source reference</th><th>Signed amount</th></tr></thead><tbody>
 {% for item in amounts.rows %}<tr><td>{{ item.line }}</td><td>{{ item.source }}</td><td>{{ item.amount }}</td></tr>{% endfor %}
-</tbody></table>{% endif %}
+</tbody></table></div>{% endif %}
 </section>
 <section class="card"><h2>4. Review and prepare a reply</h2>
 <p>Independently check the sender, the reference and any new payment instructions using known contact details. This workspace never calls anyone, treats an email as proof of identity or approves a payment.</p>
@@ -92,24 +96,24 @@
 <li><a href="{{ guide.trade[1] }}" target="_blank" rel="noopener noreferrer">{{ guide.trade[0] }}</a> when checking a business-to-business invoice. These sources do not decide your case.</li>
 </ul>
 {% if record %}
-<form method="post">{{ hidden() }}
+{% if kind != 'creditor' %}<form method="post">{{ hidden() }}{% endif %}
 {% if kind == 'creditor' %}
-<label for="clause">Clause / page verified in the original document (optional)</label><input id="clause" name="clause_page" maxlength="85" placeholder="e.g. clause 10, page 4 of the signed agreement">
-{% if amounts and not amounts.matched %}
-<p>If you want the arithmetic difference included in the draft, confirm that the figures above were transcribed from this demand.</p>
-<input type="hidden" name="claimed_total" value="{{ request.form.get('claimed_total','') }}">
-<textarea name="item_amounts" hidden>{{ request.form.get('item_amounts','') }}</textarea>
-<label><input type="checkbox" name="include_amounts" value="yes"> Include the checked itemisation figures.</label>
+<input type="hidden" form="case-figures" name="review_context" value="{{ review_context }}">
+<label for="clause">Clause / page verified in the original document (optional)</label><input id="clause" form="case-figures" name="clause_page" maxlength="85" placeholder="e.g. clause 10, page 4"><small>Locator only, not legal argument or verified authority. Leave blank if unsure.</small>
+{% if checked_itemisation and amounts and not amounts.matched %}
+<div id="case-checked-inclusion" hidden>
+<p>If you want the arithmetic difference included in the draft, confirm that the figures above were transcribed from this demand. The claimed total must match the selected case’s recorded reported demand; matching amounts do not independently verify the original document.</p>
+<label><input type="checkbox" form="case-figures" name="include_amounts" value="yes"> Include the checked itemisation figures (each amount needs its own original document and line reference; review repeated labels first).</label></div>
 {% endif %}
 {% endif %}
-<label><input type="checkbox" name="court" value="yes"> This is a claim form, court order or formal court deadline.</label>
-<label><input type="checkbox" name="reviewed" value="yes" required> I reviewed the source and verified who the reply is for.</label>
-<button name="action" value="draft">Prepare private draft</button>
-</form>
+<label><input type="checkbox" {% if kind == 'creditor' %}form="case-figures"{% endif %} name="court" value="yes"> This is a claim form, court order or formal court deadline.</label>
+<label><input type="checkbox" {% if kind == 'creditor' %}form="case-figures"{% endif %} name="reviewed" value="yes" required> I reviewed the source and verified who the reply is for.</label>
+<button {% if kind == 'creditor' %}form="case-figures"{% endif %} name="action" value="draft">Prepare private draft</button>
+{% if kind != 'creditor' %}</form>{% endif %}
 {% endif %}
-{% if draft %}<h3>Draft only. Review it before copying.</h3>
+{% if draft %}<div id="case-prepared-reply"{% if kind == "creditor" %} hidden{% endif %}><h3>Draft only. Review it before copying.</h3>
 <label for="draftSubject">Subject</label><input id="draftSubject" readonly value="{{ draft[0] }}">
 <label for="draftText">Reply text</label><textarea id="draftText" rows="11" style="width:100%;max-width:70ch">{{ draft[1] }}</textarea>
-<p>Check the original email thread and all recipients before sending. No draft was saved to Gmail.</p>{% endif %}
+<p>Check the original email thread and all recipients before sending. No draft was saved to Gmail.</p></div>{% endif %}
 </section>
-</main></body></html>
+</main>{% if kind == "creditor" %}<script src="/static/case-assistant-review.js" defer></script>{% endif %}</body></html>
