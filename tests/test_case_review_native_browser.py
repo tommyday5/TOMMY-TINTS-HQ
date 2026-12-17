@@ -85,6 +85,21 @@ async function main() {
     const include = () => js("(()=>{const f=document.querySelector('#case-figures');f.elements.namedItem('include_amounts').click();f.elements.namedItem('reviewed').click();return true})()");
     const gate = async name => (await (await fetch(cfg.origin + '/__case_test_gate')).json())[name];
     const release = name => fetch(cfg.origin + '/__case_test_release/' + name, {method:'POST'});
+    // Queue the edit in the still-displayed browser document before triggering
+    // native navigation. A CDP evaluation issued during navigation can wait for
+    // the response to commit, which is not evidence of an in-flight edit.
+    const queueEdit = (gateName, name, value, submitAgain) => js(
+      "(()=>{const f=document.querySelector('#case-figures');" +
+      "const poll=async()=>{try{const g=await(await fetch('/__case_test_gate',{cache:'no-store'})).json();" +
+      "if(!g[" + JSON.stringify(gateName) + "]){setTimeout(poll,25);return;}" +
+      "const x=f.elements.namedItem(" + JSON.stringify(name) + ");x.value=" + JSON.stringify(value) + ";" +
+      "x.dispatchEvent(new Event('input',{bubbles:true}));" +
+      "if(sessionStorage.getItem('hq.case-review.pending.v1')!==null)throw Error('pending review not invalidated');" +
+      "const mark=await fetch('/__case_test_mark/" + gateName + "',{method:'POST'});" +
+      "if(!mark.ok)throw Error('edit did not precede response');" +
+      (submitAgain ? "f.querySelector('button[value=reconcile]').click();" : "") +
+      "}catch(e){console.error(e);}};setTimeout(poll,25);return true})()");
+
     await cdp('Page.enable');
     await cdp('Network.enable');
     await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -117,10 +132,13 @@ async function main() {
     // A real older HTTP calculation stays blocked until the newer one returns.
     await field('claimed_total','100');
     await field('item_amounts',items);
+    await queueEdit('old_waiting','claimed_total','120',true);
     await click('reconcile');
     await wait(() => gate('old_waiting'),'older request held');
-    await field('claimed_total','120');
-    await click('reconcile');
+    await wait(() => gate('old_waiting_edited'),'in-flight calculation edit actually observed');
+    await wait(() => gate('new_finished_while_old_held'),'new calculation completed before release of old request');
+    assert.equal(await gate('old_finished'),false);
+    assert.equal(await gate('old_timed_out'),false);
     await wait(() => js(ready + ' && ' + snapshot + " && document.getElementById('case-checked-snapshot').textContent.includes('£120.00')"),'new request first');
     await release('old');
     await wait(() => gate('old_finished'),'older server request released');
@@ -129,10 +147,14 @@ async function main() {
     // A late server receipt may require a fresh check; never reuse old approval.
     await check('120','Invoice HOLD p1 line 1 | 25');
     await include();
+    await queueEdit('draft_waiting','item_amounts','Invoice B p1 line 1 | 25',false);
     await click('draft');
     await wait(() => gate('draft_waiting'),'draft request held');
-    await field('item_amounts','Invoice B p1 line 1 | 25');
+    await wait(() => gate('draft_waiting_edited'),'same-amount reference edit actually observed before response');
+    assert.equal(await gate('draft_finished'),false);
+    assert.equal(await gate('draft_timed_out'),false);
     await release('draft');
+    await wait(() => gate('draft_finished'),'held draft response completed');
     await wait(() => js(ready + " && !!document.getElementById('case-prepared-reply') && document.getElementById('case-prepared-reply').hidden && document.getElementById('draftText').value === ''"),'stale draft suppressed');
     assert.equal(await js(reply),false);
     console.log('PASS real Flask route and native mobile-width Chromium form navigation, edit/revert/clear/reopen, reordered calculation, changed-source draft and simulated pageshow');
@@ -154,7 +176,10 @@ class CaseBrowserGateTests(unittest.TestCase):
                 self.fail("Expected existing CI Chrome and Node browser tools are unavailable.")
             self.skipTest("Existing local Chrome or Node unavailable.")
         states = {key: threading.Event() for key in
-                  ("old_waiting", "old_release", "old_finished", "draft_waiting", "draft_release")}
+                  ("old_waiting", "old_release", "old_finished", "old_timed_out",
+                   "old_waiting_edited", "new_finished_while_old_held",
+                   "draft_waiting", "draft_release", "draft_finished", "draft_timed_out",
+                   "draft_waiting_edited")}
         def fixture(environ, start_response):
             path = environ.get("PATH_INFO")
             if path == "/__case_test_gate":
@@ -165,20 +190,36 @@ class CaseBrowserGateTests(unittest.TestCase):
                 states[path.rsplit("/",1)[1] + "_release"].set()
                 start_response("200 OK", [("Content-Type","text/plain")])
                 return [b"released"]
-            old = False
+            if path in ("/__case_test_mark/old_waiting", "/__case_test_mark/draft_waiting") and environ.get("REQUEST_METHOD") == "POST":
+                prefix = path.rsplit("/",1)[1].split("_")[0]
+                if states[prefix + "_waiting"].is_set() and not states[prefix + "_release"].is_set() and not states[prefix + "_timed_out"].is_set():
+                    states[prefix + "_waiting_edited"].set()
+                    start_response("200 OK", [("Content-Type","text/plain")])
+                    return [b"edit observed"]
+                start_response("409 Conflict", [("Content-Type","text/plain")])
+                return [b"request no longer held"]
+            old = hold_draft = new = False
             if path == "/hq/case-assistant" and environ.get("REQUEST_METHOD") == "POST":
                 raw = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
                 environ["wsgi.input"] = io.BytesIO(raw)
                 data = parse_qs(raw.decode(), keep_blank_values=True)
                 old = data.get("action") == ["reconcile"] and data.get("claimed_total") == ["100"]
                 hold_draft = data.get("action") == ["draft"] and data.get("item_amounts") == ["Invoice HOLD p1 line 1 | 25"]
+                new = data.get("action") == ["reconcile"] and data.get("claimed_total") == ["120"] and states["old_waiting"].is_set() and not states["old_release"].is_set()
                 if old or hold_draft:
                     prefix = "old" if old else "draft"
                     states[prefix + "_waiting"].set()
-                    states[prefix + "_release"].wait(15)
+                    if not states[prefix + "_release"].wait(30):
+                        states[prefix + "_timed_out"].set()
+                        start_response("504 Gateway Timeout", [("Content-Type","text/plain")])
+                        return [b"test gate timed out, not an accepted response"]
             response = app(environ, start_response)
+            if new and not states["old_release"].is_set() and not states["old_timed_out"].is_set():
+                states["new_finished_while_old_held"].set()
             if old:
                 states["old_finished"].set()
+            if hold_draft:
+                states["draft_finished"].set()
             return response
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp, patch.dict(
             os.environ, HQ_DATA_DIR=tmp, HQ_SESSION_SECRET="synthetic-case-browser",
