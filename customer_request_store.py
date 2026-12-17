@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 SERVICES = {"Residential Window Tinting","Window Tinting","Vehicle Wrapping","Bodywork & Paint","Wheel Refurbishment","Valeting & Detailing","Other / Bespoke Work","Interior & Leather Restoration"}
 KINDS = {"booking","quote"}
@@ -70,7 +71,6 @@ def create_request(payload,fingerprint):
     if kind=="booking":
         try:
             day=datetime.strptime(date,"%Y-%m-%d").date()
-            if day<datetime.now(timezone.utc).date() or day>datetime.now(timezone.utc).date()+timedelta(days=365): raise ValueError()
         except ValueError: raise ValueError("Choose a valid future date")
         if time not in {"09:00","10:00","11:00","12:00","13:00","14:00","15:00"}: raise ValueError("Choose a preferred time")
     if not payload.get("privacy_acknowledged"): raise ValueError("Please acknowledge the privacy notice")
@@ -99,6 +99,12 @@ def create_request(payload,fingerprint):
                 if previous["payload_digest"] != digest:
                     raise ValueError("These details have changed. Start a new request.")
                 return previous["request_id"]
+        # An exact retry acknowledges a saved record even if the requested date
+        # has since passed. Apply the date window only to genuinely new requests.
+        if kind=="booking":
+            today=datetime.now(ZoneInfo("Europe/London")).date()
+            if day<today or day>today+timedelta(days=365):
+                raise ValueError("Choose a valid future date")
         count=db.execute("SELECT COUNT(*) FROM customer_requests WHERE remote_fingerprint=? AND created_at>?",(fingerprint,(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat())).fetchone()[0]
         if count>=3: raise ValueError("Too many requests. Please contact us directly.")
         db.execute("""INSERT INTO customer_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
