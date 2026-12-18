@@ -51,7 +51,7 @@ function persistentClock({seconds=0,recorded=0,running='yes',allowance=100,pause
   let now=1000000,foreground,fetches=0;
   const ticks={},button={disabled:false};
   const nodes={serverTimer:{dataset:{seconds:String(seconds),recorded:String(recorded),running,allowance:String(allowance),paused,break:String(breakSeconds),statusUrl:live?'/hq/test/status':'',workRevision:'2',timerRevision:'0',sessionId:'synthetic'},querySelectorAll:()=>[button]},serverClock:{},serverAllowanceNotice:{},serverSyncNotice:{},serverReload:{hidden:true},serverTotalClock:{},serverBreakClock:{},serverPercent:{},serverAllowanceRing:{dataset:{},properties:{},style:{setProperty(key,value){nodes.serverAllowanceRing.properties[key]=value}},setAttribute(){},removeAttribute(){}}};
-  vm.runInNewContext(source,{document:{getElementById:id=>nodes[id],hidden:false,addEventListener:(_,fn)=>{foreground=fn}},performance:{now:()=>now},window:{addEventListener(){}},setInterval:(fn,delay)=>{ticks[delay]=fn},fetch:async()=>{fetches++;if(reply instanceof Error)throw reply;return {ok:true,json:async()=>reply}}});
+  vm.runInNewContext(source,{document:{getElementById:id=>nodes[id],hidden:false,addEventListener:(name,fn)=>{if(name==="visibilitychange")foreground=fn}},performance:{now:()=>now},window:{addEventListener(){}},setInterval:(fn,delay)=>{ticks[delay]=fn},fetch:async()=>{fetches++;if(reply instanceof Error)throw reply;return {ok:true,json:async()=>reply}}});
   return {nodes,button,wake(seconds){now+=seconds*1000;foreground()},tick(){ticks[1000]()},poll(){ticks[15000]()},setReply(value){reply=value},fetchCount:()=>fetches};
 }
 test('persistent timer catches up after device sleep without counting paused breaks',()=>{
