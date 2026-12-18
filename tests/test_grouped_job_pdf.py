@@ -103,6 +103,98 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertTrue(self.client.get(download).headers['Content-Disposition'].startswith('attachment;'))
         self.assertEqual(read_work_record(self.job)['revision'], before)
 
+    @staticmethod
+    def damage_photo():
+        from PIL import Image
+        from io import BytesIO
+        from PIL.Image import Exif
+        buf = BytesIO()
+        exif = Exif()
+        exif[270] = 'PRIVATE_CAMERA_METADATA'
+        exif[274] = 6
+        Image.new('RGB', (96, 48), '#8f1e33').save(buf, 'JPEG', exif=exif)
+        buf.seek(0)
+        return buf, 'private-file-name.jpg'
+
+    def photo_preview(self, ids=None, csrf='test', files=None):
+        base = self.preview(ids or [self.job], materials=True)
+        return self.client.post('/hq/jobs/breakdown?photo_evidence=1', data={
+            'csrf': csrf, 'action': 'evidence', 'preview': self.token(base),
+            'photos': files if files is not None else [self.damage_photo()],
+            'evidence_note': 'Scuff on rear door <inspect>',
+        }, content_type='multipart/form-data')
+
+    def test_photo_evidence_private_review_and_matching_pdf(self):
+        import re
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+        from pypdf import PdfReader
+        from hq_core_records import read_work_record
+        initial = read_work_record(self.job)
+        plain = self.preview([self.job], materials=True)
+        self.assertNotIn(b'Additional damage noticed', plain.data)
+        review = self.photo_preview()
+        self.assertEqual(review.status_code, 200)
+        self.assertIn('Photos only. Not part of the agreed work or price.', review.text)
+        self.assertIn('Scuff on rear door &lt;inspect&gt;', review.text)
+        self.assertNotIn(b'private-file-name', review.data)
+        encoded = re.search(rb'src="data:image/jpeg;base64,([^"]+)"', review.data)[1]
+        with Image.open(BytesIO(b64decode(encoded))) as sanitized:
+            self.assertEqual(sanitized.size, (48, 96))
+            self.assertEqual(len(sanitized.getexif()), 0)
+        link = re.search(rb'href="([^"]+/preview/[^"?]+)"', review.data)[1].decode()
+        viewed = self.client.get(link)
+        self.assertEqual(viewed.status_code, 200)
+        self.assertIn('no-store', viewed.headers['Cache-Control'])
+        self.assertEqual(viewed.data, self.client.get(link+'?download=1').data)
+        download_form = self.client.post('/hq/jobs/breakdown', data={
+            'csrf':'test', 'action':'pdf', 'preview':self.token(review),
+        })
+        self.assertEqual(viewed.data, download_form.data)
+        doc = PdfReader(BytesIO(viewed.data))
+        contents = ' '.join(page.extract_text() for page in doc.pages)
+        self.assertIn('Additional damage noticed', contents)
+        self.assertIn('Scuff on rear door <inspect>', contents)
+        self.assertIn('Recorded job price', contents)
+        self.assertIn('550.00', contents)
+        self.assertNotIn('PRIVATE SECRET', contents)
+        self.assertTrue(any(img.image.size == (48,96) for page in doc.pages for img in page.images))
+        self.assertEqual(read_work_record(self.job)['price_pence'], initial['price_pence'])
+        self.assertEqual(read_work_record(self.job)['revision'], initial['revision'])
+        self.assertNotIn(b'Additional damage noticed', self.preview([self.job]).data)
+        guest = app.test_client()
+        self.assertEqual(guest.get(link).status_code, 302)
+        with guest.session_transaction() as signed, auth_db() as db:
+            signed.update(hq_sid=issue_session(db,'owner'), google_sub='owner', csrf='test')
+        self.assertEqual(guest.get(link).status_code, 403)
+        with connect() as db:
+            db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (self.job,))
+        self.assertEqual(self.client.get(link).status_code, 409)
+
+    def test_photo_evidence_validates_scope_content_and_expiry(self):
+        import re
+        from io import BytesIO
+        self.assertEqual(self.photo_preview(csrf='wrong').status_code, 403)
+        self.assertEqual(self.photo_preview([self.job,self.second]).status_code, 400)
+        invalid = self.photo_preview(files=[(BytesIO(b'not an image'), 'invalid.jpg')])
+        self.assertIn(b'Use JPG, PNG or WebP photos', invalid.data)
+        self.assertNotIn(b'src="data:image', invalid.data)
+        many = self.photo_preview(files=[self.damage_photo() for _ in range(4)])
+        self.assertIn(b'Choose between one and three photos', many.data)
+        valid = self.photo_preview()
+        link = re.search(rb'href="([^"]+/preview/[^"?]+)"', valid.data)[1].decode()
+        removed = self.client.post('/hq/jobs/breakdown', data={
+            'csrf':'test','action':'remove_evidence','preview':self.token(valid),
+        }, follow_redirects=True)
+        self.assertNotIn(b'Additional damage noticed', removed.data)
+        self.assertEqual(self.client.get(link).status_code, 410)
+        valid = self.photo_preview()
+        link = re.search(rb'href="([^"]+/preview/[^"?]+)"', valid.data)[1].decode()
+        with connect() as db:
+            db.execute("UPDATE hq_job_pdf_evidence_previews SET expires=0")
+        self.assertEqual(self.client.get(link).status_code, 410)
+
     def test_single_labour_preview_supports_draft_and_saved_hours_without_customer_rate(self):
         path = '/hq/work/' + self.second + '/labour-breakdown'
         with connect() as db:

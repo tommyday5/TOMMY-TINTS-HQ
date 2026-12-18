@@ -6,12 +6,13 @@ import re
 import secrets
 import sqlite3
 from datetime import datetime
+from io import BytesIO
 from zoneinfo import ZoneInfo
 from flask import abort, current_app, redirect, render_template, request, send_file, session, url_for
 from cryptography.fernet import Fernet, InvalidToken
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from reportlab.lib.units import mm
-from reportlab.platypus import KeepTogether, Spacer
+from reportlab.platypus import Image as PDFImage, KeepTogether, Spacer
 from hq_pdf_brand import amounts, build_pdf, metadata, p
 from customer_request_store import connect
 from hq_auth import required
@@ -23,6 +24,7 @@ from hq_work_materials import _tables as material_tables
 from hq_work_expenses import _tables as expense_tables
 from hq_work_cost_overview import cost_overview_in_snapshot
 from hq_work_progress import WORK_STAGES
+from hq_job_pdf_evidence import MAX_EVIDENCE_REQUEST, prepare_photos, read_preview, remove_preview, save_preview
 
 ID = re.compile(r'[0-9a-f]{32}\Z')
 PICKER_PAGE_SIZE = 20
@@ -106,7 +108,7 @@ def _quantity(quantity_milli):
     return (f"{whole}.{fraction:03d}".rstrip("0") if fraction else str(whole))
 
 
-def pdf_bytes(rows, materials, date):
+def pdf_bytes(rows, materials, date, evidence=None):
     overview = [("Customer", rows[0]["customer"]), ("Prepared", date)]
     if len(rows) > 1:
         total = sum(row["price"] for row in rows) if all(row["price"] is not None for row in rows) else None
@@ -151,19 +153,30 @@ def pdf_bytes(rows, materials, date):
                           for line in row["material_usage"]] or [p("No active material usage recorded.", "muted")])
         story.append(Spacer(1, 6 * mm))
 
+    if evidence:
+        caption, photos = evidence
+        story.extend([p("Additional damage noticed", "heading"),
+                      p("Photos only. Not part of the agreed work or price.", "muted"),
+                      Spacer(1, 3 * mm)])
+        if caption:
+            story.extend([p(caption), Spacer(1, 3 * mm)])
+        for data, width, height in photos:
+            scale = min(158 * mm / width, 105 * mm / height)
+            story.append(PDFImage(BytesIO(data), width=width * scale, height=height * scale, hAlign="LEFT"))
+            story.append(Spacer(1, 4 * mm))
     story.append(p("Time covers saved active work. Breaks, reversed entries and unsaved sessions are excluded. "
                    "Labour values and any material figures explain the work and do not change its recorded price. "
                    "This breakdown is not a quotation, invoice, receipt or record of customer agreement.", "muted"))
     return build_pdf("Work breakdown", story)
 
 
-def _preview_cipher():
+def _preview_cipher(purpose=b"hq-opaque-work-breakdown-v1\0"):
     # URLs can appear in server logs. Encrypt the signed receipt to keep its
     # underlying customer/job identities and disclosure choice out of the URL.
     secret = current_app.secret_key
     if isinstance(secret, str):
         secret = secret.encode()
-    key = hashlib.sha256(b"hq-opaque-work-breakdown-v1\0" + secret).digest()
+    key = hashlib.sha256(purpose + secret).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 
 
@@ -183,7 +196,16 @@ def _reviewed_pdf(payload, customer_id, *, attachment):
         abort(409, "This selection changed. Reopen grouped jobs and preview it again.")
     if stamp(rows) != payload['stamp']:
         abort(409, 'Jobs changed since preview. Preview again before downloading.')
-    response = send_file(pdf_bytes(rows, payload["materials"], payload["date"]),
+    evidence = None
+    if payload.get("evidence"):
+        try:
+            evidence = read_preview(_preview_cipher(b"hq-job-pdf-evidence-v1\0"),
+                                    payload["evidence"], actor, rows[0]["id"])
+        except LookupError as exc:
+            abort(410, str(exc))
+        except (OSError, sqlite3.Error):
+            abort(503)
+    response = send_file(pdf_bytes(rows, payload["materials"], payload["date"], evidence),
                          mimetype="application/pdf", as_attachment=attachment,
                          download_name="Tommy-Tints-Work-Breakdown.pdf")
     response.headers.update({"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
@@ -248,6 +270,7 @@ def grouped_job_breakdown():
     rows = token = error = None
     materials = False
     usage = False
+    evidence = None
     if request.method == 'GET' and 'job_id' in request.args:
         initial_job = request.args.get('job_id', '')
         if not ID.fullmatch(initial_job):
@@ -274,12 +297,20 @@ def grouped_job_breakdown():
             except ValueError as exc:
                 error = str(exc)
     if request.method == 'POST':
-        if request.content_length is None or request.content_length > 16384:
+        multipart = request.mimetype == 'multipart/form-data'
+        photo_upload = multipart and request.args.get('photo_evidence') == '1'
+        request.max_content_length = MAX_EVIDENCE_REQUEST if photo_upload else 16384
+        if multipart:
+            request.max_form_parts = 14
+            request.max_form_memory_size = 128 * 1024
+        if request.content_length is None or request.content_length > request.max_content_length:
             abort(413)
         if not secrets.compare_digest(request.form.get('csrf', ''), session.get('csrf', 'not-set')):
             abort(403)
         action = request.form.get('action', 'preview')
-        if action not in ('pdf', 'preview', 'preview_file', 'search', 'next', 'previous', 'clear'):
+        if photo_upload != (action == 'evidence'):
+            abort(400)
+        if action not in ('pdf', 'preview', 'preview_file', 'search', 'next', 'previous', 'clear', 'evidence', 'remove_evidence'):
             abort(400)
         query = request.form.get('q', query)
         offset_value = request.form.get('offset', offset_value)
@@ -290,6 +321,29 @@ def grouped_job_breakdown():
             if action == 'pdf':
                 payload = signer().loads(request.form.get('preview', ''), max_age=900)
                 return _reviewed_pdf(payload, customer_id, attachment=True)
+            if action in ('evidence', 'remove_evidence'):
+                payload = signer().loads(request.form.get('preview', ''), max_age=900)
+                actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
+                if payload['actor'] != actor or payload['customer_id'] != customer_id:
+                    abort(403)
+                if len(payload['ids']) != 1 or bool(payload.get('evidence')) != (action == 'remove_evidence'):
+                    abort(400)
+                selected, materials, usage = payload['ids'], payload['materials'], payload.get('usage', False)
+                if action == 'remove_evidence':
+                    remove_preview(payload['evidence'], actor, selected[0])
+                    return redirect(url_for('.grouped_job_breakdown', job_id=selected[0],
+                                            customer_id=customer_id, review=1,
+                                            include_materials=int(materials), include_usage=int(usage),
+                                            origin=request.args.get('origin'), _anchor='preview'), 303)
+                snapshot = grouped_snapshot(selected, materials, customer_id, disclose_usage=usage)
+                if stamp(snapshot) != payload['stamp']:
+                    abort(409, "Job changed. Reopen the job preview before adding photos.")
+                rows = snapshot
+                token = _review_token(rows, selected, materials, usage, customer_id)
+                evidence = prepare_photos(request.files.getlist('photos'), request.form.get('evidence_note', ''))
+                cipher = _preview_cipher(b"hq-job-pdf-evidence-v1\0")
+                identifier = save_preview(cipher, actor, selected[0], *evidence)
+                token = signer().dumps(dict(signer().loads(token), evidence=identifier))
             if action == 'clear':
                 selected = []
             if any(not ID.fullmatch(i) for i in selected) or len(set(selected)) != len(selected):
@@ -309,7 +363,10 @@ def grouped_job_breakdown():
                     abort(400)
                 direction = 1 if action == 'next' else -1
                 offset_value = str(max(0, int(offset_value) + direction * PICKER_PAGE_SIZE))
+        except (OSError, sqlite3.Error):
+            abort(503)
         except (ValueError, KeyError, BadSignature) as exc:
+            evidence = None
             error = ('Preview expired or invalid. Select and preview jobs again.'
                      if isinstance(exc, BadSignature) else str(exc))
     if not re.fullmatch(r'[0-9]{1,6}', offset_value):
@@ -347,6 +404,8 @@ def grouped_job_breakdown():
     response = current_app.make_response(render_template(
         'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials, usage=usage,
         error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
+        evidence=(evidence[0], [base64.b64encode(data).decode('ascii') for data, _, _ in evidence[1]])
+        if evidence else None,
         preview_file_url=_file_url(token) if token else None,
         customer_name=customer_name, selected=selected,
         origin=origin, origin_job=origin_job, origin_url=origin_url, origin_label=origin_label,
