@@ -283,6 +283,7 @@ def grouped_job_breakdown():
     offset_value = request.args.get('offset', '0')
     selected = []
     rows = token = error = None
+    photo_upload_failed = False
     materials = False
     usage = False
     evidence = None
@@ -381,6 +382,7 @@ def grouped_job_breakdown():
         except (OSError, sqlite3.Error):
             abort(503)
         except (ValueError, KeyError, BadSignature) as exc:
+            photo_upload_failed = action == 'evidence'
             evidence = None
             error = ('Preview expired or invalid. Select and preview jobs again.'
                      if isinstance(exc, BadSignature) else str(exc))
@@ -421,7 +423,8 @@ def grouped_job_breakdown():
         error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
         evidence=(evidence[0], [base64.b64encode(data).decode('ascii') for data, _, _ in evidence[1]])
         if evidence else None,
-        preview_file_url=_file_url(token) if token else None,
+        preview_file_url=_file_url(token) if token and not photo_upload_failed else None,
+        photo_upload_failed=photo_upload_failed,
         customer_name=customer_name, selected=selected,
         origin=origin, origin_job=origin_job, origin_url=origin_url, origin_label=origin_label,
         off_page=[i for i in selected if i not in visible]))
