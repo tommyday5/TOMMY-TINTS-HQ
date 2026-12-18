@@ -180,3 +180,34 @@ class MaterialUsageCalculatorTests(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute('SELECT price_pence FROM hq_work_records WHERE id=?',
                                         (self.job,)).fetchone()[0], 55000)
+
+    def test_create_reusable_pack_from_timer_then_calculate_actual_quantity(self):
+        import re
+        from hq_material_usage_calculator import products
+        path = '/hq/work/' + self.job + '/materials/calculate?timer=1'
+        pack_id = uuid.uuid4().hex
+        fields = dict(csrf='test', action='product', operation=pack_id,
+                      name='Synthetic thinner', method='quantity', unit='ml', pack='5000', price='24.00')
+        self.assertIn(b'Add new product', self.client.get(path).data)
+        self.assertEqual(self.client.post(path, data=dict(fields, csrf='wrong')).status_code, 403)
+        before = material_ledger_snapshot(self.job)
+        for _ in range(2):
+            response = self.client.post(path, data=fields)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'Product saved for future jobs', response.data)
+            self.assertRegex(response.data, rb'value="' + pack_id.encode() + rb'" selected')
+        self.assertEqual([p['id'] for p in products()], [pack_id])
+        self.assertEqual(material_ledger_snapshot(self.job), before)
+        self.assertIn(b'Synthetic thinner', self.client.get(path).data)
+        self.assertEqual(self.client.post(path, data=dict(fields, product_id=pack_id)).status_code, 403)
+        duplicate = self.client.post(path, data=dict(fields, operation=uuid.uuid4().hex))
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn(b'That product name already exists', duplicate.data)
+        preview_result = self.client.post(path, data=dict(csrf='test', action='preview',
+                                           entry_method='product', product=pack_id, used='250'))
+        self.assertEqual(preview_result.status_code, 200)
+        self.assertIn('£1.20'.encode(), preview_result.data)
+        token = re.search(rb'name="preview" value="([^"]+)"', preview_result.data)[1].decode()
+        self.client.post(path, data=dict(csrf='test', action='save', confirm='yes', preview=token))
+        self.assertEqual(material_ledger_snapshot(self.job)['actual_material_cost_pence'], 120)
+        self.assertEqual(grouped_snapshot([self.job], True)[0]['actual_materials'], 120)

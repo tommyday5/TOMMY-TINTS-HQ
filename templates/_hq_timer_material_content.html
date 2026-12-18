@@ -1,5 +1,6 @@
 <div data-timer-material-fragment data-saved="{{ 'yes' if received else 'no' }}">
 {% if error %}<p class="error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+{% if new_product %}<p class="success" role="status" tabindex="-1">Product saved for future jobs. Enter the amount used below to cost it for this job.</p>{% endif %}
 {% if received %}<p class="success" role="status" tabindex="-1">Material saved to this job. The timer and customer price were not changed.</p>{% endif %}
 {% if work.actual_material_cost_pence is not none %}
 <p><strong>Saved materials total: £{{ '%.2f'|format(work.actual_material_cost_pence/100) }}</strong></p>
@@ -7,5 +8,13 @@
 <p>{{ work.unknown_cost_count }} saved material entries need a cost.{% if work.known_cost_subtotal_pence is not none %} Known costs: £{{ '%.2f'|format(work.known_cost_subtotal_pence/100) }}.{% endif %}</p>
 {% endif %}
 {% if not work.can_edit_materials %}<p>Use Material history and corrections to review this job's materials.</p>{% endif %}
+{% if work.can_edit_materials %}
+{% from '_hq_material_product_form.html' import product_form with context %}
+<details class="panel"{% if product_values or not products %} open{% endif %}>
+<summary>Add new product</summary>
+<p class="muted">Save the full pack price and size once. For a 5 litre pack, enter 5000 ml. Saving a product does not add any usage to this job.</p>
+{{ product_form() }}
+</details>
+{% endif %}
 {% include '_hq_material_usage_forms.html' %}
 </div>

@@ -196,6 +196,8 @@ def material_usage_calculator(work_id):
     inline_timer = request.args.get('timer') == '1'
     received = False
     values = {}
+    product_values = {}
+    new_product = None
     try:work=material_ledger_snapshot(work_id)
     except (ValueError,LookupError):abort(404)
     if request.method=='POST':
@@ -203,9 +205,17 @@ def material_usage_calculator(work_id):
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
         try:
             action=request.form.get('action')
-            if action=='product' and not inline_timer:
-                save_product(request.form,session.get('google_sub'))
-                return redirect(request.path+'?product_saved=1',303)
+            if action=='product':
+                if inline_timer:
+                    if not work['can_edit_materials'] or request.form.get('product_id') or request.form.get('product_revision','0') != '0':
+                        abort(403)
+                    product_values = request.form
+                saved_id = save_product(request.form,session.get('google_sub'))
+                if not inline_timer:
+                    return redirect(request.path+'?product_saved=1',303)
+                new_product = saved_id
+                values = {'product': saved_id}
+                product_values = {}
             elif action=='preview':
                 values = request.form
                 calculation=preview(work_id,request.form,session.get('google_sub'));token=serializer().dumps(calculation)
@@ -220,7 +230,12 @@ def material_usage_calculator(work_id):
                 work = material_ledger_snapshot(work_id)
             else:raise ValueError('Choose a valid action.')
         except StaleWorkRecordError as exc:error=str(exc);status=409
-        except (ValueError,KeyError,BadSignature):error='Check the entered amounts and product details, or refresh an expired preview.';status=400
+        except (ValueError,KeyError,BadSignature) as exc:
+            status=400
+            if inline_timer and action=='product':
+                error = str(exc) if isinstance(exc,ValueError) and str(exc).startswith('That product name already exists.') else 'Check the product name, pack size, unit and purchase price.'
+            else:
+                error='Check the entered amounts and product details, or refresh an expired preview.'
         except sqlite3.Error:abort(503)
     saved_products=products()
     template = '_hq_timer_material_content.html' if inline_timer else 'hq_material_usage_calculator.html'
@@ -229,6 +244,7 @@ def material_usage_calculator(work_id):
         product_operations={} if inline_timer else {p["id"]: uuid.uuid4().hex for p in saved_products},
         calculation=calculation, token=token, error=error, csrf=session['csrf'], operation=uuid.uuid4().hex,
         inline_timer=inline_timer, values=values, received=received,
+        product_values=product_values, new_product=new_product,
         calculator_action=url_for('.material_usage_calculator', work_id=work_id, **({'timer':'1'} if inline_timer else {})),
     ), status))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
