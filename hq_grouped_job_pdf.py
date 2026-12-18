@@ -12,7 +12,7 @@ from flask import abort, current_app, redirect, render_template, request, send_f
 from cryptography.fernet import Fernet, InvalidToken
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from reportlab.lib.units import mm
-from reportlab.platypus import Image as PDFImage, KeepTogether, Spacer
+from reportlab.platypus import Image as PDFImage, KeepTogether, PageBreak, Spacer, Table, TableStyle
 from hq_pdf_brand import amounts, build_pdf, metadata, p
 from customer_request_store import connect
 from hq_auth import required
@@ -153,20 +153,35 @@ def pdf_bytes(rows, materials, date, evidence=None):
                           for line in row["material_usage"]] or [p("No active material usage recorded.", "muted")])
         story.append(Spacer(1, 6 * mm))
 
-    if evidence:
-        caption, photos = evidence
-        story.extend([p("Additional damage noticed", "heading"),
-                      p("Photos only. Not part of the agreed work or price.", "muted"),
-                      Spacer(1, 3 * mm)])
-        if caption:
-            story.extend([p(caption), Spacer(1, 3 * mm)])
-        for data, width, height in photos:
-            scale = min(158 * mm / width, 105 * mm / height)
-            story.append(PDFImage(BytesIO(data), width=width * scale, height=height * scale, hAlign="LEFT"))
-            story.append(Spacer(1, 4 * mm))
     story.append(p("Time covers saved active work. Breaks, reversed entries and unsaved sessions are excluded. "
                    "Labour values and any material figures explain the work and do not change its recorded price. "
                    "This breakdown is not a quotation, invoice, receipt or record of customer agreement.", "muted"))
+    if evidence:
+        caption, photos = evidence
+        # One clearly labelled evidence page keeps the job totals untouched and
+        # the heading, note and all three photos together when printed.
+        story.extend([PageBreak(), p(f"Job  {rows[0]['reference']}", "label"),
+                      p("Additional damage noticed", "heading"),
+                      p("Photos only. Not part of the agreed work or price.", "muted"),
+                      Spacer(1, 3 * mm)])
+        if caption:
+            story.extend([p(caption), Spacer(1, 4 * mm)])
+        limit_w, limit_h = (162, 165) if len(photos) == 1 else (81, 87)
+        pictures = []
+        for data, width, height in photos:
+            scale = min(limit_w * mm / width, limit_h * mm / height)
+            pictures.append(PDFImage(BytesIO(data), width=width * scale, height=height * scale, hAlign="LEFT"))
+        if len(pictures) == 1:
+            story.append(pictures[0])
+        else:
+            if len(pictures) == 3:
+                pictures.append("")
+            grid = Table([pictures[:2]] + ([pictures[2:]] if len(pictures) == 4 else []),
+                         colWidths=[88 * mm, 88 * mm], hAlign="LEFT")
+            grid.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                      ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                      ("BOTTOMPADDING", (0, 0), (-1, -1), 5 * mm)]))
+            story.append(grid)
     return build_pdf("Work breakdown", story)
 
 

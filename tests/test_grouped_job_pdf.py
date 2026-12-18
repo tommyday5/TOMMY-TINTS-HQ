@@ -172,6 +172,19 @@ class GroupedJobPDFTests(unittest.TestCase):
             db.execute("UPDATE hq_work_records SET revision=revision+1 WHERE id=?", (self.job,))
         self.assertEqual(self.client.get(link).status_code, 409)
 
+    def test_three_photos_stay_together_on_one_labelled_evidence_page(self):
+        import re
+        from io import BytesIO
+        from pypdf import PdfReader
+        review = self.photo_preview(files=[self.damage_photo() for _ in range(3)])
+        link = re.search(rb'href="([^"]+/preview/[^"?]+)"', review.data)[1].decode()
+        doc = PdfReader(BytesIO(self.client.get(link).data))
+        self.assertEqual(len(doc.pages), 2)
+        self.assertNotIn('Additional damage noticed', doc.pages[0].extract_text())
+        self.assertIn('Additional damage noticed', doc.pages[1].extract_text())
+        # Three draws of the same source are re-used as one embedded XObject.
+        self.assertEqual(doc.pages[1].get_contents().get_data().count(b' Do'), 4)
+
     def test_photo_evidence_validates_scope_content_and_expiry(self):
         import re
         from io import BytesIO
