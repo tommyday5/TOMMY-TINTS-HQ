@@ -35,6 +35,7 @@ class HQVersionTests(unittest.TestCase):
             self.assertIn(f'data-build="{self.version}"', html)
             self.assertIn('data-automatic="true"', html)
             self.assertNotIn('id="hq-latest-version"', html)
+            self.assertNotIn('id="hq-home-refresh-button"', html)
         with self.client.session_transaction() as session:
             with auth_db() as db:
                 session["hq_sid"] = issue_session(db, "test-owner")
@@ -42,6 +43,8 @@ class HQVersionTests(unittest.TestCase):
         html = self.client.get("/").get_data(as_text=True)
         self.assertIn('data-automatic="false"', html)
         self.assertIn('id="hq-latest-version"', html)
+        self.assertIn('id="hq-home-refresh-button"', html)
+        self.assertIn(f'/static/hq-home-pull-refresh.js?v={self.version}', html)
         self.assertIn(f'<code style="overflow-wrap:anywhere">{self.version}</code>', html)
         self.assertIn(f'/static/hq-updates.js?v={UPDATE_SCRIPT_VERSION}', html)
 
