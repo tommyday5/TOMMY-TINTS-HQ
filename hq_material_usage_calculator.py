@@ -193,6 +193,9 @@ def serializer():return URLSafeTimedSerializer(current_app.secret_key,salt='hq-m
 @required
 def material_usage_calculator(work_id):
     error=None;calculation=None;token=None;status=200
+    inline_timer = request.args.get('timer') == '1'
+    received = False
+    values = {}
     try:work=material_ledger_snapshot(work_id)
     except (ValueError,LookupError):abort(404)
     if request.method=='POST':
@@ -200,23 +203,34 @@ def material_usage_calculator(work_id):
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
         try:
             action=request.form.get('action')
-            if action=='product':
+            if action=='product' and not inline_timer:
                 save_product(request.form,session.get('google_sub'))
                 return redirect(request.path+'?product_saved=1',303)
             elif action=='preview':
+                values = request.form
                 calculation=preview(work_id,request.form,session.get('google_sub'));token=serializer().dumps(calculation)
             elif action=='save':
                 if request.form.get('confirm')!='yes':raise ValueError('Confirm this consumption is measured and not already recorded.')
                 data=serializer().loads(request.form.get('preview',''),max_age=900)
                 if data['work_id']!=work_id:abort(403)
                 post_preview(data,session.get('google_sub'))
-                return redirect(url_for('.edit_work_materials',work_id=work_id,saved='1'),303)
+                if not inline_timer:
+                    return redirect(url_for('.edit_work_materials',work_id=work_id,saved='1'),303)
+                received = True
+                work = material_ledger_snapshot(work_id)
             else:raise ValueError('Choose a valid action.')
         except StaleWorkRecordError as exc:error=str(exc);status=409
         except (ValueError,KeyError,BadSignature):error='Check the entered amounts and product details, or refresh an expired preview.';status=400
         except sqlite3.Error:abort(503)
     saved_products=products()
-    response=current_app.make_response((render_template('hq_material_usage_calculator.html',work=work,products=saved_products,product_operations={p["id"]:uuid.uuid4().hex for p in saved_products},calculation=calculation,token=token,error=error,csrf=session['csrf'],operation=uuid.uuid4().hex),status))
+    template = '_hq_timer_material_content.html' if inline_timer else 'hq_material_usage_calculator.html'
+    response = current_app.make_response((render_template(
+        template, work=work, products=saved_products,
+        product_operations={} if inline_timer else {p["id"]: uuid.uuid4().hex for p in saved_products},
+        calculation=calculation, token=token, error=error, csrf=session['csrf'], operation=uuid.uuid4().hex,
+        inline_timer=inline_timer, values=values, received=received,
+        calculator_action=url_for('.material_usage_calculator', work_id=work_id, **({'timer':'1'} if inline_timer else {})),
+    ), status))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response
 

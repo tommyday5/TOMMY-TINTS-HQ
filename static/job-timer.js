@@ -71,7 +71,7 @@ async function refresh(){
     if(data.work_revision!==Number(root.dataset.workRevision)){
       // Non-time edits must not freeze a verified unchanged running/paused clock.
       // Keep stale work-ledger forms disabled; timer commands have their own revision.
-      if(root.dataset.hasSession!=='yes'||!['running','paused'].includes(data.state)||data.work_state!==root.dataset.workState){markStale();return}
+      if(!['running','paused','standby'].includes(data.state)||data.work_state!==root.dataset.workState){markStale();return}
       detailsChanged=true;root.dataset.workRevision=String(data.work_revision);
       for(const input of root.querySelectorAll('form input[name="revision"]')){
         for(const button of input.closest('form').querySelectorAll('button'))button.disabled=true;
@@ -87,6 +87,7 @@ async function refresh(){
 render();refresh();setInterval(render,1000);setInterval(refresh,15000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();refresh()}});
 window.addEventListener('pageshow',event=>{if(event.persisted)refresh()});
+document.addEventListener('hq-material-saved',refresh);
 })();
 
 

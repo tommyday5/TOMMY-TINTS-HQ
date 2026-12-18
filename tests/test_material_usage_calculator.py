@@ -138,3 +138,45 @@ class MaterialUsageCalculatorTests(unittest.TestCase):
         self.assertEqual(good.status_code,303)
         self.assertEqual(self.client.post(path,data={'csrf':'test','action':'save','preview':token,'confirm':'yes'}).status_code,303)
         self.assertEqual(material_ledger_snapshot(self.job)['entry_count'],1)
+
+    def test_timer_inline_preview_save_and_retry_keep_clock_and_price(self):
+        import re
+        timer_path = '/hq/work/' + self.job + '/time'
+        path = '/hq/work/' + self.job + '/materials/calculate?timer=1'
+        with patch('hq_work_timer.now', return_value=100000):
+            transition(self.job, 'start', -1, uuid.uuid4().hex, '', allowance='390')
+        p = self.product()
+        with patch('hq_work_timer.now', return_value=100120):
+            before = snapshot(self.job)
+            timer_page = self.client.get(timer_path)
+            self.assertIn(b'href="#timerMaterials"', timer_page.data)
+            self.assertIn(b'id="timerMaterials"', timer_page.data)
+            self.assertIn(path.encode(), timer_page.data)
+            self.assertEqual(app.test_client().get(path).status_code, 302)
+            self.assertEqual(self.client.post(path, data={'action':'preview'}).status_code, 403)
+            panel = self.client.get(path)
+            self.assertIn(b'data-timer-material-fragment', panel.data)
+            self.assertNotIn(b'Reusable pack prices', panel.data)
+            self.assertIn('no-store', panel.headers['Cache-Control'])
+            bad = self.client.post(path, data=dict(csrf='test', action='preview', product=p, used='0'))
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn(b'role="alert"', bad.data)
+            preview_response = self.client.post(path, data=dict(csrf='test', action='preview', product=p, used='150'))
+            self.assertIn(b'2.00', preview_response.data)
+            self.assertEqual(material_ledger_snapshot(self.job)['entry_count'], 0)
+            token = re.search(rb'name="preview" value="([^"]+)"', preview_response.data)[1].decode()
+            data = dict(csrf='test', action='save', confirm='yes', preview=token)
+            for _ in range(2):
+                saved = self.client.post(path, data=data)
+                self.assertEqual(saved.status_code, 200)
+                self.assertIn(b'data-saved="yes"', saved.data)
+                self.assertIn('Saved materials total: £2.00'.encode(), saved.data)
+            self.assertEqual(before, snapshot(self.job))
+            self.assertEqual(live_status(self.job)['active_seconds'], 120)
+        material = material_ledger_snapshot(self.job)
+        self.assertEqual(material['entry_count'], 1)
+        self.assertEqual(material['actual_material_cost_pence'], 200)
+        self.assertEqual(grouped_snapshot([self.job], True)[0]['actual_materials'], 200)
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT price_pence FROM hq_work_records WHERE id=?',
+                                        (self.job,)).fetchone()[0], 55000)
