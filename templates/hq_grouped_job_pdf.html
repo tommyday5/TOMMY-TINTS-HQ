@@ -52,12 +52,15 @@ body,main{margin:0;padding:0}
     {% endif %}
   </div>
   {% endif %}
+  {% if photo_upload_failed %}
+  <p class="error no-print" role="alert">No photos were added. Choose a JPEG copy or screenshot and tap Add photos and preview again. The PDF actions stay hidden until the photos are reviewed.</p>
+  {% else %}
   <form method="post" id="pdfShareForm" class="no-print" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job) }}">
     <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="offset" value="{{ page.offset }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="pdf"><input type="hidden" name="preview" value="{{ token }}">
     <div id="pdf-actions" data-hq-pdf-actions data-status-id="sharePdfStatus">
       <a class="file-button" href="{{ preview_file_url }}" target="_blank" rel="noopener noreferrer" data-pdf-print>Print</a>
-      <a class="file-button" href="{{ preview_file_url }}?download=1" download data-pdf-download>Download branded PDF</a>
-      <a class="file-button" href="{{ preview_file_url }}" target="_blank" rel="noopener noreferrer" data-pdf-share id="sharePdf">Share PDF…</a>
+      <a class="file-button" href="{{ preview_file_url }}?download=1" download data-pdf-download>{% if evidence %}Download PDF with photos{% else %}Download branded PDF{% endif %}</a>
+      <a class="file-button" href="{{ preview_file_url }}" target="_blank" rel="noopener noreferrer" data-pdf-share id="sharePdf">{% if evidence %}Share PDF with photos…{% else %}Share PDF…{% endif %}</a>
       <a href="{{ preview_file_url }}" target="_blank" rel="noopener noreferrer" data-pdf-open>Open PDF</a>
     </div>
   </form>
@@ -103,6 +106,7 @@ body,main{margin:0;padding:0}
     </article>
     {% endif %}
   </div>
+  {% endif %}
 </section>
 {% endif %}
 <section id="choose-jobs" aria-label="Choose jobs">
