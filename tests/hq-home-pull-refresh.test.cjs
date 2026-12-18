@@ -67,3 +67,26 @@ test("Safari keeps the native gesture and a usable explicit button; offline is r
     h.state.offline=false;await h.button.handlers.click();
     assert.equal(h.state.reloads,1);assert.equal(h.state.pops,0);
 });
+
+test("read-only sheet search does not block either Home action", async () => {
+    for (const gesture of [false,true]) {
+        const h=setup();
+        h.classes.add("hidden");
+        const field={closest:()=>({}),matches:s=>s==='#sheetJobsBrowser #sheetJobsSearch[type="search"]'};
+        h.doc.input({target:field});
+        h.doc.change({target:field});
+        h.classes.delete("hidden");
+        if (gesture) {h.start();h.move();await h.end();}
+        else await h.button.handlers.click();
+        assert.equal(h.state.reloads,1);
+    }
+});
+test("returning Home does not clear an actual quote draft or exempt other searches", async () => {
+    for (const field of [{closest:()=>({})},{closest:()=>({}),matches:()=>false}]) {
+        const h=setup();
+        h.classes.add("hidden");h.doc.input({target:field});
+        h.classes.delete("hidden");h.win.popstate();
+        await h.button.handlers.click();
+        assert.equal(h.state.reads,0);
+    }
+});
