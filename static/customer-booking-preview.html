@@ -105,6 +105,13 @@ function syncRequestControls(){
  for(const id of ["customerName","customerEmail","customerPhone","customerNotes","customerPrivacy"]) $(id).disabled=locked;
 }
 const selections = new Set();
+let bookingDraftEdited=false;
+$("wizard").addEventListener("input",()=>{bookingDraftEdited=true;},true);
+// No storage changes: an unresolved response still needs the same-tab retry key.
+// Keep a confirmed reference visible. Restart preserves some fields, so an
+// edited page does not become safe to reload just by hiding the wizard.
+window.bookingsMayReloadForUpdate=()=>!bookingDraftEdited&&!requestInFlight&&!requestCompleted&&requestRetryKeys.size===0&&$("wizard").classList.contains("hidden");
+
 $("home").addEventListener("animationend",event=>{
  if(event.animationName==="company-chrome-sweep")$("home").classList.add("company-arrived");
 });
@@ -116,6 +123,7 @@ function tile(name, label, image, action) {
  if(name==="Residential Window Tinting"){const art=document.createElement("span");art.textContent="⌂  Residential window film";art.style.cssText="display:grid;place-items:center;min-height:140px;background:linear-gradient(135deg,#292c33,#101116);color:#f9d62a;font-weight:800";b.append(art,title);}else b.append(img, title); b.addEventListener("click", action); return b;
 }
 function choose(name) {
+ bookingDraftEdited=true;
  if (service !== name) selections.clear();
  service = name;
  for (const button of list.children) button.setAttribute("aria-pressed", String(button.dataset.service === name));
@@ -187,4 +195,9 @@ const payload={kind:requestKind,name:$("customerName").value,email:$("customerEm
   anchor.after(tools);
   render();
 })();
-</script></body></html>
+</script><aside id="booking-update" hidden data-build="__BOOKINGS_CURRENT_BUILD__" style="position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));right:12px;z-index:800;max-width:calc(100% - 24px);padding:12px;border:1px solid #777;border-radius:12px;background:#17171c;color:#fff">
+  <span role="status">Update available</span>
+  <button type="button" id="booking-update-now">Update now</button>
+</aside>
+<script defer src="/static/booking-updates.js"></script>
+</body></html>
