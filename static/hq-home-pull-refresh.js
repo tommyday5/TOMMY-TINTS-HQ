@@ -19,6 +19,10 @@
     }
     for (const event of ["input", "change", "submit"]) {
         document.addEventListener(event, e => {
+            // This specific control filters the already loaded, read-only sheet
+            // records. Everything else stays protected across same-shell panes.
+            if (event !== "submit" &&
+                e.target?.matches?.('#sheetJobsBrowser #sheetJobsSearch[type="search"]')) return;
             if (e.target?.closest?.("main")) dirty = true;
         }, true);
     }
