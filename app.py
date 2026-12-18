@@ -2254,6 +2254,28 @@ def customer_booking_preview():
     """Public, non-transactional booking design preview."""
     return redirect("/static/customer-booking-preview.html", code=302)
 
+def _bookings_release():
+    # Tie the update to the Bookings files, not the owner dashboard version.
+    from pathlib import Path
+    assets = Path(app.static_folder)
+    shell = (assets / "customer-booking-preview.html").read_bytes()
+    script_digest = hashlib.sha256((assets / "booking-updates.js").read_bytes()).digest()
+    digest = hashlib.sha256(build_version().encode() + script_digest + shell)
+    return shell, digest.hexdigest()[:40]
+
+
+@app.get("/api/public/bookings-version")
+def public_bookings_version():
+    _, version = _bookings_release()
+    return jsonify(version=version)
+
+
+@app.get("/static/customer-booking-preview.html")
+def bookings_versioned_shell():
+    shell, version = _bookings_release()
+    return make_response(shell.replace(b"__BOOKINGS_CURRENT_BUILD__", version.encode()))
+
+
 @app.get("/health")
 def health():
     return jsonify(status="ok",application="tommy-tints-hq",stage="authenticated-preview" if configured() else "authentication-setup-required",live_data=False,sheets_credentials_configured=sheets_configured())
