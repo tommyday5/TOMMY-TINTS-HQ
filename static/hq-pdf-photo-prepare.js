@@ -1,16 +1,28 @@
 'use strict';
 (() => {
   const form = document.querySelector('[data-pdf-photo-form]');
-  if (!form || typeof DataTransfer !== 'function' || typeof File !== 'function') return;
+  if (!form) return;
   const input = form.querySelector('input[type=file]');
   const button = form.querySelector('button[type=submit]');
   const status = form.querySelector('[data-pdf-photo-status]');
   if (!input || !button || !status) return;
+  const exports = document.querySelector('[data-pdf-photo-export]');
+  const clear = form.querySelector('[data-pdf-photo-clear]');
+  const syncExport = () => {
+    const selected = Boolean(input.files?.length);
+    if (exports) exports.hidden = selected;
+    if (clear) clear.hidden = !selected;
+  };
   const nativeLimit = 6 * 1024 * 1024;
   let pending = false, generation = 0;
   const fail = text => { status.textContent = text; };
   window.addEventListener('pagehide', () => { generation++; pending=false; button.disabled=false; });
-  input.addEventListener('change', () => { generation++; pending=false; button.disabled=false; status.textContent=''; });
+  const selectionChanged = () => { generation++; pending=false; button.disabled=false; status.textContent=''; syncExport(); };
+  input.addEventListener('change', selectionChanged);
+  clear?.addEventListener('click', () => { input.value=''; selectionChanged(); });
+  window.addEventListener('pageshow', syncExport);
+  syncExport();
+  if (typeof DataTransfer !== 'function' || typeof File !== 'function') return;
   async function normalize(file, ordinal) {
     if (!file.size || file.size > 20 * 1024 * 1024) throw Error('Photo '+ordinal+' is too large. Choose a smaller JPEG copy or screenshot.');
     const url = URL.createObjectURL(file);
@@ -44,6 +56,7 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending) return;
+    syncExport();
     const files = Array.from(input.files || []);
     if (!files.length || files.length > 3) { fail('Choose between one and three photos.'); return; }
     const request = ++generation;
