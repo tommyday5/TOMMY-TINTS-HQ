@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><title>Job photos · Tommy Tints HQ</title>
+<link rel="stylesheet" href="/static/job-timer.css">
+<script defer src="/static/hq-pdf-photo-prepare.js?v=1"></script>
+<style>
+main{max-width:760px;margin:auto}section,article{border:1px solid #55505a;border-radius:14px;padding:1rem;margin:1rem 0}
+.job-photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:1rem}
+.job-photos article{min-width:0;overflow-wrap:anywhere;margin:0}.job-photos img{display:block;width:100%;height:auto;max-height:20rem;object-fit:contain}
+label{display:block;margin:.65rem 0}input:not([type=hidden]):not([type=checkbox]){box-sizing:border-box;width:100%}
+input[type=checkbox]{width:auto}summary{cursor:pointer;padding:.55rem 0}
+</style></head><body><main>
+<p><a href="/?page=jobs&amp;job_id={{ job.id }}">← Back to job card</a></p>
+<h1>Job photos</h1><p>{{ job.reference }} · {{ job.service }}</p>
+<p>Private HQ records. Photos stay on this job and aren’t shown to customers unless you explicitly add them to a PDF.</p>
+{% if request.args.get('saved') == '1' %}<p role="status">Photos saved to this job.</p>{% endif %}
+{% if request.args.get('removed') == '1' %}<p role="status">Photo removed from this job.</p>{% endif %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if not job.archived and job.status != 'cancelled' %}
+<section><h2>Add job photos</h2>
+<form data-pdf-photo-form method="post" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="upload">
+<label>Choose or take photos (up to 3 at a time)
+<input required type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple></label>
+<label>Note (optional)<input name="evidence_note" maxlength="140" placeholder="e.g. After repair, rear bumper"></label>
+<p>HQ keeps smaller JPEG copies without location data. If an iPhone photo won’t open, use a JPEG copy or screenshot.</p>
+<p data-pdf-photo-status role="status"></p><button type="submit">Save photos to job</button>
+<button type="button" data-pdf-photo-clear hidden>Clear selected photos</button>
+</form></section>
+{% endif %}
+<h2>Saved photos ({{ photos|length }})</h2>
+{% if not photos %}<p>No photos have been saved on this job yet.</p>{% endif %}
+<div class="job-photos">{% for photo in photos %}
+<article><img loading="lazy" alt="{{ photo.caption or 'Saved job photo' }}" src="{{ url_for('.job_photo', work_id=job.id, photo_id=photo.id) }}">
+{% if photo.caption %}<p>{{ photo.caption }}</p>{% endif %}<p><small>Saved {{ photo.saved_at[:10] }}</small></p>
+<details><summary>Remove photo</summary><form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="remove">
+<input type="hidden" name="photo_id" value="{{ photo.id }}">
+<label><input name="confirm" type="checkbox" value="yes" required> Remove this saved copy from the job</label>
+<button type="submit">Remove saved photo</button></form></details>
+</article>{% endfor %}</div>
+</main></body></html>

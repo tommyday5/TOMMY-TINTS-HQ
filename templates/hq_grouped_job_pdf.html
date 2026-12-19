@@ -30,14 +30,38 @@ body,main{margin:0;padding:0}
   </div>
   {% if rows|length == 1 %}
   <div class="no-print">
+    <p><a href="{{ url_for('.job_photos', work_id=rows[0].id) }}">Open private job photos</a></p>
     {% if evidence %}
-    <p>Review the photos below before sharing. They’re included only in this preview.</p>
+    
+    <p>Review the photos below before sharing. This PDF preview expires; saved job photos stay in HQ.</p>
+    {% if photos_saved %}<p role="status">Photos saved to this job.</p>{% endif %}
+    {% if not photos_saved and not photos_from_gallery %}
+    <form method="post" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job, _anchor='preview') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="preview" value="{{ token }}">
+      <button name="action" value="save_job_photos">Keep these photos on the job</button>
+    </form>
+    {% endif %}
     <form method="post" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job) }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="preview" value="{{ token }}">
       <button class="secondary" name="action" value="remove_evidence">Remove photos from this PDF</button>
     </form>
     {% else %}
+    {% if saved_photos %}
+    <details><summary>Choose saved job photos for this PDF</summary>
+      <form method="post" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job, _anchor='preview') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="preview" value="{{ token }}">
+        <p>Choose up to three. Private notes won’t be added to the PDF.</p>
+        {% for photo in saved_photos %}
+        <label class="pick"><input type="checkbox" name="saved_photos" value="{{ photo.id }}">
+          <img width="64" height="64" style="object-fit:contain" loading="lazy" alt="" src="{{ url_for('.job_photo', work_id=rows[0].id, photo_id=photo.id) }}">
+          <span>{{ photo.caption or 'Job photo' }} · {{ photo.saved_at[:10] }}</span></label>
+        {% endfor %}
+        <button name="action" value="use_job_photos">Preview selected photos</button>
+      </form>
+    </details>
+    {% endif %}
     <details{% if error %} open{% endif %}>
       <summary>Add photo evidence</summary>
       <form class="photo-form" data-pdf-photo-form method="post" enctype="multipart/form-data" action="{{ url_for('.grouped_job_breakdown', customer_id=customer_id, origin=origin, origin_job=origin_job, photo_evidence=1, _anchor='preview') }}">
@@ -46,7 +70,7 @@ body,main{margin:0;padding:0}
         <input type="hidden" name="preview" value="{{ token }}">
         <label>Damage photos (up to 3)<input required type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple></label>
         <label>Where is the damage? (optional)<input name="evidence_note" type="text" maxlength="140" placeholder="Example: scuff on rear passenger door"></label>
-        <p class="muted">If your device supports the photo format, HQ prepares a smaller JPEG copy before upload. Otherwise, choose a JPEG copy or screenshot. Without photo preparation, use a JPG, PNG or WebP up to 6 MB each. Check each photo for anything you don’t want to share. This creates a private preview for 15 minutes, not a new charge or a permanent job attachment.</p>
+        <p class="muted">If your device supports the photo format, HQ prepares a smaller JPEG copy before upload. Otherwise, choose a JPEG copy or screenshot. Without photo preparation, use a JPG, PNG or WebP up to 6 MB each. Check each photo for anything you don’t want to share. This creates a private preview for 15 minutes, not a new charge. To keep a copy, tap Keep these photos on the job after previewing.</p>
         <p data-pdf-photo-status role="status"></p><button type="submit">Add photos and preview</button><button type="button" class="secondary" data-pdf-photo-clear hidden>Clear selected photos</button>
       </form>
     </details>
