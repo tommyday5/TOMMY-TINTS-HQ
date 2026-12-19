@@ -24,6 +24,7 @@ from hq_work_materials import _tables as material_tables
 from hq_work_expenses import _tables as expense_tables
 from hq_work_cost_overview import cost_overview_in_snapshot
 from hq_work_progress import WORK_STAGES
+from hq_job_agreements import tables as agreement_tables, payment_review
 from hq_job_pdf_evidence import MAX_EVIDENCE_REQUEST, prepare_photos, read_preview, remove_preview, save_preview
 
 ID = re.compile(r'[0-9a-f]{32}\Z')
@@ -44,6 +45,7 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None, disclose_u
         time_tables(db)
         material_tables(db)
         expense_tables(db)
+        agreement_tables(db)
         db.execute('BEGIN')
         customer = customer_id
         for ident in ids:
@@ -70,6 +72,18 @@ def grouped_snapshot(ids, disclose_materials=False, customer_id=None, disclose_u
                 minutes=c['labour_minutes'], has_time=bool(c['labour_entry_count']), stages=stages,
                 rate=rate, rate_source=rate_source, labour=(c['labour_minutes'] * rate + 30)//60 if rate is not None and c['labour_entry_count'] else None,
                 price=c['price_pence'])
+            summaries = db.execute("""SELECT p.original_pence,p.extra_pence,p.extra_scope
+                FROM hq_job_agreements a JOIN hq_job_agreement_pricing p ON p.agreement_id=a.id
+                WHERE a.work_id=? AND a.archived=0 AND a.status='owner_reported_signoff'
+                AND a.evidence_ref<>'' AND a.reported_date<>'' LIMIT 2""", (ident,)).fetchall()
+            if len(summaries) == 1:
+                item['payment_summary'] = dict(summaries[0])
+            elif len(summaries) > 1:
+                item['payment_summary_conflict'] = True
+            reviewed_payment = payment_review(db, ident)
+            if reviewed_payment and reviewed_payment["received_pence"] is not None:
+                item['reviewed_payment'] = dict(received=reviewed_payment["received_pence"],
+                    effective_date=reviewed_payment["effective_date"], revision=reviewed_payment["revision"])
             if disclose_materials:
                 item.update(estimated_materials=plan.get('planned_material_pence'),
                     actual_materials=c['material_recorded_total_pence'],
@@ -108,11 +122,56 @@ def _quantity(quantity_milli):
     return (f"{whole}.{fraction:03d}".rstrip("0") if fraction else str(whole))
 
 
+def _agreed_price_rows(row):
+    """Return customer-facing charge lines, never a guessed outstanding balance."""
+    if row.get("payment_summary_conflict"):
+        return [("Agreed job total", "Needs confirmation: more than one signed price record")]
+    summary = row.get("payment_summary")
+    if summary:
+        lines = [("Original agreed price", money(summary["original_pence"]))]
+        if summary["extra_pence"]:
+            lines.append(("Approved additional work: " + summary["extra_scope"], money(summary["extra_pence"])))
+        lines.append(("Revised job total before payments" if summary["extra_pence"] else "Agreed job total before payments", money(summary["original_pence"]+summary["extra_pence"])))
+        return lines
+    if row["status"] in ("approved", "in progress", "completed") and row["price"] is not None:
+        return [("Recorded job total before payments", money(row["price"]))]
+    return [("Recorded job price (agreement not confirmed)", money(row["price"]))]
+
+
+def payment_rows(row):
+    lines = _agreed_price_rows(row)
+    confirmed = row.get("reviewed_payment")
+    total = combined_total([row])
+    if confirmed is not None:
+        received = confirmed["received"]
+        lines.append(("Payments received as at " + confirmed["effective_date"], money(received)))
+        if total is None or not row.get("payment_summary"):
+            return lines
+        if received > total:
+            lines.append(("Payment exceeds job total by", money(received-total)))
+        lines.append(("Amount due as at " + confirmed["effective_date"], money(max(0, total-received))))
+    return lines
+
+
+def combined_total(rows):
+    totals = []
+    for row in rows:
+        if row.get("payment_summary_conflict"):
+            return None
+        summary = row.get("payment_summary")
+        if summary:
+            totals.append(summary["original_pence"] + summary["extra_pence"])
+        elif row["status"] in ("approved", "in progress", "completed") and row["price"] is not None:
+            totals.append(row["price"])
+        else:
+            return None
+    return sum(totals)
+
+
 def pdf_bytes(rows, materials, date, evidence=None):
     overview = [("Customer", rows[0]["customer"]), ("Prepared", date)]
     if len(rows) > 1:
-        total = sum(row["price"] for row in rows) if all(row["price"] is not None for row in rows) else None
-        overview.append(("Combined job prices", money(total)))
+        overview.append(("Combined job totals before payments", money(combined_total(rows))))
     story = [metadata(overview), Spacer(1, 6 * mm)]
 
     for index, row in enumerate(rows, 1):
@@ -125,11 +184,12 @@ def pdf_bytes(rows, materials, date, evidence=None):
         if row["description"]:
             block.append(p(row["description"]))
         block.append(Spacer(1, 4 * mm))
+        block.extend([p("Payment summary", "label"), amounts(payment_rows(row), highlight_last=True), Spacer(1, 4 * mm)])
         values = [
             ("Saved working time", _duration(row["minutes"]) if row["has_time"] else "Not recorded"),
             ("Standard trade rate (reference)" if row.get("rate_source") == "trade_default"
              else "Customer hourly rate", money(row["rate"]) + " / hour" if row["rate"] is not None else "Not recorded"),
-            ("Labour value at shown rate", money(row["labour"])),
+            ("Labour value (for reference, not an extra charge)", money(row["labour"])),
         ]
         if materials:
             recorded = "Incomplete - some costs unknown" if row["missing_materials"] else money(row["actual_materials"])
@@ -137,12 +197,7 @@ def pdf_bytes(rows, materials, date, evidence=None):
                            ("Recorded material cost", recorded),
                            ("Labour + materials total", money(row["labour_materials_total"]) if
                             row["labour_materials_total"] is not None else "Not available - missing labour or material cost")])
-        if materials and row["labour_materials_total"] is not None and row["price"] is not None:
-            over = row["labour_materials_total"] - row["price"]
-            if over > 0:
-                values.append(("Above recorded job price (not amount due)", money(over)))
-        values.append(("Recorded job price", money(row["price"])))
-        block.append(amounts(values, highlight_last=True))
+        block.append(amounts(values))
         if row["stages"]:
             stages = "    /    ".join(f"{stage['label']}  {_duration(stage['minutes'])}" for stage in row["stages"])
             block.extend([Spacer(1, 3 * mm), p("Saved time by stage", "label"), p(stages, "muted")])
@@ -154,8 +209,8 @@ def pdf_bytes(rows, materials, date, evidence=None):
         story.append(Spacer(1, 6 * mm))
 
     story.append(p("Time covers saved active work. Breaks, reversed entries and unsaved sessions are excluded. "
-                   "Labour values and any material figures explain the work and do not change its recorded price. "
-                   "This breakdown is not a quotation, invoice, receipt or record of customer agreement.", "muted"))
+                   "Labour and materials explain the work; they are not extra charges. Payments are included only where a dated review is shown. "
+                   "This breakdown is not an invoice or receipt.", "muted"))
     if evidence:
         caption, photos = evidence
         # One clearly labelled evidence page keeps the job totals untouched and
@@ -182,7 +237,7 @@ def pdf_bytes(rows, materials, date, evidence=None):
                                       ("LEFTPADDING", (0, 0), (-1, -1), 0),
                                       ("BOTTOMPADDING", (0, 0), (-1, -1), 5 * mm)]))
             story.append(grid)
-    return build_pdf("Work breakdown", story)
+    return build_pdf("Job breakdown", story)
 
 
 def _preview_cipher(purpose=b"hq-opaque-work-breakdown-v1\0"):
@@ -420,7 +475,7 @@ def grouped_job_breakdown():
     visible = {job['id'] for job in page['records']}
     response = current_app.make_response(render_template(
         'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials, usage=usage,
-        error=error, csrf=session['csrf'], query=query, money=money, customer_id=customer_id,
+        error=error, csrf=session['csrf'], query=query, money=money, payment_rows=payment_rows, customer_id=customer_id,
         evidence=(evidence[0], [base64.b64encode(data).decode('ascii') for data, _, _ in evidence[1]])
         if evidence else None,
         preview_file_url=_file_url(token) if token and not photo_upload_failed else None,

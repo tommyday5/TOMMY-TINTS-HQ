@@ -5,10 +5,31 @@
 <p>Private owner record. A reported sign-off is your record of separately obtained evidence, not an electronic signature, a legal conclusion or a customer acceptance in Bookings. Retain the original evidence separately. Saving does not send a document, change a job, make a booking or record payment.</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% set locked=job.archived or job.status=='cancelled' %}
+{% if not locked and job.status in ('approved','in_progress','completed') %}
+<section><h2>Payment review for customer PDF</h2>
+<p>Check payments applied to this exact job, including deposits and less any refunds. Enter £0 only if you confirmed nothing has been received; leave blank to mark the balance unknown. This does not post a payment or change an invoice.</p>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="payment-review">
+<input type="hidden" name="operation" value="{{ payment_operation }}">
+<input type="hidden" name="payment_revision" value="{{ payment.revision if payment else 0 }}">
+<label>Total received (£)<input name="received" inputmode="decimal" value="{{ '%.2f'|format(payment.received_pence / 100) if payment and payment.received_pence is not none else '' }}"></label>
+<label>Effective date of check (required when entering an amount)<input type="date" name="effective_date" value="{{ payment.effective_date if payment else '' }}"></label>
+<label>Private payment evidence reference (required when entering an amount)<input name="payment_evidence" maxlength="240" value="{{ payment.evidence_ref if payment else '' }}"></label>
+<label><input type="checkbox" name="confirm" value="yes" required> I reviewed the total received for this exact job through that date, or confirm it is unknown.</label>
+<button>Save payment review</button>
+</form></section>
+{% endif %}
 {% macro editor(item,op) %}<form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="agreement" value="{{ item.id }}"><input type="hidden" name="operation" value="{{ op }}"><input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="action" value="save">
 <label>Agreement type / title<input name="title" required maxlength="120" value="{{ item.title or '' }}"></label>
 <label>Exact terms, risks and instructions<textarea name="terms" rows="7" maxlength="4000" required>{{ item.terms or '' }}</textarea></label>
+<fieldset><legend>Optional customer PDF price summary</legend>
+<p>Use one signed price record per job. Do not include observations, internal costs or unapproved work. An approved extra must be outside the original agreed price. Drafts are not included in the PDF.</p>
+<label>Original agreed price (£)<input name="original_price" inputmode="decimal" value="{{ '%.2f'|format(item.original_pence / 100) if item.original_pence is defined else '' }}"></label>
+<label>Approved additional work (£)<input name="extra_price" inputmode="decimal" value="{{ '%.2f'|format(item.extra_pence / 100) if item.extra_pence is defined and item.extra_pence else '' }}"></label>
+<label>Approved additional work description (shown to customer)<input name="extra_scope" maxlength="180" value="{{ item.extra_scope or '' }}"></label>
+</fieldset>
 <label>Evidence status<select name="status"><option value="draft" {% if item.status=='draft' %}selected{% endif %}>Draft / not signed off</option><option value="owner_reported_signoff" {% if item.status=='owner_reported_signoff' %}selected{% endif %}>Owner-reported sign-off</option></select></label>
 <label>Original evidence reference (sign-off only)<input name="evidence_ref" maxlength="240" value="{{ item.evidence_ref or '' }}"></label>
 <label>Reported sign-off date (sign-off only)<input type="date" name="reported_date" value="{{ item.reported_date or '' }}"></label>
