@@ -5,11 +5,13 @@
 <p>Private, all-in cash planning. Not the labour rate to charge on a job. These figures include business spending such as stock; do not add materials again to this hourly scenario.</p>
 <form method="post" action="#cash-hours">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ cost.revision }}">
+<label>Paid hours per month (your estimate, optional)<input name="planning_paid_hours" type="number" min="1" max="744" step=".01" inputmode="decimal" value="{{ request.form.get('planning_paid_hours','') }}"></label>
 <button name="action" value="cash_hours">{{ 'Refresh' if cash_hours else 'Load' }} current HQ cash figures</button>
 </form>
 {% if cash_error %}<p role="alert">{{ cash_error }}</p>{% endif %}
 {% if cash_hours %}
 <p>Minimum to collect each month: <strong>£{{ '{:,.2f}'.format(cash_hours.total) }}</strong> (90-day business cash out £{{ '{:,.2f}'.format(cash_hours.business) }} plus personal minimum £{{ '{:,.2f}'.format(cash_hours.personal) }} once).</p>
+{% if cash_hours.selected %}<p>Your planning estimate at {{ cash_hours.selected[0] }} paid hours/month: <strong>£{{ '{:,.2f}'.format(cash_hours.selected[1]) }}/hour</strong>.</p>{% endif %}
 <ul>{% for hours, rate in cash_hours.scenarios %}<li>At {{ hours }} paid hours/month: <strong>£{{ '{:,.2f}'.format(rate) }}/hour</strong></li>{% endfor %}</ul>
 <p class="muted">Source: Monthly Cost Review and Cash Engine. Latest bank date {{ cash_hours.as_of }}.{% if cash_hours.unreviewed is not none and cash_hours.unreviewed %} {{ cash_hours.unreviewed }} transaction rows need review.{% endif %} Paid hours haven’t been verified; these are scenarios, not a measured minimum. Working and productive hours aren’t necessarily paid. These figures do not change the job-price slider below.</p>
 {% else %}<p class="muted">No cash figure loaded. A productive-hours target is not evidence of paid hours.</p>{% endif %}
