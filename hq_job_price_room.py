@@ -5,6 +5,7 @@ import secrets
 from flask import abort, current_app, render_template, request, session
 from customer_request_store import connect
 from hq_auth import required
+from hq_cash_hourly_floor import load_cash_hours
 from hq_native_work import native_work
 from hq_native_price_guidance import native_price_guidance
 from hq_work_cost_overview import cost_overview_snapshot
@@ -131,15 +132,27 @@ def sheet_assumptions():
 def job_price_room(work_id):
     try:cost=cost_overview_snapshot(work_id)
     except (ValueError,LookupError):abort(404)
-    values,basis,source=defaults(cost);result=None;error=None;protected=None
+    values,basis,source=defaults(cost);result=None;error=None;protected=None;cash_hours=None;cash_error=None
     if request.method=='POST':
         if request.content_length is None or request.content_length>8192:abort(413)
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
-        if request.form.get('action')!='protected_floor':
+        if request.form.get('action') not in ('protected_floor','cash_hours'):
             values={k:request.form.get(k,'') for k in FIELDS}
         try:
             if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
-            if request.form.get('action')=='protected_floor':
+            if request.form.get('action')=='cash_hours':
+                try:
+                    planned=request.form.get('planning_paid_hours','').strip()
+                    if planned:
+                        paid=amount(planned)
+                        if paid < 1 or paid > 744 or paid != paid.quantize(Decimal('.01')):
+                            raise ValueError('Enter estimated paid hours between 1 and 744, up to two decimal places.')
+                    cash_hours=load_cash_hours(current_app)
+                    if planned:
+                        cash_hours['selected']=(paid,(cash_hours['total']/paid).quantize(Decimal('.01'), rounding=ROUND_CEILING))
+                except ValueError as exc: cash_error=str(exc)
+                except Exception: cash_error='Current Sheets cash figures could not be loaded. The job price is unchanged.'
+            elif request.form.get('action')=='protected_floor':
                 protected=protected_floor(cost,request.form)
             elif request.form.get('action')=='refresh':
                 values.update(sheet_assumptions())
@@ -150,6 +163,6 @@ def job_price_room(work_id):
         except ValueError as exc:error=str(exc)
         except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
     guide = native_price_guidance(cost, session.get('google_sub'), result['floor'] if result else None)
-    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,guide=guide,fields=FIELDS,values=values,result=result,error=error,protected=protected,basis=basis,source=source,csrf=session['csrf']))
+    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,guide=guide,fields=FIELDS,values=values,result=result,error=error,protected=protected,cash_hours=cash_hours,cash_error=cash_error,basis=basis,source=source,csrf=session['csrf']))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response

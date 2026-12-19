@@ -95,3 +95,34 @@ class PriceRoomTests(unittest.TestCase):
    self.assertNotIn(b'id="hardFloorSlider"',c.post(path,data=data|{'actual_complete':''}).data)
    self.assertIn(b'min="13000" max="20000"',c.post(path,data=data|{'reviewed_total':'130','vat_percent':'0'}).data)
    with connect() as db:self.assertEqual(tuple(db.execute('SELECT revision,price_pence FROM hq_work_records WHERE id=?',(job,)).fetchone()),(1,20000))
+
+
+ def test_private_cash_hourly_scenarios_are_separate_and_fail_closed(self):
+  from datetime import date
+  from hq_cash_hourly_floor import cash_hours_snapshot
+  payload={'valueRanges':[
+   {'values':[['Observed 90-day business cash out before pay',4101.656041666667]]},
+   {'values':[['Personal cash minimum / month',1500],['Minimum collected cash / month',5601.656041666667]]},
+   {'values':[['Latest Bank Date','2026-12-19','','','','','','CURRENT'],['Effective Days',90,'','','','','',81]]}]}
+  today=date(2026,12,19)
+  cash=cash_hours_snapshot(payload,today)
+  self.assertEqual([(h,str(v)) for h,v in cash['scenarios']],[(60,'93.37'),(80,'70.03'),(100,'56.02')])
+  self.assertEqual(cash['unreviewed'],81)
+  with self.assertRaises(ValueError):cash_hours_snapshot(payload,date(2026,12,28))
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d,HQ_SESSION_SECRET='test',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid'),app.app_context():
+   job=create_test_job();c=app.test_client();path='/hq/work/'+job+'/price-room'
+   with c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),csrf='test',google_sub='owner')
+   post=dict(csrf='test',revision='0',action='cash_hours')
+   with patch('hq_job_price_room.load_cash_hours',return_value=cash) as load:
+    self.assertEqual(c.get(path).status_code,200);load.assert_not_called()
+    rendered=c.post(path,data=post).get_data(as_text=True);load.assert_called_once()
+    self.assertIn('70.03',rendered);self.assertIn('Paid hours haven',rendered)
+    self.assertNotIn('id="hardFloorSlider"',rendered)
+    self.assertNotIn('<details open><summary>Advanced planning scenarios',rendered)
+    selected=c.post(path,data=post|{'planning_paid_hours':'90'}).get_data(as_text=True)
+    self.assertIn('62.25',selected);self.assertIn('Your planning estimate',selected)
+    self.assertNotIn('Your planning estimate',c.post(path,data=post|{'planning_paid_hours':'0'}).get_data(as_text=True))
+   with patch('hq_job_price_room.load_cash_hours',side_effect=ValueError('Connect Google Sheets')):
+    rendered=c.post(path,data=post).get_data(as_text=True)
+    self.assertIn('Connect Google Sheets',rendered);self.assertNotIn('70.03',rendered)
+   with connect() as db:self.assertEqual(db.execute('SELECT revision FROM hq_work_records WHERE id=?',(job,)).fetchone()[0],0)
