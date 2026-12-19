@@ -39,7 +39,7 @@ for (const actions of document.querySelectorAll('[data-hq-pdf-actions]')) {
       event.preventDefault();
       if (ios && shareAvailable()) return prepareOrShare(print, true);
       if (typeof window.print === 'function') {
-        status.textContent = 'Printing this preview. If no print menu opens, try Share PDF and choose Print.';
+        status.textContent = 'Printing this preview. If no print menu opens, open HQ in Safari and print this preview.';
         window.print();
       } else status.textContent = 'Printing is not available here. Open HQ in Safari and print this preview.';
       return;
@@ -117,7 +117,7 @@ for (const actions of document.querySelectorAll('[data-hq-pdf-actions]')) {
       prepared = null;
       restoreLabels();
       status.textContent = error.name === 'AbortError'
-        ? 'Sharing cancelled. Nothing was sent by HQ.'
+        ? (printing ? 'Printing cancelled. You are still in HQ.' : 'Sharing cancelled. Nothing was sent by HQ.')
         : (printing ? 'Could not prepare print options. Preview the job again; you are still in HQ.' : 'Could not share. Try Open PDF, or preview the job again if it changed.');
     } finally {
       if (request === generation) {
