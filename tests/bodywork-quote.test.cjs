@@ -815,3 +815,24 @@ test('unclear damage evidence remains optional private text through actual previ
   assert.equal(el.bqScope.value,'panel');assert.equal(el.bqBlend.value,'');
   assert.equal(el.hours.value,'3.50');assert.equal(el.quoted.value,'350');assert.equal(el.quoteMaterials.value,'34.51');
 });
+
+test('spray-out allowance uses booked matching time only once and stops at either limit', () => {
+  const input = {...base, bqScope:'check', bqMatch:'.50'};
+  const standard = estimate(input), limited = estimate({...input,bqMatchCards:'2'});
+  assert.equal(standard.total, limited.total);
+  assert.deepEqual(standard.lines, limited.lines);
+  assert.doesNotMatch(standard.customerScope, /either limit/);
+  assert.match(limited.customerScope, /30 minutes of active matching and 2 spray-out cards/);
+  assert.match(limited.customerScope, /either limit.*pause and agree any extra matching or change of scope/);
+  assert.match(limited.customerScope, /blending is not included/);
+});
+
+test('spray-out card limit requires positive reviewed time and an integer count', () => {
+  for (const raw of ['0','1.5','100','-1','1e1']) {
+    assert.throws(()=>estimate({...base,bqScope:'panel',bqMatchCards:raw}), /whole spray-out cards/);
+  }
+  for (const hours of ['', '0']) {
+    assert.throws(()=>estimate({...base,bqScope:'panel',bqMatch:hours,bqMatchCards:'2'}), /included colour-matching hours/);
+  }
+  assert.match(estimate({...base,bqScope:'panel',bqMatchCards:'1'}).customerScope, /1 spray-out card\./);
+});
