@@ -78,3 +78,20 @@ class PriceRoomTests(unittest.TestCase):
     self.assertIn(b'name="rate" type="number" min="0" step="any" value="85"',failed.data)
    with connect() as db:
     self.assertEqual(db.execute('SELECT revision FROM hq_work_records WHERE id=?',(job,)).fetchone()['revision'],0)
+
+ def test_locked_price_route_has_exact_job_floor_and_does_not_write(self):
+  from hq_work_time import append_work_time
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d,HQ_SESSION_SECRET='test',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid'),app.app_context():
+   job=create_test_job();c=app.test_client();path='/hq/work/'+job+'/price-room'
+   with connect() as db:db.execute("UPDATE hq_work_records SET status='in_progress',price_pence=20000 WHERE id=?",(job,))
+   append_work_time(job,dict(operation_id=uuid.uuid4().hex,minutes='60',stage='repair',hourly_cost_pence='9876'),0,'owner')
+   with c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),csrf='test',google_sub='owner')
+   data=dict(csrf='test',revision='1',action='protected_floor',actual_complete='yes',vat_percent='20')
+   page=c.post(path,data=data);self.assertIn(b'min="11852" max="20000"',page.data)
+   self.assertIn('£118.52'.encode(),page.data)
+   self.assertNotIn(b'id="hardFloorSlider"',c.post(path,data=data|{'revision':'0'}).data)
+   self.assertNotIn(b'id="hardFloorSlider"',c.post(path,data=data|{'vat_percent':''}).data)
+   self.assertNotIn(b'id="hardFloorSlider"',c.post(path,data=data|{'reviewed_total':'98.75'}).data)
+   self.assertNotIn(b'id="hardFloorSlider"',c.post(path,data=data|{'actual_complete':''}).data)
+   self.assertIn(b'min="13000" max="20000"',c.post(path,data=data|{'reviewed_total':'130','vat_percent':'0'}).data)
+   with connect() as db:self.assertEqual(tuple(db.execute('SELECT revision,price_pence FROM hq_work_records WHERE id=?',(job,)).fetchone()),(1,20000))
