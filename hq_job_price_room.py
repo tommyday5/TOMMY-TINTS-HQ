@@ -49,6 +49,39 @@ def calculate_for_work(values, cost):
     return result
 
 
+def protected_floor(cost, form):
+    """One-job, owner-reviewed break-even, independent of customer price and planning inputs."""
+    if cost.get('status') not in ('approved', 'in_progress', 'completed') or cost.get('is_archived'):
+        raise ValueError('Choose an approved, in-progress or completed job.')
+    if form.get('actual_complete') != 'yes':
+        raise ValueError('Review all labour, materials and expenses before setting a hard floor.')
+    known = cost.get('partial_known_three_ledger_pence')
+    entered = form.get('reviewed_total', '').strip()
+    if entered:
+        reviewed = amount(entered)*100
+        if reviewed != reviewed.to_integral_value() or (known is not None and reviewed < known):
+            raise ValueError('Review the all-in total: use exact pennies and do not go below recorded costs.')
+        net = int(reviewed)
+    else:
+        if (cost.get('actual_time_costs') or {}).get('open_timer_state') in ('running','paused','review'):
+            raise ValueError('Save the open timer or enter a reviewed all-in total that includes its time.')
+        if (cost.get('historical_cost_baseline') is not None or not cost.get('labour_minutes')
+                or any(cost.get(k) for k in ('labour_unknown_count','material_unknown_count','expense_unknown_count'))
+                or cost.get('labour_recorded_total_pence') is None or known is None):
+            raise ValueError('Recorded costs are incomplete. Finish the job ledger or enter an explicitly reviewed all-in total.')
+        net = known
+    if net <= 0:
+        raise ValueError('Use a positive, reviewed all-in cost before locking the slider.')
+    vat = amount(form.get('vat_percent',''))
+    if vat > 100 or vat != vat.quantize(Decimal('.01')):
+        raise ValueError('Enter the applicable VAT rate, up to 100% and two decimal places.')
+    gross = int((Decimal(net)*(1+vat/100)).to_integral_value(rounding=ROUND_CEILING))
+    recorded = cost.get('price_pence')
+    return dict(net=net, gross=gross, vat=str(vat), entered=entered, known=known,
+                maximum=max(gross, recorded or 0), has_recorded=recorded is not None, shortfall=(gross-recorded) if recorded is not None and recorded<gross else 0)
+
+
+
 def defaults(cost):
     p=cost.get('workshop_plan_comparison') or {}
     minutes=max(cost['labour_minutes'],p.get('planned_minutes') or 0)
@@ -57,7 +90,7 @@ def defaults(cost):
     if material is None:
         material=p.get('planned_material_pence');basis='Estimated workshop-plan materials, not actual usage.'
     values={k:'' for k in FIELDS}
-    saved_rate = p.get('planned_sale_rate_pence')
+    saved_rate = p.get("planned_sale_rate_pence")
     values.update(hours=str(Decimal(minutes)/60) if minutes else '',materials=str(Decimal(material)/100) if material is not None else '',rate=str(Decimal(saved_rate)/100) if saved_rate is not None else '',offer=str(Decimal(cost['price_pence'])/100) if cost['price_pence'] is not None else '')
     source='Monthly figures are not verified from Google Sheets. Enter reviewed, non-overlapping amounts. The previously reported £6,100 is not assumed current.'
     with connect() as db:
@@ -98,14 +131,17 @@ def sheet_assumptions():
 def job_price_room(work_id):
     try:cost=cost_overview_snapshot(work_id)
     except (ValueError,LookupError):abort(404)
-    values,basis,source=defaults(cost);result=None;error=None
+    values,basis,source=defaults(cost);result=None;error=None;protected=None
     if request.method=='POST':
         if request.content_length is None or request.content_length>8192:abort(413)
         if not secrets.compare_digest(request.form.get('csrf',''),session.get('csrf','not-set')):abort(403)
-        values={k:request.form.get(k,'') for k in FIELDS}
+        if request.form.get('action')!='protected_floor':
+            values={k:request.form.get(k,'') for k in FIELDS}
         try:
             if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
-            if request.form.get('action')=='refresh':
+            if request.form.get('action')=='protected_floor':
+                protected=protected_floor(cost,request.form)
+            elif request.form.get('action')=='refresh':
                 values.update(sheet_assumptions())
                 source='Fresh read-only Sheets Settings!B7 overheads and Settings!B8 productive hours. Planning assumptions, not verified actual capacity. Review additional commitments for overlap.'
             else:
@@ -114,6 +150,6 @@ def job_price_room(work_id):
         except ValueError as exc:error=str(exc)
         except Exception:error='Sheets assumptions unavailable. Existing job and timer are unchanged; review the scenario inputs manually.'
     guide = native_price_guidance(cost, session.get('google_sub'), result['floor'] if result else None)
-    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,guide=guide,fields=FIELDS,values=values,result=result,error=error,basis=basis,source=source,csrf=session['csrf']))
+    response=current_app.make_response(render_template('hq_job_price_room.html',cost=cost,guide=guide,fields=FIELDS,values=values,result=result,error=error,protected=protected,basis=basis,source=source,csrf=session['csrf']))
     response.headers['Cache-Control']='private, no-store';response.headers['Referrer-Policy']='no-referrer'
     return response
