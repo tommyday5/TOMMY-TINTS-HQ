@@ -118,6 +118,10 @@ class PriceRoomTests(unittest.TestCase):
     rendered=c.post(path,data=post).get_data(as_text=True);load.assert_called_once()
     self.assertIn('70.03',rendered);self.assertIn('Paid hours haven',rendered)
     self.assertNotIn('id="hardFloorSlider"',rendered)
+    self.assertNotIn('<details open><summary>Advanced planning scenarios',rendered)
+    selected=c.post(path,data=post|{'planning_paid_hours':'90'}).get_data(as_text=True)
+    self.assertIn('62.25',selected);self.assertIn('Your planning estimate',selected)
+    self.assertNotIn('Your planning estimate',c.post(path,data=post|{'planning_paid_hours':'0'}).get_data(as_text=True))
    with patch('hq_job_price_room.load_cash_hours',side_effect=ValueError('Connect Google Sheets')):
     rendered=c.post(path,data=post).get_data(as_text=True)
     self.assertIn('Connect Google Sheets',rendered);self.assertNotIn('70.03',rendered)
