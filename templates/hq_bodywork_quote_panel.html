@@ -40,7 +40,8 @@
 <details id="bqColourAllowance">
 <summary><strong>Colour matching: set a stop point</strong></summary>
 <p>Use the colour-matching hours above for the active time you’re including. Count test paint, cards and other consumables once in your existing Quick Quote costs. An edge-to-edge repair needs a closer match than a blend: compare the cleared spray-out directly at the clean panel join in daylight or under a colour-match light.</p>
-<label for="bqMatchCards">Maximum spray-out cards included (optional)</label>
+<label><input type="checkbox" id="bqMatchTimeLimit"> Put the included matching time in the scope as a stop point</label>
+<label for="bqMatchCards">Maximum spray-out cards included (optional; adding cards also applies the time limit)</label>
 <input id="bqMatchCards" type="number" min="1" max="99" step="1" inputmode="numeric" aria-describedby="bqMatchLimit">
 <p id="bqMatchLimit" class="muted">If the match still stands out when the included time or cards run out, stop and review before mixing more or painting. Agree extra matching or a separately priced blend before doing the extra work.</p>
 </details>

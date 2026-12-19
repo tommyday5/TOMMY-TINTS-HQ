@@ -632,7 +632,7 @@ test('private note preview uses the actual draft submit composer, never saves an
     'bqFeedback','bqDraft','bqDraftTier','bqDraftNotes','tier','workDescription',
     'bqRangeStatus','bqRangeBlend','bqRangeFill','bqRangeFillStatus',
     'bqPreviewDraft','bqDraftPreview','bqDraftPreviewStatus',
-    'bqCarryOffer','bqCarryOfferStatus','quoted','quoteMaterials'];
+    'bqCarryOffer','bqCarryOfferStatus','quoted','quoteMaterials','bqMatchCards','bqMatchTimeLimit'];
   const listen=function(name,fn){(this.events[name]??=[]).push(fn);};
   const fire=(target,name,event={})=>{for(const fn of target.events[name]??[])fn(event);};
   const el=Object.fromEntries(ids.map(id=>[id,{value:'',checked:false,events:{},addEventListener:listen,
@@ -656,6 +656,19 @@ test('private note preview uses the actual draft submit composer, never saves an
   assert.equal(el.bqDraftNotes.value,'');assert.equal(el.bqDraftTier.value,'');
   assert.equal(submit(),false);assert.equal(el.bqDraftNotes.value,first);
   assert.equal(el.bqDraftTier.value,'trade');
+  set('bqMatch','.50'); el.bqMatchTimeLimit.checked=true;
+  fire(el.bqMatchTimeLimit,'change'); fire(doc,'change');
+  fire(el.bqPreviewDraft,'click');
+  assert.match(el.bqDraftPreview.value,/30 minutes of active matching\./);
+  assert.equal(submit(),false);
+  assert.match(el.bqDraftNotes.value,/that time limit is reached/);
+  assert.equal(el.quoted.value,'350');
+  el.bqMatchTimeLimit.checked=false;
+  fire(el.bqMatchTimeLimit,'change'); fire(doc,'change');
+  assert.equal(el.bqDraftPreview.hidden,true);
+  assert.equal(submit(),false);
+  assert.doesNotMatch(el.bqDraftNotes.value,/that time limit is reached/);
+  set('bqMatch','');
   fire(el.bqApply,'click');
   assert.equal(el.hours.value,'3.50');
   assert.equal(el.bqDraftPreview.hidden,true);
@@ -835,4 +848,20 @@ test('spray-out card limit requires positive reviewed time and an integer count'
     assert.throws(()=>estimate({...base,bqScope:'panel',bqMatch:hours,bqMatchCards:'2'}), /included colour-matching hours/);
   }
   assert.match(estimate({...base,bqScope:'panel',bqMatchCards:'1'}).customerScope, /1 spray-out card\./);
+});
+
+
+test('a time-only stop point is optional, works in all paint scopes and costs no extra hours', () => {
+  for (const bqScope of ['panel','blend','check']) {
+    const values = {...base,bqScope,bqMatch:'.50',bqPanels:'wing',bqBlend:'1'};
+    const standard = estimate(values);
+    assert.doesNotMatch(standard.customerScope,/30 minutes|that time limit/);
+    const timed = estimate({...values,bqMatchTimeLimit:'yes'});
+    assert.equal(timed.total,standard.total);
+    assert.match(timed.customerScope,/30 minutes of active matching\./);
+    assert.match(timed.customerScope,/that time limit is reached/);
+    assert.doesNotMatch(timed.customerScope,/spray-out cards\./);
+    assert.match(estimate({...values,bqMatchTimeLimit:'yes',bqMatchCards:'2'}).customerScope,/either limit/);
+  }
+  assert.throws(()=>estimate({...base,bqScope:'panel',bqMatch:'0',bqMatchTimeLimit:'yes'}),/included colour-matching hours/);
 });

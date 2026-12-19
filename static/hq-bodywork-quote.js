@@ -11,15 +11,16 @@
     if (result > 50000) throw Error('A stage cannot exceed 500 hours.');
     return result;
   }
-  function colourAllowance(rawCards, matchHundredths) {
+  function colourAllowance(rawCards, matchHundredths, timeLimit = false) {
     const value = String(rawCards ?? '').trim();
-    if (!value) return '';
-    if (!/^(?:[1-9]|[1-9][0-9])$/.test(value)) throw Error('Enter 1–99 whole spray-out cards, or leave it blank.');
-    if (!matchHundredths) throw Error('Enter the included colour-matching hours before setting a spray-out card limit.');
+    if (!value && !timeLimit) return '';
+    if (value && !/^(?:[1-9]|[1-9][0-9])$/.test(value)) throw Error('Enter 1–99 whole spray-out cards, or leave it blank.');
+    if (!matchHundredths) throw Error('Enter the included colour-matching hours before setting a limit.');
     const minutes = Math.round(matchHundredths * 60 / 100 * 10) / 10;
-    return 'Colour check includes up to '+minutes+' minutes of active matching and '+value+
-      (value === '1' ? ' spray-out card.' : ' spray-out cards.')+
-      ' If the match is still visibly different when either limit is reached, we’ll pause and agree any extra matching or change of scope before continuing.';
+    const cards = value ? ' and '+value+(value === '1' ? ' spray-out card' : ' spray-out cards') : '';
+    return 'Colour check includes up to '+minutes+' minutes of active matching'+cards+
+      '. If the match is still visibly different when '+(value ? 'either limit' : 'that time limit')+
+      ' is reached, we’ll pause and agree any extra matching or change of scope before continuing.';
   }
   function plan(read) {
     const scope = read('bqScope');
@@ -40,7 +41,7 @@
       check: 'Adjacent-panel blending is not included at this stage. We will check the colour first. If blending is needed, we will confirm the extra scope and price before painting.'
     }[scope];
     const work = lines.filter(x => !['bqBlend', 'bqReserve'].includes(x.id)).map(x => x.label);
-    const allowance = colourAllowance(read('bqMatchCards'), lines.find(x => x.id === 'bqMatch')?.amount);
+    const allowance = colourAllowance(read('bqMatchCards'), lines.find(x => x.id === 'bqMatch')?.amount, read('bqMatchTimeLimit') === 'yes');
     const customerScope = (work.length ? 'Included: ' + work.join('; ') + '. ' : '') + scopeLine + (allowance ? ' ' + allowance : '');
     return {total: totalHundredths / 100, lines, customerScope, pending};
   }
@@ -101,7 +102,7 @@
   function mountRange(doc) {
     const get = id => doc.getElementById(id);
     if (!get('bqRangeStatus')) return;
-    const read = id => get(id)?.value ?? '';
+    const read = id => id === 'bqMatchTimeLimit' ? (get(id)?.checked ? 'yes' : '') : (get(id)?.value ?? '');
     const fill = get('bqRangeFill');
     const fillStatus = get('bqRangeFillStatus');
     // Only a deliberate fill establishes provenance. Changes to the context
@@ -470,7 +471,7 @@
     // A reported choice belongs to the actual offer, not merely the review checkbox.
     const choiceField=get('bqOptionChoice');
     const terms=()=>JSON.stringify(['tier','bqScope','bqOptionEnabled','bqOptionPanels',
-      'bqOptionPrice','bqOptionBasis','quoted','service','workDescription','bqMatch','bqMatchCards'].map(id=>[get(id)?.value,get(id)?.checked]));
+      'bqOptionPrice','bqOptionBasis','quoted','service','workDescription','bqMatch','bqMatchCards','bqMatchTimeLimit'].map(id=>[get(id)?.value,get(id)?.checked]));
     let lastTerms=terms(), choiceReset=false, reviewedSignature=null;
     function invalidate() { reviewed.checked=false; reviewedSignature=null; }
     function render() {
@@ -493,7 +494,7 @@
         return option;
       } catch(error) { status.textContent=error.message; return null; }
     }
-    const inputs=['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice','bqMatchCards',
+    const inputs=['tier','bqScope','bqOptionEnabled','bqOptionPanels','bqOptionPrice','bqOptionBasis','bqOptionChoice','bqMatchCards','bqMatchTimeLimit',
       'quoted','service','workDescription','hours','quoteMaterials','consumables','overhead','quoteUseJobFigures',...stages.map(x=>x[0]),'bqPanels'];
     const signature=()=>JSON.stringify(inputs.map(id=>[get(id)?.value,get(id)?.checked]));
     reviewed.addEventListener('change',()=>{
@@ -531,7 +532,7 @@
     const get=id=>doc.getElementById(id);
     const reviewed=get('bqCarryOffer'), status=get('bqCarryOfferStatus'), offer=get('quoted');
     if (!reviewed || !status || !offer) return null;
-    const ids=['quoted','tier','service','workDescription','bqScope','bqPanels','bqMatchCards',
+    const ids=['quoted','tier','service','workDescription','bqScope','bqPanels','bqMatchCards','bqMatchTimeLimit',
       ...stages.flatMap(([id])=>[id,id+'Low',id+'High']),
       'hours','quoteMaterials','consumables','overhead','quoteUseJobFigures'];
     const signature=()=>JSON.stringify(ids.map(id=>[get(id)?.value,get(id)?.checked]));
@@ -588,6 +589,7 @@
     const ownerOffer=mountOwnerOffer(doc);
     const read = id => {
       const el = get(id);
+      if (id === 'bqMatchTimeLimit') return el?.checked ? 'yes' : '';
       if (id === 'bqMatchCards' && el?.validity?.badInput) return 'invalid';
       return el?.value ?? '';
     };
@@ -616,7 +618,7 @@
         return null;
       }
     }
-    for (const id of [...stages.map(x => x[0]), 'bqScope', 'bqPanels', 'hours', 'bqMatchCards']) {
+    for (const id of [...stages.map(x => x[0]), 'bqScope', 'bqPanels', 'hours', 'bqMatchCards','bqMatchTimeLimit']) {
       get(id)?.addEventListener('input', render);
       get(id)?.addEventListener('change', render);
     }
