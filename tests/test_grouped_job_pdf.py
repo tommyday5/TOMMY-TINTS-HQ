@@ -87,7 +87,8 @@ class GroupedJobPDFTests(unittest.TestCase):
         before = read_work_record(self.job)['revision']
         review = self.preview([self.job])
         links = re.findall(rb'href="([^"]+/preview/[^"]+)"', review.data)
-        self.assertEqual(len(links), 4)
+        self.assertEqual(len(links), 3)
+        self.assertIn(b'type="button" class="file-button" style="width:auto" data-pdf-print data-pdf-print-in-place', review.data)
         download = next(link.decode() for link in links if link.endswith(b'?download=1'))
         inline = next(link.decode() for link in links if not link.endswith(b'?download=1'))
         self.assertTrue(self.client.get(inline).headers['Content-Disposition'].startswith('inline;'))
