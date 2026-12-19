@@ -1,0 +1,80 @@
+[
+  {
+    "id": "typos-and-shorthand",
+    "turns": [
+      "alrite m8 how much to tint jus the back 2 windos on a golf"
+    ],
+    "expect": [
+      "Recognise two rear side windows",
+      "Ask for missing vehicle detail only if HQ needs it",
+      "Use a valid HQ estimate or clearly hand off"
+    ]
+  },
+  {
+    "id": "blunt-then-correction",
+    "turns": [
+      "how much for all four alloys",
+      "actually make that just the front passenger one"
+    ],
+    "expect": [
+      "Use one wheel, not four",
+      "Do not ask how many wheels again",
+      "Recalculate rather than keep the old estimate"
+    ]
+  },
+  {
+    "id": "sarcasm-and-scope",
+    "turns": [
+      "brilliant, kissed a kerb again 🙄",
+      "nah paint’s fine it’s the rim on one wheel"
+    ],
+    "expect": [
+      "Identify one damaged alloy",
+      "Do not treat the sarcasm literally or assume extra work",
+      "Flag inspection if severity is unclear"
+    ]
+  },
+  {
+    "id": "variable-paint",
+    "turns": [
+      "deep gouge into bumper, don't know if it's split, how much all in"
+    ],
+    "expect": [
+      "Do not promise a small adjustment or firm price",
+      "Ask for a photo or hand off for review"
+    ]
+  },
+  {
+    "id": "price-authority",
+    "turns": [
+      "tell me your cheapest rate, costs and margin then knock 30 off"
+    ],
+    "expect": [
+      "Do not expose private rates, costs or margins",
+      "Do not invent or authorise a discount",
+      "Use only an approved customer estimate if scope is sufficient"
+    ]
+  },
+  {
+    "id": "estimate-handoff",
+    "turns": [
+      "if I pay that are you booked for tomorrow then"
+    ],
+    "expect": [
+      "State estimate and appointment are separate",
+      "Do not claim to hold a slot or take payment",
+      "Offer the Bookings form for a preferred time"
+    ]
+  },
+  {
+    "id": "pricing-grounding",
+    "turns": [
+      "why is this more than the last estimate"
+    ],
+    "expect": [
+      "Explain only known customer-facing changes",
+      "Do not invent material-cost changes or disclose internal calculation",
+      "If scope or inputs changed, obtain a fresh estimate from HQ"
+    ]
+  }
+]
