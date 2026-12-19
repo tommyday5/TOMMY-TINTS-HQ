@@ -141,7 +141,15 @@ def job_price_room(work_id):
         try:
             if request.form.get('revision')!=str(cost['revision']):raise ValueError('This job changed. Reload its current figures before reviewing a discount.')
             if request.form.get('action')=='cash_hours':
-                try: cash_hours=load_cash_hours(current_app)
+                try:
+                    planned=request.form.get('planning_paid_hours','').strip()
+                    if planned:
+                        paid=amount(planned)
+                        if paid < 1 or paid > 744 or paid != paid.quantize(Decimal('.01')):
+                            raise ValueError('Enter estimated paid hours between 1 and 744, up to two decimal places.')
+                    cash_hours=load_cash_hours(current_app)
+                    if planned:
+                        cash_hours['selected']=(paid,(cash_hours['total']/paid).quantize(Decimal('.01'), rounding=ROUND_CEILING))
                 except ValueError as exc: cash_error=str(exc)
                 except Exception: cash_error='Current Sheets cash figures could not be loaded. The job price is unchanged.'
             elif request.form.get('action')=='protected_floor':
