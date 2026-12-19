@@ -159,7 +159,7 @@ class GroupedJobPDFTests(unittest.TestCase):
         contents = ' '.join(page.extract_text() for page in doc.pages)
         self.assertIn('Additional damage noticed', contents)
         self.assertIn('Scuff on rear door <inspect>', contents)
-        self.assertIn('Recorded job price', contents)
+        self.assertIn('Recorded job total before payments', contents)
         self.assertIn('550.00', contents)
         self.assertNotIn('PRIVATE SECRET', contents)
         self.assertTrue(any(img.image.size == (48,96) for page in doc.pages for img in page.images))
@@ -475,8 +475,8 @@ class GroupedJobPDFTests(unittest.TestCase):
             self.assertEqual(pdf.mimetype, "application/pdf")
             for rendered in (review.get_data(as_text=True),
                     " ".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf.data)).pages)):
-                for expected in ("45.50", "8.63", "54.13", "4.13", "50.00",
-                                 "Above recorded job price", "not amount due"):
+                for expected in ("45.50", "8.63", "54.13", "50.00",
+                                 "Recorded job total before payments", "not an extra charge"):
                     self.assertIn(expected, rendered)
                 for private in ("PRIVATE LABOUR", "PRIVATE SUPPLIER", "15.60"):
                     self.assertNotIn(private, rendered)
@@ -535,7 +535,7 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertGreater(len(pages), 1)
         for number, page in enumerate(pages, 1):
             self.assertIn("(TOMMY TINTS LTD)", page)
-            self.assertIn("(Work breakdown)", page)
+            self.assertIn("(Job breakdown)", page)
             self.assertIn(f"(Page {number})", page)
             self.assertRegex(page, r"/FormXob\.[0-9a-f]+ Do")
         document = "\n".join(pages)
@@ -632,3 +632,86 @@ class GroupedJobPDFTests(unittest.TestCase):
         self.assertIn(b'0 of 20 jobs selected', cleared.data)
         self.assertNotIn(self.second.encode(), cleared.data)
         self.assertNotIn(b'jobs=', search.data)
+
+    def test_signed_additional_work_revises_pdf_summary_but_not_job_price(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        agreement = uuid.uuid4().hex
+        path = '/hq/work/' + self.job + '/agreements'
+        draft = dict(csrf='test', confirm='yes', agreement=agreement, action='save',
+                     title='Outside scope approval', terms='private terms',
+                     original_price='200.00', extra_price='45.30', extra_scope='Rear trim repair')
+
+        def save(rev, **values):
+            return self.client.post(path, data=dict(draft | values, revision=str(rev), operation=uuid.uuid4().hex))
+
+        def pdf_text(url):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200)
+            return ' '.join(x.extract_text() for x in PdfReader(BytesIO(r.data)).pages)
+
+        self.assertEqual(save(0, status='draft').status_code, 303)
+        stale = self.inline_link(self.job)
+        self.assertNotIn('Rear trim repair', pdf_text(stale))
+        evidence = dict(status='owner_reported_signoff', evidence_ref='private approval reference', reported_date='2020-01-01')
+        self.assertEqual(save(1, **evidence).status_code, 303)
+        self.assertEqual(self.client.get(stale).status_code, 409)
+        view = self.preview([self.job]).get_data(as_text=True)
+        self.assertIn('Rear trim repair', view)
+        doc = pdf_text(self.inline_link(self.job))
+        for val in ('Original agreed price', '200.00', 'Rear trim repair', '45.30', '245.30'):
+            self.assertIn(val, doc)
+        for val in ('private terms', 'private approval reference', 'amount due'):
+            self.assertNotIn(val, doc)
+        self.assertEqual(save(2, extra_price='46', **evidence).status_code, 409)
+        self.assertEqual(save(0, agreement=uuid.uuid4().hex, **evidence).status_code, 303)
+        conflicted = pdf_text(self.inline_link(self.job))
+        self.assertIn('Needs confirmation', conflicted)
+        self.assertNotIn('245.30', conflicted)
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT price_pence FROM hq_work_records WHERE id=?', (self.job,)).fetchone()[0], 55000)
+
+    def test_dated_job_payment_review_controls_due_and_invalidates_exports(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        path = '/hq/work/' + self.job + '/agreements'
+        def read(url):
+            file = self.client.get(url)
+            self.assertEqual(file.status_code,200)
+            return ' '.join(p.extract_text() for p in PdfReader(BytesIO(file.data)).pages)
+
+        def review(rev, received, **overrides):
+            data = dict(csrf='test',confirm='yes',action='payment-review',operation=uuid.uuid4().hex,
+                        payment_revision=str(rev),received=received,effective_date='2026-01-01',
+                        payment_evidence='private bank check')
+            return self.client.post(path,data=data | overrides)
+
+        self.assertEqual(review(0, '-1').status_code,409)
+        self.assertEqual(review(0, '0', payment_evidence='').status_code,409)
+        self.assertEqual(review(0, '25.30').status_code,303)
+        fallback = read(self.inline_link(self.job))
+        self.assertIn('Payments received', fallback)
+        self.assertNotIn('Amount due', fallback)
+        signed = self.client.post(path,data=dict(csrf='test',confirm='yes',action='save',operation=uuid.uuid4().hex,
+                        agreement=uuid.uuid4().hex, revision='0', title='Job agreement', terms='Agreed',
+                        status='owner_reported_signoff',evidence_ref='private proof',reported_date='2020-01-01',
+                        original_price='200',extra_price='45.30',extra_scope='Trim'))
+        self.assertEqual(signed.status_code,303)
+        stale = self.inline_link(self.job)
+        shown = read(stale)
+        for phrase in ('Payments received as at 2026-01-01', '25.30', 'Amount due as at 2026-01-01', '220.00'):
+            self.assertIn(phrase,shown)
+        self.assertNotIn('private bank check',shown)
+        self.assertEqual(review(0, '20').status_code,409)
+        self.assertEqual(review(1, '0').status_code,303)
+        self.assertEqual(self.client.get(stale).status_code,409)
+        zero = read(self.inline_link(self.job))
+        self.assertIn('Amount due',zero)
+        self.assertIn('245.30',zero)
+        self.assertEqual(review(2, '246').status_code,303)
+        overpaid = read(self.inline_link(self.job))
+        self.assertIn('Payment exceeds job total by',overpaid)
+        self.assertIn('0.70',overpaid)
+        self.assertIn('0.00',overpaid)
+        self.assertEqual(review(3, '').status_code,303)
+        self.assertNotIn('Amount due',read(self.inline_link(self.job)))
