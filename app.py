@@ -398,6 +398,9 @@ async function loadJobCards(){
    const editWork=document.createElement("a");
    editWork.className="button primary";editWork.textContent=["draft","ready_for_review","approved","in_progress"].includes(job.status)?"Edit job work":"View job work";
    editWork.href=scopeUrl+"work-list";actions.append(editWork);
+   const jobPhotos=document.createElement("a");
+   jobPhotos.className="button";jobPhotos.textContent="Job photos";
+   jobPhotos.href=scopeUrl+"photos";actions.append(jobPhotos);
    if(approved){
     const documentLink=document.createElement("a");
     documentLink.className="button";documentLink.textContent="Print or share customer PDF";

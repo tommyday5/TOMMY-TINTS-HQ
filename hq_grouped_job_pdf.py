@@ -25,6 +25,7 @@ from hq_work_expenses import _tables as expense_tables
 from hq_work_cost_overview import cost_overview_in_snapshot
 from hq_work_progress import WORK_STAGES
 from hq_job_agreements import tables as agreement_tables, payment_review
+from hq_job_photos import list_job_photos, read_job_photos, save_job_photos
 from hq_job_pdf_evidence import MAX_EVIDENCE_REQUEST, prepare_photos, read_preview, remove_preview, save_preview
 
 ID = re.compile(r'[0-9a-f]{32}\Z')
@@ -338,7 +339,7 @@ def grouped_job_breakdown():
     offset_value = request.args.get('offset', '0')
     selected = []
     rows = token = error = None
-    photo_upload_failed = False
+    photo_upload_failed = photos_saved = photos_from_gallery = False
     materials = False
     usage = False
     evidence = None
@@ -381,7 +382,7 @@ def grouped_job_breakdown():
         action = request.form.get('action', 'preview')
         if photo_upload != (action == 'evidence'):
             abort(400)
-        if action not in ('pdf', 'preview', 'preview_file', 'search', 'next', 'previous', 'clear', 'evidence', 'remove_evidence'):
+        if action not in ('pdf', 'preview', 'preview_file', 'search', 'next', 'previous', 'clear', 'evidence', 'remove_evidence', 'save_job_photos', 'use_job_photos'):
             abort(400)
         query = request.form.get('q', query)
         offset_value = request.form.get('offset', offset_value)
@@ -392,12 +393,12 @@ def grouped_job_breakdown():
             if action == 'pdf':
                 payload = signer().loads(request.form.get('preview', ''), max_age=900)
                 return _reviewed_pdf(payload, customer_id, attachment=True)
-            if action in ('evidence', 'remove_evidence'):
+            if action in ('evidence', 'remove_evidence', 'save_job_photos', 'use_job_photos'):
                 payload = signer().loads(request.form.get('preview', ''), max_age=900)
                 actor = hashlib.sha256(session['hq_sid'].encode()).hexdigest()
                 if payload['actor'] != actor or payload['customer_id'] != customer_id:
                     abort(403)
-                if len(payload['ids']) != 1 or bool(payload.get('evidence')) != (action == 'remove_evidence'):
+                if len(payload['ids']) != 1 or bool(payload.get('evidence')) != (action in ('remove_evidence', 'save_job_photos')):
                     abort(400)
                 selected, materials, usage = payload['ids'], payload['materials'], payload.get('usage', False)
                 if action == 'remove_evidence':
@@ -411,10 +412,25 @@ def grouped_job_breakdown():
                     abort(409, "Job changed. Reopen the job preview before adding photos.")
                 rows = snapshot
                 token = _review_token(rows, selected, materials, usage, customer_id)
-                evidence = prepare_photos(request.files.getlist('photos'), request.form.get('evidence_note', ''))
                 cipher = _preview_cipher(b"hq-job-pdf-evidence-v1\0")
-                identifier = save_preview(cipher, actor, selected[0], *evidence)
-                token = signer().dumps(dict(signer().loads(token), evidence=identifier))
+                if action == 'save_job_photos':
+                    if payload.get('from_gallery'):
+                        abort(400)
+                    identifier = payload['evidence']
+                    evidence = read_preview(cipher, identifier, actor, selected[0])
+                    save_job_photos(selected[0], *evidence)
+                    photos_saved = True
+                elif action == 'use_job_photos':
+                    photos_from_gallery = True
+                    ids = request.form.getlist('saved_photos')
+                    # Saved captions are private notes; no automatic export to a customer.
+                    evidence = ('', read_job_photos(selected[0], ids))
+                    identifier = save_preview(cipher, actor, selected[0], *evidence)
+                else:
+                    evidence = prepare_photos(request.files.getlist('photos'), request.form.get('evidence_note', ''))
+                    identifier = save_preview(cipher, actor, selected[0], *evidence)
+                token = signer().dumps(dict(signer().loads(token), evidence=identifier,
+                                         from_gallery=photos_from_gallery))
             if action == 'clear':
                 selected = []
             if any(not ID.fullmatch(i) for i in selected) or len(set(selected)) != len(selected):
@@ -436,8 +452,8 @@ def grouped_job_breakdown():
                 offset_value = str(max(0, int(offset_value) + direction * PICKER_PAGE_SIZE))
         except (OSError, sqlite3.Error):
             abort(503)
-        except (ValueError, KeyError, BadSignature) as exc:
-            photo_upload_failed = action == 'evidence'
+        except (ValueError, LookupError, KeyError, BadSignature) as exc:
+            photo_upload_failed = action in ('evidence', 'use_job_photos')
             evidence = None
             error = ('Preview expired or invalid. Select and preview jobs again.'
                      if isinstance(exc, BadSignature) else str(exc))
@@ -472,6 +488,13 @@ def grouped_job_breakdown():
     elif origin == 'job_card':
         origin_url = '/?page=jobs&job_id=' + origin_job
         origin_label = 'Back to job card'
+    saved_photos = []
+    if rows and token and len(rows) == 1 and not evidence:
+        try:
+            saved_photos = list_job_photos(rows[0]['id'])
+        except (OSError, sqlite3.Error):
+            # A missing photo store must not block existing customer PDFs.
+            pass
     visible = {job['id'] for job in page['records']}
     response = current_app.make_response(render_template(
         'hq_grouped_job_pdf.html', page=page, rows=rows, token=token, materials=materials, usage=usage,
@@ -479,7 +502,7 @@ def grouped_job_breakdown():
         evidence=(evidence[0], [base64.b64encode(data).decode('ascii') for data, _, _ in evidence[1]])
         if evidence else None,
         preview_file_url=_file_url(token) if token and not photo_upload_failed else None,
-        photo_upload_failed=photo_upload_failed,
+        photo_upload_failed=photo_upload_failed, photos_saved=photos_saved, saved_photos=saved_photos, photos_from_gallery=photos_from_gallery,
         customer_name=customer_name, selected=selected,
         origin=origin, origin_job=origin_job, origin_url=origin_url, origin_label=origin_label,
         off_page=[i for i in selected if i not in visible]))
