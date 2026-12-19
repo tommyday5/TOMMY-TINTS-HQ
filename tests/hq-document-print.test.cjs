@@ -6,17 +6,19 @@ const {File} = require('node:buffer');
 const source = fs.readFileSync('static/hq-document-print.js', 'utf8');
 
 function fixture({ ios = false, unsupported = false, error, file = '%PDF-example',
-  mime = 'application/pdf', ok = true, form = true } = {}) {
+  mime = 'application/pdf', ok = true, form = true, stayInHq = false } = {}) {
   let prints = 0, shares = 0;
   const requests = [];
   const node = (href = '/hq/preview/private.pdf') => ({
     href, textContent: 'Share PDF…', target: '_blank', rel: 'noopener noreferrer',
     attrs: new Set(), addEventListener(_, click) {this.run = click;},
-    setAttribute(name) {this.attrs.add(name);}, removeAttribute(name) {this.attrs.delete(name);},
+    hasAttribute(name) {return this.attrs.has(name);}, setAttribute(name) {this.attrs.add(name);}, removeAttribute(name) {this.attrs.delete(name);},
     async tap() {let stopped = false; await this.run?.({preventDefault(){stopped = true;}});return stopped;}
   });
   const nodes = {open:node(), print:node(), share:node(), download:node('/hq/preview/private.pdf?download=1')};
   const status = {};
+  const shared = [];
+  if (stayInHq) nodes.print.attrs.add('data-pdf-print-in-place');
   nodes.download.attrs.add('download');
   let pagehide;
   const actions = {
@@ -26,13 +28,13 @@ function fixture({ ios = false, unsupported = false, error, file = '%PDF-example
   };
   const window = {print(){prints++;},addEventListener(_, listener){pagehide = listener;}};
   const navigator = {userAgent:ios ? 'iPhone' : '', canShare:()=>!unsupported,
-    async share(data){assert.equal(data.files[0].type, 'application/pdf'); shares++; if(error) throw error;}};
+    async share(data){assert.equal(data.files[0].type, 'application/pdf'); shares++; shared.push(await data.files[0].text()); if(error) throw error;}};
   vm.runInNewContext(source, {document:{querySelectorAll(s){return s === '[data-hq-pdf-actions]' ? [actions] : [];}, getElementById:()=>status},
     navigator, window, File, FormData: class {}, fetch: async (url, options) => {
       requests.push({url, options});
       return {ok, headers:{get:()=>mime}, blob:async()=>new Blob([file])};
     }});
-  return {nodes, status, pagehide, requests, prints:()=>prints, shares:()=>shares};
+  return {nodes, status, pagehide, requests, shared, prints:()=>prints, shares:()=>shares};
 }
 
 test('iPhone Print and Download keep a directly usable PDF link with action instructions', async () => {
@@ -92,4 +94,24 @@ test('failed, non-PDF, and falsely labelled responses cannot be shared', async (
     assert.match(t.status.textContent,/Open PDF/);
     assert.equal(t.nodes.share.attrs.has('aria-busy'),false);
   }
+});
+
+test('grouped iPhone Print never navigates and shares the exact reviewed PDF on second tap', async () => {
+  for (const file of ['%PDF-plain','%PDF-with-evidence']) {
+    const t=fixture({ios:true,stayInHq:true,file});
+    assert.equal(await t.nodes.print.tap(),true);
+    assert.equal(t.shares(),0);
+    assert.equal(t.requests[0].options.method,'POST');
+    assert.match(t.nodes.print.textContent,/Open print options/);
+    assert.equal(await t.nodes.print.tap(),true);
+    assert.deepEqual(t.shared,[file]);
+    assert.equal(t.prints(),0);
+    assert.match(t.status.textContent,/cannot confirm printing/);
+  }
+});
+test('grouped iPhone Print without native share prints in place instead of opening the PDF', async () => {
+  const t=fixture({ios:true,stayInHq:true,unsupported:true});
+  assert.equal(await t.nodes.print.tap(),true);
+  assert.equal(t.prints(),1);
+  assert.equal(t.requests.length,0);
 });
