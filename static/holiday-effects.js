@@ -3,9 +3,9 @@
   const now = new Date();
   if (now.getMonth() !== 11 || now.getDate() < 12 || now.getDate() > 26) return;
   const expires = new Date(now.getFullYear(), 11, 27).getTime();
-  const anchor = document.querySelector('[data-holiday-anchor]');
+  const anchor = document.querySelector('[data-holiday-anchor]') || document.querySelector('#overview .dashboard-intro');
   if (!anchor || document.querySelector('.holiday-snow')) return;
-  const key = 'holiday-effects-2026:' + anchor.dataset.holidayAnchor;
+  const key = 'holiday-effects-2026:' + (anchor.dataset.holidayAnchor || 'owner');
   let enabled = true;
   try { enabled = localStorage.getItem(key) !== 'off'; } catch (_) {}
   const tools = document.createElement('div'); tools.className = 'holiday-tools';
