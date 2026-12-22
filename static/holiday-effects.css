@@ -1,0 +1,10 @@
+.holiday-snow[hidden],.holiday-hat[hidden]{display:none!important}
+.holiday-logo-wrap{position:relative;display:inline-flex;flex:none;align-items:center;overflow:visible}
+.holiday-hat{position:absolute;width:clamp(20px,65%,48px);height:auto;top:-22%;right:-8%;transform:rotate(14deg);pointer-events:none;z-index:1;filter:drop-shadow(0 1px 2px #0008)}
+.holiday-tools{display:flex;align-items:center;justify-content:flex-end;position:relative;gap:.35rem;margin:.1rem 0 .35rem}
+.holiday-toggle{position:relative;z-index:1;min-height:44px;border:1px solid #858993;background:transparent;color:inherit;border-radius:.65rem;padding:.25rem .65rem;font:600 .78rem system-ui;cursor:pointer}
+.holiday-snow{position:fixed;inset:0;z-index:30;overflow:hidden;pointer-events:none;opacity:.52;mask-image:linear-gradient(180deg,#000, #000 66%,transparent);background-image:radial-gradient(circle at 8% 21%,#ecf6ff 1px,transparent 1.8px),radial-gradient(circle at 32% 47%,#ecf6ff 1px,transparent 1.8px),radial-gradient(circle at 57% 19%,#ecf6ff 1.2px,transparent 2px),radial-gradient(circle at 85% 73%,#ecf6ff 1px,transparent 1.8px);background-size:154px 116px}
+@media(prefers-reduced-motion:no-preference){.holiday-snow{animation:holiday-soft-snow 4.5s linear 1 both}}
+@media(prefers-reduced-motion:reduce){.holiday-snow{display:none}}
+@keyframes holiday-soft-snow{from{background-position:0 -35px}to{background-position:12px 29px}}
+@media print{.holiday-tools,.holiday-hat,.holiday-snow{display:none}}

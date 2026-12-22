@@ -8,7 +8,7 @@ const take=(start,end)=>{const a=html.indexOf(start),b=html.indexOf(end,a);asser
 const state=take('const requestRetryKeys = new Map();','const selections = new Set();');
 const navigation=take('$("previous").onclick=', '$("next").onclick=');
 const restart=take('$("restart").onclick=', 'const parts=new Intl.DateTimeFormat');
-const submit=take('const contactInputs=', '</script><script id="holiday-2026-script">');
+const submit=take('const contactInputs=', '</script>');
 const run=new Function('fetch','crypto',`
 const elements = new Map();
 const $=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',className:'',checked:false,disabled:false,addEventListener(n,fn){this[n]=fn},removeAttribute(){},setAttribute(){},focus(){},checkValidity(){return true}});return elements.get(id)};
