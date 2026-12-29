@@ -14,7 +14,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <nav><a href="/hq/customers">← Customer directory</a> · <a href="/hq/profile-change-requests">Profile corrections</a></nav>
 <h1>Customer availability request inbox</h1>
 <p>Review preferences against your actual calendar and workload. Offers are tentative. After customer acceptance, only the owner may confirm a one-hour or longer HQ appointment, following a separate check of Google Calendar, Square and other commitments. <strong>HQ confirmation never creates or changes external calendar appointments, sends messages or takes payments.</strong></p>
-{% if saved %}<div class="card" role="status">Owner decision saved in the HQ database. No external calendar entry, message or payment was created.</div>{% endif %}
+{% if saved %}<div class="card" role="status">Showing the current HQ request records below. Review the recorded decision and booking status.</div>{% endif %}
 {% if error %}<div class="card alert" role="alert">{{ error }}</div>{% endif %}
 {% for item in items %}<article class="card">
 <h2>{{ item.customer_name }} · {{ item.service }}</h2>
