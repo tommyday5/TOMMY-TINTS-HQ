@@ -2002,6 +2002,9 @@ def public_customer_request():
         return jsonify(reference=request_id,status="received",confirmed_booking=False), 201
     except (ValueError,TypeError) as exc:
         return jsonify(error=str(exc)), 400
+    except (sqlite3.Error, OSError):
+        # A failed or uncertain save is not a receipt; retain the same retry identity.
+        return jsonify(error="Customer request could not be confirmed. Please retry without changing your details."), 503
 
 @app.get("/api/hq/customer-requests")
 @required

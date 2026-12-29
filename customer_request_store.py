@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -13,9 +14,36 @@ SERVICES = {"Residential Window Tinting","Window Tinting","Vehicle Wrapping","Bo
 KINDS = {"booking","quote"}
 
 def storage_ready():
-    """Public submissions require a deliberately configured persistent storage path."""
-    path = os.environ.get("HQ_DATA_DIR", "").strip()
-    return bool(path) and Path(path).is_absolute() and not Path(path).resolve().is_relative_to(Path("/tmp"))
+    """Public submissions require one unambiguous, deliberately configured persistent storage path."""
+    path = os.environ.get("HQ_DATA_DIR", "")
+    if not path or path != path.strip():
+        return False
+    root = Path(path)
+    if not root.is_absolute():
+        return False
+    try:
+        if root.resolve().is_relative_to(Path("/tmp")):
+            return False
+        # A missing directory can be created by the existing writer, but an
+        # existing file, non-directory ancestor or broken symlink cannot.
+        for candidate in (root, *root.parents):
+            try:
+                if not stat.S_ISDIR(candidate.stat().st_mode):
+                    return False
+                break
+            except FileNotFoundError:
+                if candidate.is_symlink():
+                    return False
+        else:
+            return False
+        # SQLite must use the canonical database file, not a directory, special
+        # file or symlink that can redirect records or split journal identity.
+        try:
+            return stat.S_ISREG((root / "customer_requests.sqlite3").lstat().st_mode)
+        except FileNotFoundError:
+            return True
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 def connect():
     root = Path(os.environ.get("HQ_DATA_DIR", "/tmp/tommy-tints-hq"))
