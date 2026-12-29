@@ -86,6 +86,25 @@ class AvailabilityRequestTests(unittest.TestCase):
         data.update(extras)
         return data
 
+    def test_saved_query_alone_never_claims_a_saved_decision(self):
+        self.owner_login()
+        self.signin(self.customer,self.customer_id)
+        before_customer=customer_availability_snapshot(self.customer_id)
+        before_owner=owner_availability_snapshot()
+        self.assertEqual(before_customer[1], [])
+        self.assertEqual(before_owner, [])
+        customer=self.customer.get("/customer/availability?saved=1")
+        owner=self.owner.get("/hq/availability-requests?saved=1")
+        self.assertEqual((customer.status_code,owner.status_code),(200,200))
+        self.assertIn(b"Showing your current request records below",customer.data)
+        self.assertIn(b"Showing the current HQ request records below",owner.data)
+        self.assertNotIn(b"Your response has been saved",customer.data)
+        self.assertNotIn(b"Owner decision saved in the HQ database",owner.data)
+        self.assertNotIn(b"Your appointment is confirmed in Tommy Tints HQ",customer.data)
+        self.assertNotIn(b"HQ-confirmed appointment:",owner.data)
+        self.assertEqual(customer_availability_snapshot(self.customer_id),before_customer)
+        self.assertEqual(owner_availability_snapshot(),before_owner)
+
     def test_private_customer_to_owner_tentative_offer_and_withdrawal(self):
         self.assertEqual(self.customer.get("/customer/availability").status_code,302)
         self.assertEqual(self.owner.get("/hq/availability-requests").status_code,302)

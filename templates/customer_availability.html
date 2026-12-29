@@ -13,7 +13,7 @@ button.alt{background:#333842;border-color:#90949b}button:focus-visible,a:focus-
 <nav><a href="/customer/account">← My account</a> · <a href="/book">Tommy Tints Bookings</a></nav>
 <h1>Request an appointment preference</h1>
 <p>You can request a preferred date for approved work. This does <strong>not</strong> reserve an appointment. Tommy Tints must review it, check actual availability, and confirm any booking separately. No payment is taken.</p>
-{% if saved %}<div class="card" role="status">Your response has been saved. Only the owner can confirm an appointment in HQ.</div>{% endif %}
+{% if saved %}<div class="card" role="status">Showing your current request records below. Only the owner can confirm an appointment in HQ.</div>{% endif %}
 {% if error %}<div class="card alert" role="alert">{{ error }}</div>{% endif %}
 <section class="card"><h2>New availability request</h2>
 {% if works %}
