@@ -280,6 +280,19 @@ class AvailabilityRequestTests(unittest.TestCase):
         self.assertEqual(self.customer.post("/customer/availability",
                          data={**response,"revision":"2"}).status_code,303)
         self.assertIn(b"You declined this offer",self.customer.get("/customer/availability").data)
+        # A delayed withdrawal from the preceding offer page must not rewrite
+        # the already-declined response, even when its revision matches.
+        self.assertEqual(self.customer.post("/customer/availability",data={
+            "csrf":csrf,"action":"withdraw","request_id":ref,"revision":"2",
+        }).status_code,409)
+        historical=next(r for r in owner_availability_snapshot() if r["id"]==ref)
+        self.assertEqual((historical["status"],historical["revision"],
+                          historical["customer_decision"],historical["booking_status"]),
+                         ("offered",2,"declined",None))
+        self.assertIn(b"You declined this offer",self.customer.get("/customer/availability").data)
+        with connect() as db:
+            self.assertEqual(db.execute("""SELECT COUNT(*) FROM hq_portal_availability_events
+                WHERE request_id=? AND action='withdrawn'""",(ref,)).fetchone()[0],0)
         self.assertEqual(self.customer.post("/customer/availability",
                          data=self.payload(csrf)).status_code,303)
         self.assertEqual(len(owner_availability_snapshot()),2)
@@ -355,6 +368,17 @@ class AvailabilityRequestTests(unittest.TestCase):
             **cancel,"cancel_reason":"Different reason"
         }).status_code,409)
         self.assertIn(b"Your HQ appointment was cancelled",self.customer.get("/customer/availability").data)
+        # A delayed withdrawal or confirmation must not rewrite a cancelled booking's history.
+        self.assertEqual(self.customer.post("/customer/availability",data={
+            "csrf":customer_csrf,"action":"withdraw","request_id":ref,"revision":"1",
+        }).status_code,409)
+        self.assertEqual(self.owner.post("/hq/availability-requests",data=confirm).status_code,409)
+        historical=next(r for r in owner_availability_snapshot() if r["id"]==ref)
+        self.assertEqual((historical["status"],historical["revision"],historical["booking_status"]),
+                         ("offered",1,"cancelled"))
+        with connect() as db:
+            self.assertEqual(db.execute("""SELECT COUNT(*) FROM hq_portal_availability_events
+                WHERE request_id=? AND action='withdrawn'""",(ref,)).fetchone()[0],0)
         self.assertEqual(self.customer.post("/customer/availability",
                          data=self.payload(customer_csrf)).status_code,303)
         self.assertEqual(self.owner.post("/hq/availability-requests",data=conflict).status_code,303)
