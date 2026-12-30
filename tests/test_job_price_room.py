@@ -21,6 +21,16 @@ class PriceRoomTests(unittest.TestCase):
   with self.assertRaises(ValueError):calculate_for_work(self.data(other='15'),dict(cost,partial_known_three_ledger_pence=60000))
   missing=dict(labour_minutes=0,material_known_pence=None,expense_known_pence=None,partial_known_three_ledger_pence=None)
   self.assertEqual(calculate_for_work(self.data(),missing)['floor'],509)
+ def test_planned_direct_costs_cannot_hide_recorded_labour_shortfall(self):
+  from decimal import Decimal
+  cost=dict(labour_minutes=60,labour_known_pence=10000,material_known_pence=0,expense_known_pence=0,partial_known_three_ledger_pence=10000)
+  values=self.data(hours='1',materials='100',other='20',monthly='0',rate='1',offer='121')
+  for changes in ({},{'rate':'99.99','offer':'219.99'},{'rate':'0','materials':'100.004'}):
+   with self.assertRaisesRegex(ValueError,'recorded labour plus all expected direct costs'):
+    calculate_for_work(dict(values,**changes),cost)
+  for changes,expected in (({'rate':'100','offer':'220'},'220.00'),({'rate':'100','materials':'100.004','offer':'220.01'},'220.01'),({'monthly':'10000','offer':'220'},'220.00'),({'rate':'120','offer':'250'},'240.00')):
+   self.assertEqual(calculate_for_work(dict(values,**changes),cost)['floor'],Decimal(expected))
+  self.assertEqual(calculate_for_work(values,dict(cost,labour_known_pence=None))['floor'],121)
  def test_invalid_missing_and_capacity(self):
   for kw in ({'other':''},{'capacity':'0'},{'hours':'0'},{'offer':'NaN'},{'materials':'-1'}):
    with self.assertRaises(ValueError):calculate(self.data(**kw))

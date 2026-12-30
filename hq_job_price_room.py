@@ -44,6 +44,13 @@ def calculate_for_work(values, cost):
         known = cost.get(key)
         if known is not None and amount(values[field]) * 100 < known:
             raise ValueError(f'Expected total {label} cannot be below the recorded known cost of £{Decimal(known) / 100:.2f}. Review the cost ledger.')
+    # Planned materials/expenses cannot compensate for an underfunded labour allowance.
+    labour_known = cost.get('labour_known_pence')
+    if labour_known is not None:
+        required = (Decimal(labour_known) / 100 + amount(values['materials'])
+                    + amount(values['other'])).quantize(Decimal('.01'), rounding=ROUND_CEILING)
+        if result['floor'] < required:
+            raise ValueError('The planning floor must cover recorded labour plus all expected direct costs. Review labour recovery.')
     known = cost.get('partial_known_three_ledger_pence')
     if known is not None and result['floor'] * 100 < known:
         raise ValueError('The entered planning floor is below the known recorded job costs. Review labour recovery and direct costs.')
