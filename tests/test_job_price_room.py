@@ -136,3 +136,40 @@ class PriceRoomTests(unittest.TestCase):
     rendered=c.post(path,data=post).get_data(as_text=True)
     self.assertIn('Connect Google Sheets',rendered);self.assertNotIn('70.03',rendered)
    with connect() as db:self.assertEqual(db.execute('SELECT revision FROM hq_work_records WHERE id=?',(job,)).fetchone()[0],0)
+
+ def test_planning_route_rejects_labour_under_recovery_and_preserves_native_record(self):
+  from hq_work_time import append_work_time
+  from hq_work_cost_overview import cost_overview_snapshot
+  with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HQ_DATA_DIR=d,HQ_SESSION_SECRET='test',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test',HQ_ALLOWED_GOOGLE_EMAIL='owner@example.invalid'),app.app_context():
+   job=create_test_job();c=app.test_client();path='/hq/work/'+job+'/price-room'
+   with connect() as db:db.execute("UPDATE hq_work_records SET status='in_progress',price_pence=25000 WHERE id=?",(job,))
+   append_work_time(job,dict(operation_id=uuid.uuid4().hex,minutes='60',stage='repair',hourly_cost_pence='10000'),0,'owner')
+   before=cost_overview_snapshot(job)
+   self.assertEqual(before['labour_known_pence'],10000)
+   self.assertEqual(before['labour_minutes'],60)
+   self.assertEqual(before['revision'],1)
+   self.assertEqual(c.get(path).status_code,302)
+   with c.session_transaction() as s,auth_db() as db:s.update(hq_sid=issue_session(db,'owner'),csrf='test',google_sub='owner')
+   form=dict(self.data(hours='1',materials='100',other='20',monthly='0',rate='1',offer='121'),csrf='test',revision='1',confirm='yes')
+   denied=c.post(path,data=form)
+   self.assertEqual(denied.status_code,200)
+   self.assertIn('no-store',denied.headers['Cache-Control'])
+   self.assertIn(b'recorded labour plus all expected direct costs',denied.data)
+   self.assertNotIn(b'Within your entered planning floor',denied.data)
+   self.assertNotIn(b'Below your entered planning floor',denied.data)
+   self.assertNotIn(b'id="hardFloorSlider"',denied.data)
+   self.assertIn(b'name="materials" type="number" min="0" step="any" value="100"',denied.data)
+   self.assertIn(b'name="other" type="number" min="0" step="any" value="20"',denied.data)
+   self.assertIn(b'name="rate" type="number" min="0" step="any" value="1"',denied.data)
+   accepted=c.post(path,data=form|{'rate':'100','offer':'220'})
+   self.assertEqual(accepted.status_code,200)
+   self.assertIn(b'Within your entered planning floor',accepted.data)
+   self.assertIn('£220.00'.encode(),accepted.data)
+   self.assertNotIn(b'id="hardFloorSlider"',accepted.data)
+   rounded=c.post(path,data=form|{'rate':'100','materials':'100.004','offer':'220.01'})
+   self.assertIn('£220.01'.encode(),rounded.data)
+   protected=c.post(path,data=dict(csrf='test',revision='1',action='protected_floor',actual_complete='yes',vat_percent='0',reviewed_total='100'))
+   self.assertIn(b'id="hardFloorSlider" type="range" min="10000" max="25000"',protected.data)
+   after=cost_overview_snapshot(job)
+   for key in ('revision','price_pence','labour_minutes','labour_known_pence','material_known_pence','expense_known_pence','partial_known_three_ledger_pence'):
+    self.assertEqual(before[key],after[key],key)
