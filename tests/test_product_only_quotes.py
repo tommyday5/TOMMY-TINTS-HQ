@@ -121,11 +121,31 @@ class ProductOnlyQuoteTests(unittest.TestCase):
             "csrf": "owner-fixture", "revision": "0", "status": "approved"
         }).status_code, 303)
         self.assertEqual(change_product_quote_status(self.ident, 0, "approved"), 1)
-        mine = self.mine.get("/customer/basket-requests").data
-        self.assertIn(b"Product-only HQ quote approved", mine)
-        self.assertIn(b"25.00", mine)
-        self.assertNotIn(b"8.00", mine)  # private product tariff
-        self.assertNotIn(b"4.00", mine)  # private product cost
+        for created_at in ("2026-12-31T15:35:18.009620+00:00",
+                           "2026-12-31T15:35:14.009620+00:00"):
+            with self.subTest(created_at=created_at):
+                # Force the exact timestamp collisions in the disposable fixture.
+                with connect() as db:
+                    db.execute("UPDATE hq_combined_baskets SET created_at=? WHERE id=?",
+                               (created_at, self.ident))
+                response = self.mine.get("/customer/basket-requests")
+                self.assertEqual(response.status_code, 200)
+                mine = response.data
+                self.assertIn(b"Product-only HQ quote approved", mine)
+                self.assertIn("£25.00".encode(), mine)
+                timestamp = created_at.encode("ascii")
+                self.assertEqual(mine.count(timestamp), 1)
+                # Exclude only the single known fixture timestamp, not arbitrary
+                # numbers, hidden fields, or other occurrences of these prices.
+                checked = mine.replace(timestamp, b"", 1)
+                for private in (b"8.00", b"4.00"):
+                    self.assertNotIn(private, checked)
+                    # Deliberate leak controls: the same assertion must detect
+                    # visible currency and unformatted hidden private values.
+                    for leak in (b"<p>\xc2\xa3" + private + b"</p>",
+                                 b'<input type="hidden" value="' + private + b'">'):
+                        with self.assertRaises(AssertionError):
+                            self.assertNotIn(private, checked + leak)
         self.assertNotIn(self.ident.encode(), self.other.get("/customer/basket-requests").data)
         self.assertEqual(self.owner.post(path + "/product-quote-status", data={
             "csrf": "owner-fixture", "revision": "0", "status": "withdrawn"
@@ -144,6 +164,53 @@ class ProductOnlyQuoteTests(unittest.TestCase):
         with commerce_db() as db:
             self.assertEqual(db.execute(
                 "SELECT stock FROM products WHERE id=?", (self.pid,)).fetchone()[0], 6)
+
+
+    def test_two_approved_quotes_are_visible_only_to_their_own_customer(self):
+        # Independent fixture: keep the existing lifecycle/event-count test unchanged.
+        second_name = "Synthetic Confined Product ZQ9"
+        second_pid = save_product({
+            "name": second_name, "variant": "unique", "description": "fixture",
+            "retail": 3199, "trade": 1203, "cost": 605, "stock": 4,
+            "delivery": 0, "published": 1})
+        second_ident = submit_combined(
+            self.stranger, uuid.uuid4().hex, None, "retail", [],
+            [{"id": second_pid, "quantity": 1}], "collection")
+        review_combined(second_ident, 0, "quoted", "37.81", "Separate approved offer")
+        self.owner_login()
+        for ident in (self.ident, second_ident):
+            path = "/hq/combined-enquiries/" + ident
+            created = self.owner.post(path + "/create-product-quote", data={
+                "csrf": "owner-fixture", "revision": "1"})
+            self.assertEqual(created.status_code, 303)
+            approved = self.owner.post(path + "/product-quote-status", data={
+                "csrf": "owner-fixture", "revision": "0", "status": "approved"})
+            self.assertEqual(approved.status_code, 303)
+        # Avoid incidental matches from fractional-second timestamps.
+        with connect() as db:
+            db.execute("UPDATE hq_combined_baskets SET created_at=? WHERE id=?",
+                       ("2026-12-31T16:00:00.000000+00:00", self.ident))
+            db.execute("UPDATE hq_combined_baskets SET created_at=? WHERE id=?",
+                       ("2026-12-31T16:01:00.000000+00:00", second_ident))
+        self.login_customer(self.mine, self.cid)
+        self.login_customer(self.other, self.stranger)
+        first = (self.ident, "Synthetic Film", "20.00", "25.00")
+        second = (second_ident, second_name, "31.99", "37.81")
+        for client, own, foreign in ((self.mine, first, second), (self.other, second, first)):
+            with self.subTest(customer=own[0][:8]):
+                response = client.get("/customer/basket-requests")
+                self.assertEqual(response.status_code, 200)
+                html = response.data
+                self.assertIn(("Request " + own[0][:8]).encode(), html)
+                self.assertIn(own[1].encode(), html)
+                self.assertIn(("£" + own[2]).encode(), html)
+                self.assertIn(("Product-only HQ quote approved: £" + own[3]).encode(), html)
+                for private in (foreign[0], foreign[0][:8], foreign[1],
+                                "£" + foreign[2], "£" + foreign[3]):
+                    self.assertNotIn(private.encode(), html)
+                # Also exclude numeric hidden price fields, not merely the currency HTML.
+                self.assertNotIn(foreign[2].encode(), html)
+                self.assertNotIn(foreign[3].encode(), html)
 
 
 if __name__ == "__main__":
