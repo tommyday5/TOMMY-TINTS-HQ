@@ -10,7 +10,7 @@ const navigation=take('$("begin").onclick=', '$("next").onclick=');
 const restart=take('$("restart").onclick=', 'const parts=new Intl.DateTimeFormat');
 const submit=take('const contactInputs=', '</script>');
 const run=new Function('fetch','crypto',`
-const window = {scrollTo(){}};
+const storage=new Map();const window = {scrollTo(){},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
 const elements = new Map();
 const $=id=>{if(!elements.has(id)){const classes=new Set(id==='home'?['hidden']:[]);elements.set(id,{value:'',textContent:'',className:'',checked:false,disabled:false,classList:{add(x){classes.add(x)},remove(x){classes.delete(x)},contains(x){return classes.has(x)}},addEventListener(n,fn){this[n]=fn},removeAttribute(){},setAttribute(){},replaceChildren(){this.cleared=true},focus(){},checkValidity(){return true}})}return elements.get(id)};
 let step=4,service='Window Tinting',requestKind='quote',requestIntakeEnabled=true,bookingDraftEdited=true;

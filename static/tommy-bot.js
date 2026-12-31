@@ -26,7 +26,7 @@ const formProblem=/missing or oversized|(?:can.t|cannot|won.t|unable to|trouble)
 const combined=/\b(multiple services|more than one service|same car|same visit|one quote|all three|all together)\b/i;
 // Route reported prior work before service discovery. These are navigation hints,
  // never assertions that a request, payment or appointment exists.
-const stateValues = new Set(['unknown','not_attempted','validation_rejected','outcome_unknown','receipt']);
+const stateValues = new Set(['unknown','not_attempted','validation_rejected','outcome_unknown','reload_outcome_unknown','receipt']);
 function localFormState(){
   try{
     const value=typeof window.bookingsFormState==='function'?window.bookingsFormState():'unknown';
@@ -34,7 +34,7 @@ function localFormState(){
   }catch{return 'unknown';}
 }
 function protectedAction(state){
-  return state==='receipt'?'existing':state==='outcome_unknown'?'check_submission':null;
+  return state==='receipt'?'existing':(state==='outcome_unknown'||state==='reload_outcome_unknown')?'check_submission':null;
 }
 function nextAction(input, state='unknown') {
   const forced=protectedAction(state);
