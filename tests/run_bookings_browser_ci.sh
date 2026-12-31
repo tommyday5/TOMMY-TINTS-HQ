@@ -51,8 +51,9 @@ env -i PATH="$PATH" HOME="$fixture" LANG=C.UTF-8 \
   PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
   LOCAL_TT_BASE=http://127.0.0.1:18397 TEST_PUBLIC_INTAKE=true \
   TEST_PUBLIC_INTAKE_DB="$fixture/customer_requests.sqlite3" \
-  TEST_PUBLIC_RELOAD_BOUNDARY=false node tests/check_customer_bot_browser.cjs | tee "$fixture/browser.log"
+  TEST_PUBLIC_RELOAD_BOUNDARY=true node tests/check_customer_bot_browser.cjs | tee "$fixture/browser.log"
 grep -Fq 'PUBLIC_INTAKE_BRANCH: PASS' "$fixture/browser.log"
-if grep -Fq 'PUBLIC_INTAKE_BRANCH: SKIPPED' "$fixture/browser.log"; then
+grep -Fq 'PUBLIC_RELOAD_BOUNDARY: PASS' "$fixture/browser.log"
+if grep -Eq 'PUBLIC_(INTAKE_BRANCH|RELOAD_BOUNDARY): SKIPPED' "$fixture/browser.log"; then
   exit 1
 fi

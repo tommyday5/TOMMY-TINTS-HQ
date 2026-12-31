@@ -392,6 +392,129 @@ assert.match(host,/^http:\/\/127\.0\.0\.1:\d+$/);
     assert.equal(payloadB.notes,'Synthetic notes B');
     assert.equal(payloadB.privacy_acknowledged,true);
     console.log('PUBLIC_INTAKE_BRANCH: PASS; distinct receipt and retry identity; verified saved contents; rows=2');
+    // Separate opt-in gate: real same-tab reload after a committed but lost reply.
+    // Three fictional requests exhaust the normal new-request IP budget; the
+    // fourth intent is observed before transport, never a throttle bypass.
+    if(process.env.TEST_PUBLIC_RELOAD_BOUNDARY==='true'){
+      const markerKey='tt-bookings-unconfirmed-send-v1';
+      const blankIds=['reg','make','model','year','propertyAddress','propertyWindows','date','time','customerName','customerEmail','customerPhone','customerNotes','customerWebsite'];
+      async function fillQuote(letter,email,phone){
+        await p.locator('#quote').click();
+        await p.locator('#services').getByRole('button',{name:'Vehicle wrapping'}).click();
+        await p.getByRole('button',{name:'Continue'}).click();
+        await p.locator('#make').fill('Synthetic make '+letter);
+        await p.locator('#model').fill('Synthetic model '+letter);
+        await p.getByRole('button',{name:'Continue'}).click();
+        await p.getByRole('button',{name:'Review Request'}).click();
+        await p.locator('#customerName').fill('Synthetic guest '+letter);
+        await p.locator('#customerEmail').fill(email);
+        await p.locator('#customerPhone').fill(phone);
+        await p.locator('#customerNotes').fill('Synthetic notes '+letter);
+        await p.locator('#customerPrivacy').check();
+      }
+      await p.locator('#restart').click();
+      await fillQuote('C','third@example.invalid','07700 900125');
+      let committedBody,committedReference;
+      await p.route(intake,async route=>{
+        assert.equal(route.request().method(),'POST');
+        committedBody=route.request().postDataJSON();
+        assert.equal(await p.evaluate(key=>sessionStorage.getItem(key),markerKey),'pending','marker exists before transport');
+        const response=await route.fetch();
+        assert.equal(response.status(),201);
+        const ack=await response.json();
+        assert.equal(ack.status,'received');
+        assert.equal(ack.confirmed_booking,false);
+        committedReference=ack.reference;
+        await route.abort('failed');
+      },{times:1});
+      await p.locator('#submitRequest').click();
+      await p.waitForFunction(()=>window.bookingsFormState()==='outcome_unknown'&&!document.querySelector('#submitRequest').disabled);
+      assert.match(committedReference,/^[0-9a-f]{32}$/);
+      const committedThird=fixtureCounts(committedReference);
+      assert.equal(committedThird.rows,3);
+      assert.equal(committedThird.retries,1);
+      assert.equal(committedThird.drafts,0);
+      const verifyStorage=async()=>{
+        const stored=await p.evaluate(key=>({marker:sessionStorage.getItem(key),all:JSON.stringify([Object.entries(sessionStorage),Object.entries(localStorage)])}),markerKey);
+        assert.equal(stored.marker,'pending');
+        for(const secret of [committedBody.email,committedBody.name,committedBody.phone,committedBody.notes,committedBody.retry_token,committedReference]){
+          assert.equal(stored.all.includes(secret),false,'status-only storage must not contain request details');
+        }
+      };
+      await verifyStorage();
+      let unexpectedPosts=0;
+      const blockIntake=async route=>{
+        if(route.request().method()!=='POST')return route.fallback();
+        unexpectedPosts++;
+        await route.abort('failed');
+      };
+      await p.route(intake,blockIntake);
+      await p.reload({waitUntil:'networkidle'});
+      assert.ok(await p.locator('#home').isVisible());
+      assert.ok(await p.locator('#reloadRecovery').isVisible());
+      assert.match(await p.locator('#reloadRecovery').innerText(),/cannot recover the original form or confirm its receipt/);
+      assert.equal(await p.evaluate(()=>window.bookingsFormState()),'reload_outcome_unknown');
+      assert.equal(await p.evaluate(()=>window.bookingsMayReloadForUpdate()),false);
+      assert.equal(await p.locator('#requestResult').textContent(),'');
+      assert.ok(await p.locator('#begin').isDisabled());
+      assert.ok(await p.locator('#quote').isDisabled());
+      await verifyStorage();
+      // Even restored valid contact details and direct event dispatch must
+      // not allow a send or resume the old flow while recovery is unresolved.
+      await p.evaluate(body=>{
+        for(const [id,v] of Object.entries({customerName:body.name,customerEmail:body.email,customerPhone:body.phone,customerNotes:body.notes,make:body.make,model:body.model,reg:'SYNTHC',propertyAddress:'Synthetic property C',propertyWindows:'Synthetic windows C'}))document.getElementById(id).value=v;
+        document.getElementById('customerPrivacy').checked=true;
+      },committedBody);
+      for(const id of ['begin','quote','submitRequest'])await p.locator('#'+id).dispatchEvent('click');
+      assert.ok(await p.locator('#home').isVisible());
+      assert.equal(await p.evaluate(()=>window.bookingsFormState()),'reload_outcome_unknown');
+      // A denied marker clear must leave the warning and guard in place.
+      await p.evaluate(key=>{
+        const original=Storage.prototype.removeItem;
+        window.__restoreTestRemoveItem=()=>{Storage.prototype.removeItem=original;delete window.__restoreTestRemoveItem};
+        Storage.prototype.removeItem=function(k){if(this===sessionStorage&&k===key)throw new DOMException('Synthetic storage denial','SecurityError');return original.call(this,k)};
+      },markerKey);
+      try{
+        await p.locator('#reloadNewIntent').click();
+        assert.ok(await p.locator('#reloadRecovery').isVisible());
+        assert.match(await p.locator('#reloadRecoveryError').innerText(),/could not be cleared/);
+        assert.ok(await p.locator('#begin').isDisabled());
+        assert.equal(await p.evaluate(()=>window.bookingsFormState()),'reload_outcome_unknown');
+        await verifyStorage();
+      }finally{await p.evaluate(()=>window.__restoreTestRemoveItem())}
+      assert.equal(unexpectedPosts,0);
+      assert.deepEqual(fixtureCounts(committedReference),committedThird);
+      await p.locator('#reloadNewIntent').click();
+      assert.equal(await p.locator('#reloadRecovery').isVisible(),false);
+      assert.equal(await p.evaluate(key=>sessionStorage.getItem(key),markerKey),null);
+      assert.equal(await p.evaluate(()=>window.bookingsFormState()),'unknown');
+      assert.ok(await p.locator('#home').isVisible());
+      for(const id of blankIds)assert.equal(await p.locator('#'+id).inputValue(),'',id+' cleared after explicit different intent');
+      assert.equal(await p.locator('#customerPrivacy').isChecked(),false);
+      assert.equal(await p.locator('#summary').innerText(),'');
+      assert.equal(await p.locator('#workOptions button').count(),0);
+      assert.equal(unexpectedPosts,0);
+      assert.deepEqual(fixtureCounts(committedReference),committedThird);
+      // Verify a genuinely different intent creates fresh details and token,
+      // but intercept it before the server's normal throttle; no fourth row.
+      await fillQuote('D','fourth@example.invalid','07700 900126');
+      await p.unroute(intake,blockIntake);
+      let freshBody;
+      await p.route(intake,async route=>{freshBody=route.request().postDataJSON();await route.abort('failed')},{times:1});
+      await p.locator('#submitRequest').click();
+      await p.waitForFunction(()=>window.bookingsFormState()==='outcome_unknown'&&!document.querySelector('#submitRequest').disabled);
+      assert.equal(freshBody.email,'fourth@example.invalid');
+      assert.equal(freshBody.notes,'Synthetic notes D');
+      assert.equal(freshBody.registration,'');
+      assert.notEqual(freshBody.retry_token,committedBody.retry_token);
+      assert.deepEqual(fixtureCounts(committedReference),committedThird);
+      // Clear this intercepted fixture marker only, before the unrelated shop
+      // tests. The app's real warning/clear behaviour was exercised above.
+      await p.evaluate(key=>sessionStorage.removeItem(key),markerKey);
+      console.log('PUBLIC_RELOAD_BOUNDARY: PASS; committed third enquiry, same-tab reload blocks all sends, failed clear stays blocked, explicit different intent starts blank; fresh fourth intent intercepted before transport; rows=3');
+    }else{
+      console.log('PUBLIC_RELOAD_BOUNDARY: SKIPPED (TEST_PUBLIC_RELOAD_BOUNDARY not true)');
+    }
   }else{
     console.log('PUBLIC_INTAKE_BRANCH: SKIPPED (TEST_PUBLIC_INTAKE not true)');
   }
