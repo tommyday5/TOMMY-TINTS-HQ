@@ -47,7 +47,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #ffdb52;outline-offset:3p
 .company-logo-art,.company-logo-stage::before,.hero h1,.hero .actions{animation:none;transform:none;opacity:1}
 .company-logo-art::after{animation:none;display:none}
 }
-</style><link rel="stylesheet" href="/static/tommy-bot.css?v=3"><script defer src="/static/tommy-bot.js?v=4"></script><link rel="stylesheet" href="/static/holiday-effects.css?v=2"></head><body><header data-holiday-anchor="customer"><div class="brand"><img data-holiday-logo class="logo" width="768" height="512" src="/static/company-logo-header.webp" alt="Tommy Tints Vehicle Customisation"><span class="wordmark">TOMMY <b>TINTS</b> <em>BOOK</em></span></div><span class="eyebrow">CUSTOMISATION &amp; REPAIR</span></header><main>
+</style><link rel="stylesheet" href="/static/tommy-bot.css?v=3"><script defer src="/static/tommy-bot.js?v=5"></script><link rel="stylesheet" href="/static/holiday-effects.css?v=2"></head><body><header data-holiday-anchor="customer"><div class="brand"><img data-holiday-logo class="logo" width="768" height="512" src="/static/company-logo-header.webp" alt="Tommy Tints Vehicle Customisation"><span class="wordmark">TOMMY <b>TINTS</b> <em>BOOK</em></span></div><span class="eyebrow">CUSTOMISATION &amp; REPAIR</span></header><main>
 <div id="home"><section class="hero"><div><h1>YOUR VEHICLE. <span>OUR CRAFT.</span></h1>
 <p>Customisation and repairs for cars and vans, from window tinting and wraps to paintwork, wheels and interiors.</p>
 <div class="actions"><button class="primary" id="begin">Book a Service</button><button class="outline" id="quote">Request a Quote</button><a class="outline" href="/customer/login" style="display:inline-flex;align-items:center;padding:13px 20px;border:1px solid #60545c;border-radius:10px;color:#fff">My account</a><a class="outline" href="/book/shop" style="display:inline-flex;align-items:center;padding:13px 20px;border:1px solid #60545c;border-radius:10px;color:#fff">Shop products</a><a class="outline" href="/book/services" style="display:inline-flex;align-items:center;padding:13px 20px;border:1px solid #60545c;border-radius:10px;color:#fff">Service quote basket</a></div>
@@ -87,18 +87,23 @@ const services = [
 const $ = id => document.getElementById(id);
 let step = 1, service = "", requestIntakeEnabled = false, requestKind = "booking";
 const requestRetryKeys = new Map();
-let requestInFlight = false, requestCompleted = false;
+let requestInFlight = false, requestCompleted = false, requestValidationRejected = false;
+// Only a local enum crosses into the FAQ assistant. Never expose payloads, keys or receipts.
+window.bookingsFormState = () => requestCompleted ? "receipt" :
+ requestInFlight || requestRetryKeys.size > 0 ? "outcome_unknown" :
+ requestValidationRejected ? "validation_rejected" :
+ !$("wizard").classList.contains("hidden") ? "not_attempted" : "unknown";
 function syncRequestControls(){
  const locked=requestInFlight||requestCompleted;
- $("submitRequest").disabled=locked; $("previous").disabled=locked; $("restart").disabled=requestInFlight;
+ $("submitRequest").disabled=locked; $("previous").disabled=locked||requestRetryKeys.size>0; $("restart").disabled=requestInFlight||requestRetryKeys.size>0;
  for(const id of ["customerName","customerEmail","customerPhone","customerNotes","customerPrivacy"]) $(id).disabled=locked;
 }
 const selections = new Set();
 let bookingDraftEdited=false;
 $("wizard").addEventListener("input",()=>{bookingDraftEdited=true;},true);
 // No storage changes: an unresolved response still needs the same-tab retry key.
-// Keep a confirmed reference visible. Restart preserves some fields, so an
-// edited page does not become safe to reload just by hiding the wizard.
+// Keep a confirmed reference visible until an explicit, complete restart.
+// Hiding an edited wizard without restarting is not safe to reload.
 window.bookingsMayReloadForUpdate=()=>!bookingDraftEdited&&!requestInFlight&&!requestCompleted&&requestRetryKeys.size===0&&$("wizard").classList.contains("hidden");
 
 $("home").addEventListener("animationend",event=>{
@@ -129,16 +134,34 @@ for (const [name,label,image] of services) {
  $("showroom").append(tile(name,label,image,()=>{requestKind="booking";choose(name);show(1);}));
 }
 function show(n){const homeTint=service==="Residential Window Tinting";$("vehicleFields").classList.toggle("hidden",homeTint);$("propertyFields").classList.toggle("hidden",!homeTint);$("steps").children[1].textContent=homeTint?"2. Property":"2. Vehicle";$("home").classList.add("company-arrived");step=n;$("home").classList.add("hidden");$("wizard").classList.remove("hidden");for(let i=1;i<=4;i++){$("stage"+i).classList.toggle("hidden",i!==n);const el=$("steps").children[i-1];el.className="step"+(i===n?" current":i<n?" done":"")}const names=["Choose your service","Your vehicle details","Configure your work","Review your request"];$("step-title").textContent=n===2&&homeTint?"Your property details":names[n-1];$("next").classList.toggle("hidden",n===4);$("next").textContent=n===3?"Review Request →":"Continue →";if(n===4){const lines=[["Service",service],["Vehicle",[$("year").value,$("make").value,$("model").value].filter(Boolean).join(" ")],["Registration",$("reg").value||"Not provided"],["Work options",[...selections].join(", ")||"Discuss with Tommy Tints"],["Preferred date",$("date").value||"Not specified"],["Preferred time",$("time").value]];if(homeTint){lines.splice(1,2,["Property",$("propertyAddress").value],["Windows",$("propertyWindows").value]);}const host=$("summary");host.replaceChildren();for(const [k,v] of lines){const row=document.createElement("div");const key=document.createElement("strong");key.textContent=k+": ";row.append(key,document.createTextNode(v));host.appendChild(row)}}$("step-title").tabIndex=-1;$("step-title").focus({preventScroll:true});window.scrollTo(0,0)}
-$("begin").onclick=()=>{requestKind="booking";$("appointmentHint").textContent="Choose a preferred date and time. We’ll confirm availability after review.";show(1)};$("quote").onclick=()=>{requestKind="quote";$("appointmentHint").textContent="A preferred date and time are optional for a quote.";show(1);$("step-title").textContent="Request a service quote"};$("previous").onclick=()=>{if(requestInFlight||requestCompleted)return;return step===1?($("wizard").classList.add("hidden"),$("home").classList.remove("hidden")):show(step-1)};
+$("begin").onclick=()=>{requestKind="booking";$("appointmentHint").textContent="Choose a preferred date and time. We’ll confirm availability after review.";show(1)};$("quote").onclick=()=>{requestKind="quote";$("appointmentHint").textContent="A preferred date and time are optional for a quote.";show(1);$("step-title").textContent="Request a service quote"};$("previous").onclick=()=>{if(requestInFlight||requestCompleted||requestRetryKeys.size>0)return;return step===1?($("wizard").classList.add("hidden"),$("home").classList.remove("hidden")):show(step-1)};
 $("next").onclick=()=>{if(step===1&&!service)return alert("Please choose a service.");if(step===2&&service!=="Residential Window Tinting"&&(!$("make").value.trim()||!$("model").value.trim()))return alert("Please enter the vehicle make and model.");if(step===3&&requestKind==="booking"&&(!$("date").value||!$("time").value))return alert("Please choose a preferred date and time.");if(step===2&&service==="Residential Window Tinting"&&!$("propertyAddress").value.trim())return alert("Please enter the property address or postcode.");if(step<4)show(step+1)};
-$("restart").onclick=()=>{if(requestInFlight)return;requestCompleted=false;const status=$("requestResult");status.textContent="";status.className="";$("submitRequest").textContent="Send request for review";syncRequestControls();service="";selections.clear();list.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed","false"));show(1)};
+$("restart").onclick=()=>{
+ if(requestInFlight||requestRetryKeys.size>0)return;
+ // A completed request and an explicitly abandoned unsent draft must not
+ // seed a new enquiry. The unresolved-attempt guard above comes first.
+ for(const id of ["reg","make","model","year","propertyAddress","propertyWindows","date","time","customerName","customerEmail","customerPhone","customerNotes","customerWebsite"]){
+  const input=$(id);input.value="";input.removeAttribute("aria-invalid");
+ }
+ $("customerPrivacy").checked=false;$("customerPrivacy").removeAttribute("aria-invalid");
+ requestCompleted=false;requestValidationRejected=false;requestKind="booking";
+ const status=$("requestResult");status.textContent="";status.className="";
+ $("submitRequest").textContent="Send request for review";
+ $("appointmentHint").textContent="Choose a preferred date and time. We’ll confirm availability after review.";
+ service="";selections.clear();$("workOptions").replaceChildren();$("summary").replaceChildren();
+ list.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed","false"));
+ bookingDraftEdited=false;step=1;syncRequestControls();
+ // Deliberately choose booking or quote again instead of inheriting intent.
+ $("wizard").classList.add("hidden");$("home").classList.remove("hidden");
+ $("begin").focus({preventScroll:true});window.scrollTo(0,0);
+};
 const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());const val=k=>parts.find(x=>x.type===k).value;const today=val("year")+"-"+val("month")+"-"+val("day");$("date").min=today;
 
 fetch("/api/public/customer-request/status").then(r=>r.json()).then(d=>{requestIntakeEnabled=!!d.enabled;$("intakeMessage").textContent=requestIntakeEnabled?"Requests are reviewed before an appointment is confirmed.":"Online requests are currently unavailable. You can still explore services.";if(requestIntakeEnabled){$("requestContact").classList.remove("hidden");$("requestNotice").textContent="Requests are reviewed by Tommy Tints. Preferred dates and times are not confirmed bookings, and no payment is collected."}}).catch(()=>{$("intakeMessage").textContent="Online request availability could not be checked.";});
 const contactInputs=[["customerName","full name"],["customerEmail","email address"],["customerPhone","phone number"]];
 for(const [id] of contactInputs)$(id).addEventListener("input",event=>event.currentTarget.removeAttribute("aria-invalid"));
 $("submitRequest").addEventListener("click",async()=>{const button=$("submitRequest");const status=$("requestResult");if(!requestIntakeEnabled||requestInFlight||requestCompleted)return;
- const invalid=(input,message)=>{status.className="";status.textContent=message;input.setAttribute("aria-invalid","true");input.focus();};
+ const invalid=(input,message)=>{requestValidationRejected=true;status.className="";status.textContent=message;input.setAttribute("aria-invalid","true");input.focus();};
  for(const [id,label] of contactInputs){
   const input=$(id);
   if(!input.value.trim()){invalid(input,"Enter your "+label+".");return;}
@@ -147,7 +170,7 @@ $("submitRequest").addEventListener("click",async()=>{const button=$("submitRequ
  }
  if(!$("customerPrivacy").checked){invalid($("customerPrivacy"),"Please tick the box so we can use your details to reply.");return;}
  status.className="";
-const payload={kind:requestKind,name:$("customerName").value,email:$("customerEmail").value,phone:$("customerPhone").value,service,make:service==="Residential Window Tinting"?"":$("make").value,model:service==="Residential Window Tinting"?"":$("model").value,year:service==="Residential Window Tinting"?"":$("year").value,registration:service==="Residential Window Tinting"?"":$("reg").value,date:$("date").value,time:$("time").value,notes:[service==="Residential Window Tinting"?"Property: "+$("propertyAddress").value+"; Windows: "+$("propertyWindows").value:"",selections.size?"Work options: "+[...selections].join(", "):"",$("customerNotes").value.trim()].filter(Boolean).join("\n"),website:$("customerWebsite").value,privacy_acknowledged:$("customerPrivacy").checked};if(payload.notes.length>1500){status.textContent="Please shorten the additional details.";return;}requestInFlight=true;syncRequestControls();status.textContent="Sending your request…";try{const submission=JSON.stringify(payload);if(!requestRetryKeys.has(submission))requestRetryKeys.set(submission,crypto.randomUUID());payload.retry_token=requestRetryKeys.get(submission);const r=await fetch("/api/public/customer-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await r.json();if(!r.ok)throw Error(data.error||"Unable to submit request");status.className="request-success";status.textContent="Request received. Reference: "+data.reference.slice(0,10)+". This is not a confirmed appointment.";button.textContent="Request received";requestCompleted=true;requestRetryKeys.delete(submission)}catch(e){status.textContent=e.message}finally{requestInFlight=false;syncRequestControls()}});
+const payload={kind:requestKind,name:$("customerName").value,email:$("customerEmail").value,phone:$("customerPhone").value,service,make:service==="Residential Window Tinting"?"":$("make").value,model:service==="Residential Window Tinting"?"":$("model").value,year:service==="Residential Window Tinting"?"":$("year").value,registration:service==="Residential Window Tinting"?"":$("reg").value,date:$("date").value,time:$("time").value,notes:[service==="Residential Window Tinting"?"Property: "+$("propertyAddress").value+"; Windows: "+$("propertyWindows").value:"",selections.size?"Work options: "+[...selections].join(", "):"",$("customerNotes").value.trim()].filter(Boolean).join("\n"),website:$("customerWebsite").value,privacy_acknowledged:$("customerPrivacy").checked};if(payload.notes.length>1500){requestValidationRejected=true;status.textContent="Please shorten the additional details.";return;}const submission=JSON.stringify(payload);if(requestRetryKeys.size>0&&!requestRetryKeys.has(submission)){status.textContent="The earlier send has an unknown outcome. Restore the original details or contact the team before sending again.";return;}const retrying=requestRetryKeys.has(submission);requestValidationRejected=false;requestInFlight=true;syncRequestControls();status.textContent="Sending your request…";try{if(!retrying)requestRetryKeys.set(submission,crypto.randomUUID());payload.retry_token=requestRetryKeys.get(submission);const r=await fetch("/api/public/customer-request",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await r.json();if(!r.ok){if(!retrying&&r.status===400&&new Set(["Invalid form field","Missing or oversized form field","Invalid request type or service","Enter your full name.","Enter your email address.","Enter your phone number.","Your full name is too long.","Your email address is too long.","Your phone number is too long.","Invalid email address","Invalid telephone number","Choose a valid future date","Choose a preferred time","Please acknowledge the privacy notice","Describe the property windows and location"]).has(data.error)){requestRetryKeys.delete(submission);requestValidationRejected=true;}throw Error(data.error||"Unable to submit request");}if(!data||data.status!=="received"||data.confirmed_booking!==false||typeof data.reference!=="string"||data.reference.length!==32||!/^[0-9a-f]{32}$/.test(data.reference))throw Error("Invalid request acknowledgement");status.className="request-success";status.textContent="Request received. Reference: "+data.reference.slice(0,10)+". This is not a confirmed appointment.";button.textContent="Request received";requestCompleted=true;requestRetryKeys.delete(submission)}catch(e){status.textContent=requestValidationRejected&&requestRetryKeys.size===0?e.message:"We couldn’t confirm whether your request was received. Keep this form open and retry with the original details, or contact the team before starting another request."}finally{requestInFlight=false;syncRequestControls()}});
 </script><script defer src="/static/holiday-effects.js?v=2"></script><aside id="booking-update" hidden data-build="__BOOKINGS_CURRENT_BUILD__" style="position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));right:12px;z-index:800;max-width:calc(100% - 24px);padding:12px;border:1px solid #777;border-radius:12px;background:#17171c;color:#fff">
   <span role="status">Update available</span>
   <button type="button" id="booking-update-now">Update now</button>

@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -30,3 +33,41 @@ jobs:
           fi
       - name: Run browser behaviour tests
         run: node --test tests/*.test.cjs
+
+      - name: Select Bookings browser acceptance
+        id: bookings
+        env:
+          TRIGGER_EVENT: ${{ github.event_name }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          # Default to running the real gate if exact diff evidence is unavailable.
+          required=true
+          if [ "$TRIGGER_EVENT" = pull_request ]; then
+            base="$(git rev-parse HEAD^1 2>/dev/null || true)"
+          else
+            base="$PUSH_BASE"
+          fi
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+             git diff --quiet "$base" HEAD -- \
+               .github/workflows/tests.yml tests/run_bookings_browser_ci.sh \
+               tests/check_customer_bot_browser.cjs static/customer-booking-preview.html \
+               static/tommy-bot.js customer_request_store.py; then
+            required=false
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          echo "Bookings browser acceptance required: $required"
+      - name: Install isolated Bookings test browser
+        if: steps.bookings.outputs.required == 'true'
+        timeout-minutes: 6
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/bookings-browser-cache
+        run: |
+          npm install --prefix "$RUNNER_TEMP/bookings-playwright" --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          "$RUNNER_TEMP/bookings-playwright/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Real fictional Bookings browser-to-database test
+        if: steps.bookings.outputs.required == 'true'
+        timeout-minutes: 7
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/bookings-browser-cache
+          PLAYWRIGHT_CORE_PATH: ${{ runner.temp }}/bookings-playwright/node_modules/playwright
+        run: bash tests/run_bookings_browser_ci.sh
