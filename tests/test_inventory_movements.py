@@ -29,7 +29,9 @@ class StockMovementTests(unittest.TestCase):
             "trade": 1999, "cost": 1000, "stock": 3,
             "delivery": 250, "published": 1,
         }
-        self.ref = save_product(self.product)
+        # Deliberately contains the unit-cost digits to exercise exact identity
+        # allowance in the public HTML privacy check, not a random coincidence.
+        self.ref = save_product({**self.product, "id": "c0b3fb111000498da62cc5b9c7776980"})
 
     def op(self):
         return uuid.uuid4().hex
@@ -120,10 +122,23 @@ class StockMovementTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         response = client.post("/hq/shop/stock", data={**data, "csrf": "synthetic-owner-csrf"})
         self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
-        self.assertIn(b"5 available", client.get("/book/shop").data)
+        public = client.get("/book/shop")
+        self.assertEqual(public.status_code, 200)
+        self.assertIn(b"5 available", public.data)
+        self.assertIn("£29.99".encode(), public.data)
         self.assertEqual(tuple(self.stock()), (5, 2))
-        self.assertNotIn(b"Test shipment", client.get("/book/shop").data)
-        self.assertNotIn(b"1000", client.get("/book/shop").data)
+        with database() as db:
+            prices = db.execute("SELECT cost,trade,retail FROM products WHERE id=?", (self.ref,)).fetchone()
+            self.assertEqual(tuple(prices), (1000, 1999, 2999))
+        # Only the exact, expected public product identity is non-secret. Do
+        # not remove arbitrary attributes, matching digits, or hidden content.
+        identity = ('data-product="' + self.ref + '"').encode()
+        self.assertEqual(public.data.count(identity), 1)
+        self.assertIn(b"1000", identity)
+        body = public.data.replace(identity, b'data-product="[known-public-id]"', 1)
+        for private in (b"Test shipment", b"1000", b"1999", "£10.00".encode(), "£19.99".encode()):
+            with self.subTest(private=private):
+                self.assertNotIn(private, body)
         self.assertIn(b"Test shipment", client.get("/hq/shop/stock").data)
 
 
