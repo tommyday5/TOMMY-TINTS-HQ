@@ -4,9 +4,19 @@ Read-only conversational mode. No tools, credentials or customer records are
 sent unless a user explicitly enters them. No durable conversation storage.
 """
 import os
+from datetime import date, datetime, timezone
 import requests
 
 MAX_OUTPUT_TOKENS = 1800
+# Exact known production family from the verified retirement schedule.
+# Use the published UTC calendar date as a conservative stop boundary; this
+# does not assume the provider's precise shutdown hour.
+TEXT_RETIREMENT_DATE = date(2027, 1, 14)
+RETIRING_TEXT_MODELS = frozenset(("gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"))
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date()
 
 SYSTEM_INSTRUCTIONS = """You are Tommy Tints HQ's private business operations assistant.
 Help the owner run a UK vehicle customisation and repair business.
@@ -76,13 +86,25 @@ def chat(message, history=None, post=None):
             raise ValueError("Invalid conversation history message")
         messages.append({"role": item["role"], "content": content})
     messages.append({"role": "user", "content": message.strip()})
+    model = os.environ["OPENAI_MODEL"]
+    if model in RETIRING_TEXT_MODELS and _utc_today() >= TEXT_RETIREMENT_DATE:
+        raise AssistantConfigurationError(
+            "The configured OpenAI text model has reached its scheduled retirement date. "
+            "Private HQ lookups and quotation tools remain available while a replacement is verified."
+        )
     payload = {
-        "model": os.environ["OPENAI_MODEL"],
+        "model": model,
         "instructions": SYSTEM_INSTRUCTIONS,
         "input": messages,
         "store": False,
         "max_output_tokens": MAX_OUTPUT_TOKENS,
     }
+    # Luna defaults to medium reasoning. Reasoning and visible output share the
+    # response token budget, so evaluate the explicit non-reasoning mode first
+    # for this short, synchronous, read-only workload. Do not alter the old
+    # model's request or silently apply the setting to an unknown model.
+    if model == "gpt-6-luna":
+        payload["reasoning"] = {"effort": "none"}
     sender = post or requests.post
     try:
         response = sender(
