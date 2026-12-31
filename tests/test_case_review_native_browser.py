@@ -33,18 +33,73 @@ async function wait(fn, label) {
   }
   throw Error('Timed out: ' + label);
 }
+async function browserPage(chrome, profile, timeoutMs = 20000) {
+  let startupError = false;
+  let stage = 'port file';
+  let stderrTail = '';
+  const onError = () => { startupError = true; };
+  const onStderr = data => { stderrTail = (stderrTail + data.toString()).slice(-4000); };
+  chrome.on('error', onError);
+  chrome.stderr.on('data', onStderr);
+  const deadline = performance.now() + timeoutMs;
+  const stopped = () => {
+    if (startupError) throw Error('Browser spawn failed');
+    if (chrome.exitCode !== null || chrome.signalCode !== null)
+      throw Error('Browser exited before startup: ' + (chrome.signalCode || chrome.exitCode));
+  };
+  try {
+    while (performance.now() < deadline) {
+      stopped();
+      let raw;
+      try { raw = fs.readFileSync(profile + '/DevToolsActivePort', 'utf8'); }
+      catch (error) { if (error.code !== 'ENOENT') throw Error('Browser port file unreadable'); }
+      if (raw) {
+        const [port, endpoint] = raw.split('\n');
+        if (/^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 &&
+            /^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(endpoint || '')) {
+          stage = 'initial page target';
+          let tabs;
+          try {
+            const response = await fetch('http://127.0.0.1:' + port + '/json/list', {
+              signal: AbortSignal.timeout(Math.max(1, Math.min(500, Math.ceil(deadline - performance.now())))),
+              redirect: 'error'
+            });
+            if (response.ok) tabs = await response.json();
+          } catch (_) { /* endpoint may not be ready yet */ }
+          stopped();
+          const tab = Array.isArray(tabs) && tabs.find(t => t && t.type === 'page' &&
+            typeof t.webSocketDebuggerUrl === 'string' &&
+            t.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:' + port + '/devtools/page/') &&
+            /^[a-zA-Z0-9-]+$/.test(t.webSocketDebuggerUrl.split('/').pop()));
+          if (tab && performance.now() < deadline) return tab;
+        } else stage = 'valid port file';
+      }
+      await sleep(Math.max(1, Math.min(50, Math.ceil(deadline - performance.now()))));
+    }
+    throw Error('Timed out: browser startup at ' + stage + ' (' + timeoutMs + 'ms)');
+  } catch (error) {
+    // Only emit fixed labels, never raw stderr, paths, URLs or environment data.
+    const categories = [
+      ['sandbox', /sandbox/i], ['shared memory', /shm|shared memory/i],
+      ['display', /display|x11|wayland/i], ['DBus', /dbus|d-bus/i],
+      ['permissions', /permission denied|access denied/i],
+      ['DevTools', /DevTools listening/i], ['fatal', /fatal|check failed/i]
+    ].filter(([, pattern]) => pattern.test(stderrTail)).map(([label]) => label);
+    throw Error(error.message + '; stderr categories: ' +
+      (categories.join(', ') || (stderrTail ? 'unclassified output' : 'none')));
+  } finally {
+    chrome.stderr.off('data', onStderr);
+    chrome.stderr.resume();
+  }
+}
 async function main() {
   const chrome = spawn(cfg.chrome, ['--headless=new', '--no-sandbox',
     '--disable-dev-shm-usage', '--disable-background-networking',
     '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
-    '--user-data-dir=' + cfg.profile, 'about:blank'], {stdio:'ignore'});
+    '--user-data-dir=' + cfg.profile, 'about:blank'], {stdio:['ignore','ignore','pipe']});
   let ws;
   try {
-    const portFile = cfg.profile + '/DevToolsActivePort';
-    await wait(() => fs.existsSync(portFile), 'browser startup');
-    const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
-    const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-    const tab = tabs.find(t => t.type === 'page');
+    const tab = await browserPage(chrome, cfg.profile);
     assert.ok(tab);
     ws = new WebSocket(tab.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
@@ -308,7 +363,7 @@ class CaseBrowserGateTests(unittest.TestCase):
                            cookie_name=cookie_name,cookie=cookie)
                 with patch("hq_case_assistant.gmail._get") as provider:
                     result = subprocess.run([node,"-e",BROWSER],input=json.dumps(cfg),
-                        text=True,capture_output=True,timeout=80)
+                        text=True,capture_output=True,timeout=92)
                     self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
                     self.assertIn("PASS real Flask route",result.stdout)
                     provider.assert_not_called()

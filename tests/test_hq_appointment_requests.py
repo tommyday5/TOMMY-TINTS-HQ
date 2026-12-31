@@ -280,12 +280,169 @@ class AvailabilityRequestTests(unittest.TestCase):
         self.assertEqual(self.customer.post("/customer/availability",
                          data={**response,"revision":"2"}).status_code,303)
         self.assertIn(b"You declined this offer",self.customer.get("/customer/availability").data)
+        # A delayed withdrawal from the preceding offer page must not rewrite
+        # the already-declined response, even when its revision matches.
+        self.assertEqual(self.customer.post("/customer/availability",data={
+            "csrf":csrf,"action":"withdraw","request_id":ref,"revision":"2",
+        }).status_code,409)
+        historical=next(r for r in owner_availability_snapshot() if r["id"]==ref)
+        self.assertEqual((historical["status"],historical["revision"],
+                          historical["customer_decision"],historical["booking_status"]),
+                         ("offered",2,"declined",None))
+        self.assertIn(b"You declined this offer",self.customer.get("/customer/availability").data)
+        with connect() as db:
+            self.assertEqual(db.execute("""SELECT COUNT(*) FROM hq_portal_availability_events
+                WHERE request_id=? AND action='withdrawn'""",(ref,)).fetchone()[0],0)
         self.assertEqual(self.customer.post("/customer/availability",
                          data=self.payload(csrf)).status_code,303)
         self.assertEqual(len(owner_availability_snapshot()),2)
         with connect() as db:
             self.assertEqual(db.execute("""SELECT COUNT(*) FROM
                 hq_portal_availability_offer_responses""").fetchone()[0],1)
+
+
+
+    def assert_replay_cards(self, html, terminal_text, old_ref, fresh_ref):
+        # Test the actual rendered form controls per request, not just redirects.
+        cards = [part.split(b"</article>", 1)[0]
+                 for part in html.split(b'<article class="card">')[1:]]
+        self.assertEqual(len(cards), 2)
+        old = [c for c in cards if b"Older synthetic appointment preference" in c]
+        fresh = [c for c in cards if b"New synthetic appointment preference" in c]
+        self.assertEqual((len(old), len(fresh)), (1, 1))
+        old, fresh = old[0], fresh[0]
+        self.assertIn(terminal_text, old)
+        for action in (b'value="withdraw"', b'value="respond"', b'value="request_cancellation"'):
+            self.assertNotIn(b'name="action" ' + action, old)
+        self.assertNotIn(old_ref.encode(), fresh)
+        self.assertIn(b'name="action" value="withdraw"', fresh)
+        self.assertIn(b'name="request_id" value="' + fresh_ref.encode() + b'"', fresh)
+        self.assertIn(b"Requested: " + self.next_day.encode() + b" at 15:00", fresh)
+        self.assertIn(b"<strong>Requested</strong>", fresh)
+        self.assertNotIn(b"Your appointment is confirmed in Tommy Tints HQ", html)
+        self.assertNotIn(b"Your response has been saved", html)
+        self.assertIn(b"This does <strong>not</strong> reserve an appointment", html)
+
+    def exercise_delayed_old_action_after_fresh_request(self, terminal):
+        self.owner_login()
+        csrf = self.signin(self.customer, self.customer_id)
+        customer_url = "/customer/availability"
+        owner_url = "/hq/availability-requests"
+        original = self.payload(csrf, note="Older synthetic appointment preference")
+        self.assertEqual(self.customer.post(customer_url, data=original).status_code, 303)
+        old_ref = owner_availability_snapshot()[0]["id"]
+        offered = {"csrf": "availability-owner-csrf", "request_id": old_ref,
+                   "revision": "0", "decision": "offered", "date": self.day, "time": "11:00"}
+        self.assertEqual(self.owner.post(owner_url, data=offered).status_code, 303)
+        decision = {"csrf": csrf, "action": "respond", "request_id": old_ref,
+                    "revision": "1", "decision": "declined" if terminal == "declined" else "accepted"}
+        self.assertEqual(self.customer.post(customer_url, data=decision).status_code, 303)
+        if terminal == "cancelled":
+            confirm = {"csrf": "availability-owner-csrf", "request_id": old_ref,
+                       "revision": "1", "decision": "confirm", "duration_hours": "2",
+                       "external_checked": "yes"}
+            self.assertEqual(self.owner.post(owner_url, data=confirm).status_code, 303)
+            self.assertIn(b"Your appointment is confirmed in Tommy Tints HQ",
+                          self.customer.get(customer_url).data)
+            cancel = {"csrf": "availability-owner-csrf", "request_id": old_ref,
+                      "booking_revision": "0", "decision": "cancel",
+                      "cancel_reason": "Synthetic workshop unavailable"}
+            self.assertEqual(self.owner.post(owner_url, data=cancel).status_code, 303)
+            terminal_text = b"Your HQ appointment was cancelled."
+        else:
+            terminal_text = b"You declined this offer."
+        fresh = self.payload(csrf, date=self.next_day, time="15:00",
+                             note="New synthetic appointment preference")
+        self.assertNotEqual(original["operation_id"], fresh["operation_id"])
+        self.assertEqual(self.customer.post(customer_url, data=fresh).status_code, 303)
+        before = owner_availability_snapshot()
+        self.assertEqual(len(before), 2)
+        fresh_ref = next(r["id"] for r in before if r["id"] != old_ref)
+        old_row = next(r for r in before if r["id"] == old_ref)
+        new_row = next(r for r in before if r["id"] == fresh_ref)
+        self.assertEqual(old_row["status"], "offered")
+        if terminal == "cancelled":
+            self.assertEqual(old_row["booking_status"], "cancelled")
+        else:
+            self.assertEqual(old_row["customer_decision"], "declined")
+        self.assertEqual((new_row["status"], new_row["revision"],
+                          new_row["booking_status"]), ("requested", 0, None))
+        def history():
+            with connect() as db:
+                # Full event rows prove both references and owner decisions survive.
+                def rows(sql):
+                    return [tuple(r) for r in db.execute(sql)]
+                return (rows("SELECT * FROM hq_portal_availability_events ORDER BY id"),
+                        rows("SELECT * FROM hq_portal_booking_events ORDER BY id"),
+                        rows("SELECT * FROM hq_portal_availability_offer_responses"),
+                        rows("SELECT * FROM hq_portal_booking_confirmations"),
+                        rows("SELECT * FROM hq_portal_availability_requests ORDER BY id"))
+        events = history()
+        self.assert_replay_cards(self.customer.get(customer_url).data, terminal_text,
+                                 old_ref, fresh_ref)
+        replay = self.customer.post(customer_url, data=original, follow_redirects=True)
+        self.assertEqual(replay.status_code, 200)
+        self.assertIn(b"Showing your current request records below", replay.data)
+        self.assert_replay_cards(replay.data, terminal_text, old_ref, fresh_ref)
+        self.assertEqual(owner_availability_snapshot(), before)
+        self.assertEqual(history(), events)
+        # A retry of the fresh submit must also be a no-op.
+        self.assertEqual(self.customer.post(customer_url, data=fresh).status_code, 303)
+        self.assertEqual(history(), events)
+        delayed = self.customer.post(customer_url, data={
+            "csrf": csrf, "action": "withdraw", "request_id": old_ref,
+            "revision": str(old_row["revision"])})
+        after = {r["id"]: r for r in owner_availability_snapshot()}
+        self.assertEqual((after[old_ref]["status"], after[old_ref]["revision"]),
+                         (old_row["status"], old_row["revision"]),
+                         "The old withdrawal must preserve the actual terminal history row")
+        self.assertEqual((after[fresh_ref]["status"], after[fresh_ref]["revision"]),
+                         ("requested", 0),
+                         "The genuinely new request must remain pending")
+        self.assertEqual(delayed.status_code, 409,
+                         "An old withdrawal must not change the original terminal decision")
+        self.assert_replay_cards(delayed.data, terminal_text, old_ref, fresh_ref)
+        self.assertEqual(owner_availability_snapshot(), before)
+        self.assertEqual(history(), events)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations "
+                                        "WHERE status='confirmed'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_availability_requests").fetchone()[0], 2)
+        owner_page = self.owner.get(owner_url)
+        self.assertEqual(owner_page.status_code, 200)
+        self.assertIn(b"Older synthetic appointment preference", owner_page.data)
+        self.assertIn(b"New synthetic appointment preference", owner_page.data)
+
+    def test_old_submit_and_withdrawal_after_decline_preserve_new_pending_request(self):
+        self.exercise_delayed_old_action_after_fresh_request("declined")
+
+    def test_old_submit_and_withdrawal_after_cancellation_preserve_new_pending_request(self):
+        self.exercise_delayed_old_action_after_fresh_request("cancelled")
+
+    def test_pending_withdrawal_retry_still_creates_only_one_withdrawal(self):
+        self.owner_login()
+        csrf = self.signin(self.customer, self.customer_id)
+        url = "/customer/availability"
+        original = self.payload(csrf, note="Legitimate pending withdrawal")
+        self.assertEqual(self.customer.post(url, data=original).status_code, 303)
+        ref = owner_availability_snapshot()[0]["id"]
+        pending = self.customer.get(url).data
+        self.assertIn(b'name="action" value="withdraw"', pending)
+        withdraw = {"csrf": csrf, "action": "withdraw", "request_id": ref, "revision": "0"}
+        self.assertEqual(self.customer.post(url, data=withdraw).status_code, 303)
+        self.assertEqual(self.customer.post(url, data=withdraw).status_code, 303)
+        self.assertEqual(self.customer.post(url, data=original).status_code, 303)
+        rows = owner_availability_snapshot()
+        self.assertEqual((len(rows), rows[0]["id"], rows[0]["status"], rows[0]["revision"]),
+                         (1, ref, "withdrawn", 1))
+        state = self.customer.get(url).data
+        self.assertIn(b"<strong>Withdrawn</strong>", state)
+        self.assertNotIn(b'name="action" value="withdraw"', state)
+        self.assertNotIn(b"Your appointment is confirmed in Tommy Tints HQ", state)
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_availability_events "
+                                        "WHERE request_id=? AND action='withdrawn'", (ref,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM hq_portal_booking_confirmations").fetchone()[0], 0)
 
 
     def test_owner_confirms_accepted_offer_and_customer_sees_only_their_booking(self):
@@ -355,6 +512,17 @@ class AvailabilityRequestTests(unittest.TestCase):
             **cancel,"cancel_reason":"Different reason"
         }).status_code,409)
         self.assertIn(b"Your HQ appointment was cancelled",self.customer.get("/customer/availability").data)
+        # A delayed withdrawal or confirmation must not rewrite a cancelled booking's history.
+        self.assertEqual(self.customer.post("/customer/availability",data={
+            "csrf":customer_csrf,"action":"withdraw","request_id":ref,"revision":"1",
+        }).status_code,409)
+        self.assertEqual(self.owner.post("/hq/availability-requests",data=confirm).status_code,409)
+        historical=next(r for r in owner_availability_snapshot() if r["id"]==ref)
+        self.assertEqual((historical["status"],historical["revision"],historical["booking_status"]),
+                         ("offered",1,"cancelled"))
+        with connect() as db:
+            self.assertEqual(db.execute("""SELECT COUNT(*) FROM hq_portal_availability_events
+                WHERE request_id=? AND action='withdrawn'""",(ref,)).fetchone()[0],0)
         self.assertEqual(self.customer.post("/customer/availability",
                          data=self.payload(customer_csrf)).status_code,303)
         self.assertEqual(self.owner.post("/hq/availability-requests",data=conflict).status_code,303)

@@ -663,11 +663,17 @@ def withdraw_availability_request(customer_id, ref, expected_revision):
             WHERE id=? AND customer_id=?""",(ref,customer_id)).fetchone()
         if row is None:
             raise LookupError("Request not found")
-        if db.execute("""SELECT 1 FROM hq_portal_booking_confirmations
-            WHERE request_id=? AND status='confirmed'""",(ref,)).fetchone():
-            raise ValueError("The owner must cancel an HQ-confirmed appointment")
+        booking = db.execute("""SELECT status FROM hq_portal_booking_confirmations
+            WHERE request_id=?""",(ref,)).fetchone()
+        if booking is not None:
+            if booking["status"] == "confirmed":
+                raise ValueError("The owner must cancel an HQ-confirmed appointment")
+            raise ValueError("This request already has a booking decision; reload")
         if row["revision"] == expected_revision + 1 and row["status"] == "withdrawn":
             return
+        if db.execute("""SELECT 1 FROM hq_portal_availability_offer_responses
+            WHERE request_id=? AND decision='declined'""",(ref,)).fetchone():
+            raise ValueError("This tentative offer was already declined; reload")
         if row["revision"] != expected_revision or row["status"] not in ("requested","offered"):
             raise ValueError("Request changed. Reload before withdrawing")
         now = _now()
