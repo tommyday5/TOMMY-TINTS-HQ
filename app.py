@@ -1880,6 +1880,9 @@ def hq_assistant_speech():
         return jsonify(error="Speech text must contain 1–2000 characters"),400
     if not hq_speech.configured():
         return jsonify(error="Human-like voice requires the existing OpenAI API key to be configured. Device voice remains selectable."),503
+    blocked = hq_speech.speech_block_reason()
+    if blocked:
+        return jsonify(error=blocked),503
     if not hq_speech.reserve(session.get("google_sub") or "owner"):
         return jsonify(error="Voice limit reached. Try later or choose a device voice."),429
     try:
