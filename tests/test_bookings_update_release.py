@@ -2,11 +2,12 @@ import os
 import tempfile
 import unittest
 import uuid
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from app import app
-from customer_request_store import list_requests
+from customer_request_store import connect, list_requests
 
 
 class BookingsUpdateReleaseTests(unittest.TestCase):
@@ -65,3 +66,50 @@ class BookingsUpdateReleaseTests(unittest.TestCase):
         self.assertEqual(first.json, second.json)
         self.assertFalse(first.json["confirmed_booking"])
         self.assertEqual([first.json["reference"]], [row["id"] for row in list_requests()])
+
+    def test_public_post_storage_fault_uses_real_flask_and_preserves_retry(self):
+        payload = dict(kind="quote", name="Synthetic Guest", email="test@example.invalid",
+                       phone="07700900123", make="Test", model="Car", service="Window Tinting",
+                       privacy_acknowledged=True, retry_token=str(uuid.uuid4()))
+        url = "/api/public/customer-request"
+        with closing(connect()) as db:
+            db.execute("CREATE TRIGGER synthetic_fault BEFORE INSERT ON customer_request_retries "
+                       "BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END")
+            db.commit()
+            failed = self.client.post(url, json=payload)
+            self.assertEqual(failed.status_code, 503)
+            self.assertEqual(set(failed.json), {"error"})
+            self.assertIn("retry without changing your details", failed.json["error"])
+            self.assertNotIn("synthetic storage failure", failed.json["error"])
+            self.assertNotIn("Set-Cookie", failed.headers)
+            for table in ("customer_requests", "customer_request_retries", "customer_request_drafts"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+            db.execute("DROP TRIGGER synthetic_fault")
+            db.commit()
+            first = self.client.post(url, json=payload)
+            replay = self.client.post(url, json=payload)
+            self.assertEqual((first.status_code, replay.status_code), (201, 201))
+            self.assertEqual(first.json, replay.json)
+            self.assertEqual(first.json, {"reference": first.json["reference"],
+                                          "status": "received", "confirmed_booking": False})
+            self.assertNotIn("Set-Cookie", first.headers)
+            self.assertNotIn("Set-Cookie", replay.headers)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT id,status FROM customer_requests")],
+                             [(first.json["reference"], "new")])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM customer_request_retries").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM customer_request_drafts").fetchone()[0], 0)
+
+    def test_public_post_corrupt_database_returns_generic_error_without_modification(self):
+        db_path = Path(self.directory.name) / "customer_requests.sqlite3"
+        original = b"fictional not a SQLite database"
+        db_path.write_bytes(original)
+        payload = dict(kind="quote", name="Synthetic Guest", email="test@example.invalid",
+                       phone="07700900123", make="Test", model="Car", service="Window Tinting",
+                       privacy_acknowledged=True, retry_token=str(uuid.uuid4()))
+        failed = self.client.post("/api/public/customer-request", json=payload)
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(set(failed.json), {"error"})
+        self.assertIn("retry without changing your details", failed.json["error"])
+        self.assertNotIn(str(db_path), failed.json["error"])
+        self.assertNotIn("Set-Cookie", failed.headers)
+        self.assertEqual(db_path.read_bytes(), original)
