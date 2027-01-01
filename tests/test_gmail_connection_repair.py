@@ -93,3 +93,43 @@ class GmailConnectionRepairTests(unittest.TestCase):
   with patch.object(gmail,'storage_ready',return_value=True),patch.object(gmail,'_get',side_effect=[{'emailAddress':gmail.MAILBOX},{'labels':[]}]) as api:
    with self.assertRaises(gmail.EnquiryLabelError):gmail.import_page('synthetic')
   self.assertEqual([call.args[1] for call in api.call_args_list],['/profile','/labels'])
+
+ def test_temporary_provider_failures_keep_saved_enquiries_and_sync_proof(self):
+  from pathlib import Path
+  from hq_integration_health import integration_status
+  def response(status,payload):
+   r=requests.Response();r.status_code=status;r._content=json.dumps(payload).encode();return r
+  def message(ref):
+   return {'id':ref,'labelIds':['INBOX','Label_Enquiries'],'snippet':'Fictional enquiry',
+           'payload':{'headers':[{'name':'From','value':'customer@example.invalid'},
+                                 {'name':'Subject','value':'Fictional tint enquiry'}]}}
+  def page(ids):
+   return [response(200,{'emailAddress':gmail.MAILBOX}),
+           response(200,{'labels':[{'name':'HQ-Enquiries','id':'Label_Enquiries'}]}),
+           response(200,{'messages':[{'id':ref} for ref in ids]})]
+  def health():
+   return integration_status([('gmail','Gmail',True)])
+  with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmp, patch.dict(os.environ,HQ_DATA_DIR=tmp):
+   with self.c.session_transaction() as s, auth_db() as db:
+    s.update(hq_sid=issue_session(db,'owner'),google_sub='owner',csrf='synthetic-csrf')
+   with patch('app._gmail_token',return_value='synthetic'),patch.object(gmail.requests,'get',side_effect=page(['saved'])+[response(200,message('saved'))]) as api:
+    r=self.c.post('/hq/gmail-enquiries',data={'csrf':'synthetic-csrf'})
+   self.assertEqual(r.status_code,200);self.assertEqual(api.call_count,4)
+   before=Path(tmp,'gmail_enquiries.sqlite3').read_bytes(); self.assertEqual([x['id'] for x in gmail.queue()[1]],['saved'])
+   successful=health()['sync_successes']['gmail'];self.assertTrue(successful)
+   for status,code,advice in [(429,'quota_limit',b'Wait before retrying'),(503,'provider_unavailable',b'Retry later')]:
+    with self.subTest(status=status):
+     payload={'error':{'message':'secret-provider-value'}}
+     with patch('app.google.authorize_access_token',return_value=self.token),patch.object(gmail.requests,'get',return_value=response(status,payload)) as api,patch('app.save_connection') as save:
+      r=self.c.get('/auth/gmail/callback')
+     self.assertEqual(api.call_count,1);save.assert_not_called();self.assertEqual(r.status_code,502);self.assertIn(advice,r.data);self.assertNotIn(b'secret-provider-value',r.data)
+     self.assertEqual(r.headers['Cache-Control'],'no-store');self.assertIn('['+code+']',health()['integrations'][0]['last_error'])
+     with patch('app._gmail_token',return_value='synthetic'),patch.object(gmail.requests,'get',side_effect=page(['new','failing'])+[response(200,message('new')),response(status,payload)]) as api:
+      r=self.c.post('/hq/gmail-enquiries',data={'csrf':'synthetic-csrf'})
+     self.assertEqual(api.call_count,5);self.assertEqual(r.status_code,502);self.assertIn(advice,r.data);self.assertNotIn(b'secret-provider-value',r.data)
+     self.assertEqual(r.headers['Cache-Control'],'no-store');h=health();self.assertIn('Gmail import HTTP '+str(status)+' ['+code+']',h['integrations'][0]['last_error']);self.assertTrue(h['integrations'][0]['needs_attention']);self.assertEqual(h['sync_successes']['gmail'],successful)
+     self.assertEqual(Path(tmp,'gmail_enquiries.sqlite3').read_bytes(),before);self.assertEqual([x['id'] for x in gmail.queue()[1]],['saved'])
+   with self.c.session_transaction() as s:s.clear();s['customer_id']='retail'
+   with patch.object(gmail.requests,'get') as api:
+    self.assertEqual(self.c.post('/hq/gmail-enquiries').status_code,302);self.assertEqual(self.c.get('/auth/gmail/callback').status_code,302)
+    api.assert_not_called()

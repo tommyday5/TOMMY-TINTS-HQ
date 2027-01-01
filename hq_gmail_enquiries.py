@@ -302,7 +302,8 @@ def profile_error_diagnostic(exc):
                 if not isinstance(item, dict): continue
                 if (item.get('@type') == 'type.googleapis.com/google.rpc.ErrorInfo'
                         and item.get('domain') == 'googleapis.com'):
-                    reasons.add(item.get('reason', ''))
+                    if isinstance(item.get('reason'), str):
+                        reasons.add(item['reason'])
                     meta = item.get('metadata', {})
                     if (isinstance(meta, dict) and meta.get('service') == 'gmail.googleapis.com'
                             and isinstance(meta.get('consumer'), str)
@@ -314,6 +315,10 @@ def profile_error_diagnostic(exc):
     action = 'Gmail API verification failed. Retry Connect Gmail; if it persists, check Gmail API, OAuth client project and Workspace API controls.'
     if status == 401:
         code, action = 'authError', 'Google rejected the access token. Reconnect Gmail with the business mailbox.'
+    elif status == 429:
+        code, action = 'quota_limit', 'Google is throttling Gmail requests. Wait before retrying and check Gmail API usage and quota for the existing client project. Reconnecting or changing billing is not a remedy for this response.'
+    elif status in (500, 502, 503, 504):
+        code, action = 'provider_unavailable', 'Gmail reported a server error. Retry later; do not reconnect or change permissions solely because of this response.'
     elif status == 403:
         if reasons & {'SERVICE_DISABLED', 'accessNotConfigured'}:
             code, action = 'api_disabled', 'Google reports Gmail API disabled or not configured for the calling project. Enable gmail.googleapis.com in the project owning the deployed OAuth client, then reconnect Gmail.'
